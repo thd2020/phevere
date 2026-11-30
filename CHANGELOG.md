@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.6] - 2026-11-30
+
+### Added
+
+- Quick look-up buttons on Learn results (2026-11-30): unanswered prompts and choices stay clean so you test recall first; once answered (or revealed on flashcards), magnifying-glass buttons open Lookup directly on all four revealed choices (including `meaning-choice` distractors and `synonym-choice`/`antonym-choice` options), beside the answered `word-form` cue, on the answer card, and on round-summary rows, while answered choice cards allow text selection and hover lookup. Desktop and phone alike.
+- Holarky `superadmin` role and full-tier progress sync (2026-11-30): accounts with the `superadmin` role (`allTiers: true`) automatically unlock learning-progress sync (`phevere/progress`), hide the Plus upgrade notice, and show a quiet `Superadmin` badge beside the account name across all ten interface languages. Desktop and phone alike.
+
 ## [4.3.5] - 2026-11-29
 
 ### Added
@@ -769,7 +776,8 @@ All six downloads were replaced on the existing 2.1.0 release; the git tag is un
 - **Windows x64**, **run elevated** when using UIAutomation across the desktop (see README).
 - Install from the release asset; no separate Node.js install required.
 
-[Unreleased]: https://github.com/thd2020/phevere/compare/v4.3.5...HEAD
+[Unreleased]: https://github.com/thd2020/phevere/compare/v4.3.6...HEAD
+[4.3.6]: https://github.com/thd2020/phevere/compare/v4.3.5...v4.3.6
 [4.3.5]: https://github.com/thd2020/phevere/compare/v4.3.4...v4.3.5
 [4.3.4]: https://github.com/thd2020/phevere/compare/v4.3.3...v4.3.4
 [4.3.3]: https://github.com/thd2020/phevere/compare/v4.3.2...v4.3.3
