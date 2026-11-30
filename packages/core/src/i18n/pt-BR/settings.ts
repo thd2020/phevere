@@ -245,4 +245,5 @@ export default {
   'settings.account.error.unreachable': 'Não foi possível acessar o servidor de contas. O phevere vai tentar de novo mais tarde.',
   'settings.account.error.withCode': '{message} ({code})',
   'settings.account.error.withDetail': '{message} {detail}',
+  'settings.account.superadmin': 'Superadmin',
 } satisfies Partial<Catalog>;

@@ -1,6 +1,5 @@
-// Vendored from github.com/thd2020/holarky-account, packages/client/src/index.ts at dc486b2
-// (branch feat/paid-progress-sync, pull request #4). Edit it there and copy it here; do not change
-// this copy on its own.
+// Vendored from github.com/thd2020/holarky-account, packages/client/src/index.ts at 6525764
+// (branch main). Edit it there and copy it here; do not change this copy on its own.
 
 // Holarky account client. One dependency-free file shared by every Holarky app (browser, Electron,
 // Capacitor-style WebViews). Apps vendor a copy of this file; the source of truth is
@@ -12,6 +11,9 @@
 //   await account.completeSignIn(callbackUrl);  // when the browser comes back with ?code=
 // After that, account.fetch() calls the Holarky API and refreshes tokens as needed.
 
+/** Account role from the Holarky API (`user` or `superadmin`). */
+export type HolarkyRole = 'user' | 'superadmin';
+
 export interface HolarkyUser {
   /** Auth0 user id, e.g. "google-oauth2|1234". Stable for the life of the account. */
   id: string;
@@ -19,6 +21,7 @@ export interface HolarkyUser {
   name: string;
   avatarUrl: string | null;
   emailVerified: boolean;
+  role?: HolarkyRole;
 }
 
 export interface HolarkySession {
@@ -51,6 +54,9 @@ export interface SyncResult<T = unknown> {
 
 /** What the account has paid for, from GET /v1/entitlements. Times are epoch ms. */
 export interface HolarkyEntitlements {
+  role?: HolarkyRole;
+  /** True for superadmins: unlocks every current and future subscription tier and pack. */
+  allTiers?: boolean;
   plus: {
     active: boolean;
     /** When active Plus ends; null when it never expires or is not active. */
@@ -416,8 +422,11 @@ export class HolarkyAccount {
     if (!refreshToken) throw new HolarkyAccountError('no_refresh_token', res.status, 'The Auth0 app must allow offline access (refresh tokens).');
     const user = typeof body.id_token === 'string' ? userFromIdToken(body.id_token) : previous?.user;
     if (!user) throw new HolarkyAccountError('no_id_token', res.status);
-    // Keep a name chosen in Holarky (it comes from the API, not the ID token).
-    if (previous && previous.user.id === user.id && previous.user.name !== user.name) user.name = previous.user.name;
+    // Keep a name and role read from Holarky (they come from the API, not the ID token).
+    if (previous && previous.user.id === user.id) {
+      if (previous.user.name !== user.name) user.name = previous.user.name;
+      if (previous.user.role) user.role = previous.user.role;
+    }
     return { accessToken: String(body.access_token), refreshToken, expiresAt: this.now() + Number(body.expires_in) * 1000, user };
   }
 
@@ -479,8 +488,16 @@ export class HolarkyAccount {
 
   private async storeUser(api: HolarkyUser): Promise<HolarkyUser> {
     const version = this.sessionVersion;
-    const user: HolarkyUser = { id: api.id, email: api.email, name: api.name, avatarUrl: api.avatarUrl, emailVerified: api.emailVerified };
     const session = await this.getSession();
+    const role = api.role ?? (session?.user.id === api.id ? session.user.role : undefined);
+    const user: HolarkyUser = {
+      id: api.id,
+      email: api.email,
+      name: api.name,
+      avatarUrl: api.avatarUrl,
+      emailVerified: api.emailVerified,
+      ...(role ? { role } : {}),
+    };
     if (session && session.user.id === user.id) await this.save({ ...session, user }, version, session);
     return user;
   }

@@ -245,4 +245,5 @@ export default {
   'settings.account.error.unreachable': 'アカウントサーバーに接続できませんでした。phevereが後でもう一度試します。',
   'settings.account.error.withCode': '{message}（{code}）',
   'settings.account.error.withDetail': '{message}{detail}',
+  'settings.account.superadmin': 'スーパー管理者',
 } satisfies Partial<Catalog>;

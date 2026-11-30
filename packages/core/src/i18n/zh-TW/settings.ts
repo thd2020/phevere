@@ -258,4 +258,5 @@ export default {
   'settings.account.error.unreachable': '無法連線到帳號伺服器，phevere 稍後會再試一次。',
   'settings.account.error.withCode': '{message}（{code}）',
   'settings.account.error.withDetail': '{message} {detail}',
+  'settings.account.superadmin': '超級管理員',
 } satisfies Partial<Catalog>;

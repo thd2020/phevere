@@ -1,5 +1,7 @@
 # Holarky account and notebook sync
 
+Recent changes (2026-11-30): `superadmin` accounts (`role: 'superadmin'` and `allTiers: true` from `/v1/entitlements`) carry every current and future subscription tier, sync `phevere/progress` with no expiry or purge timer, and show a quiet badge beside the account name in the account panel.
+
 Recent changes (2026-11-03): the Plus line is a quiet text link, not a red button, and Learn shows it only when synced progress is about to be dropped. Earlier the same day: saved words and word-book subscriptions sync free and carry no review progress. Learning progress syncs as the answer history in `phevere/progress`, only while the account has Plus; without it, progress stays on the device and the account panel says so in one quiet line. The client was updated from holarky-account pull request #4.
 
 Recent changes (2026-10-30): the account moved out of Settings. On the desktop it is a button in the main window's title bar, left of the gear, that opens a popover; on the phone it is a button at the end of the app bar that opens a bottom sheet. The button shows the Holarky mark when signed out and the user's initial when signed in.
@@ -48,13 +50,13 @@ The mobile session is kept in the WebView's local storage under `holarky-account
 
 ## How the notebook syncs
 
-Three collections sync. Saved words (`phevere/vocab`) and word-book subscriptions (`phevere/wordbooks`) are free. Learning progress (`phevere/progress`) is the Plus membership; without it, progress stays on the device and everything still works there.
+Three collections sync. Saved words (`phevere/vocab`) and word-book subscriptions (`phevere/wordbooks`) are free. Learning progress (`phevere/progress`) is the Plus membership (and also unlocked for superadmins); without it, progress stays on the device and everything still works there.
 
 | Collection | Records | Who |
 |---|---|---|
 | `phevere/vocab` | one per saved word, without review fields | everyone |
 | `phevere/wordbooks` | `sub:<book>`, a subscription and its daily goal | everyone |
-| `phevere/progress` | `ev:<id>`, one per answer in the answer history | Plus |
+| `phevere/progress` | `ev:<id>`, one per answer in the answer history | Plus or superadmin |
 
 The server strips review fields (due date, interval, ease, repetitions and the FSRS memory state) from `phevere/vocab` and `phevere/wordbooks` on the way in and out, and phevere no longer sends them. When a word record comes back, the device keeps the schedule it already has for that row. When another device folds a duplicate row into a different id, the deleted row's schedule moves to the surviving row, so `mergeDuplicateLemmas` never loses progress either. Older apps that still send `word:<headword>` records for book words are ignored; that progress now travels as answers.
 

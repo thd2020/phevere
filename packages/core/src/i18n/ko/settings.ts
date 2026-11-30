@@ -245,4 +245,5 @@ export default {
   'settings.account.error.unreachable': '계정 서버에 연결할 수 없습니다. phevere가 나중에 다시 시도합니다.',
   'settings.account.error.withCode': '{message} ({code})',
   'settings.account.error.withDetail': '{message} {detail}',
+  'settings.account.superadmin': '최고 관리자',
 } satisfies Partial<Catalog>;

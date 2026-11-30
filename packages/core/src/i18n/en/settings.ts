@@ -301,4 +301,6 @@ export default {
   'settings.account.error.withCode': '{message} ({code})',
   /** An error sentence followed by the system's own message. */
   'settings.account.error.withDetail': '{message} {detail}',
+  /** Quiet badge beside the account name when the account holds the superadmin role. */
+  'settings.account.superadmin': 'Superadmin',
 };

@@ -248,4 +248,5 @@ export default {
   'settings.account.error.unreachable': 'Der Kontoserver war nicht erreichbar. phevere versucht es später erneut.',
   'settings.account.error.withCode': '{message} ({code})',
   'settings.account.error.withDetail': '{message} {detail}',
+  'settings.account.superadmin': 'Superadmin',
 } satisfies Partial<Catalog>;

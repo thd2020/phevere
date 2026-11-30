@@ -258,4 +258,5 @@ export default {
   'settings.account.error.unreachable': '无法连接账户服务器。Phevere 稍后会重试。',
   'settings.account.error.withCode': '{message}（{code}）',
   'settings.account.error.withDetail': '{message}{detail}',
+  'settings.account.superadmin': '超级管理员',
 } satisfies Partial<Catalog>;

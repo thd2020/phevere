@@ -285,4 +285,5 @@ export default {
   'settings.account.error.unreachable': 'Не удалось подключиться к серверу учётных записей. phevere повторит попытку позже.',
   'settings.account.error.withCode': '{message} ({code})',
   'settings.account.error.withDetail': '{message} {detail}',
+  'settings.account.superadmin': 'Суперадмин',
 } satisfies Partial<Catalog>;

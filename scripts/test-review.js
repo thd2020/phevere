@@ -17,6 +17,7 @@ const bundle = esbuild.buildSync({
       export * from './src/review-quiz';
       export * from './src/review-schedule';
       export { reviewHtml, MARK_MS } from './src/notebook-review';
+      export { accountPanelHtml } from './src/account-view';
       export { configureCore } from './src/runtime';
       export { addVocab, listVocab, getVocab, reviewVocab, updateVocabNote } from './src/vocab-store';
       export { syncVocab } from './src/vocab-sync';
@@ -892,6 +893,58 @@ async function main() {
   assert.equal(await A.c.syncProgressForAccount(account, (p) => plusStates.push(p)), 0);
   assert.deepEqual(plusStates.at(-1), { active: true, keptUntil: null });
   assert.equal(A.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 0, 'sent once Plus is back');
+
+  // Superadmin unlocks all tiers via allTiers: true even when collections omits the namespace, and surfaces Superadmin badge without Plus upsell.
+  await A.c.reviewVocab(saved.id, 3, t1 + 10 * DAY, { kind: 'cloze', correct: true, ms: 4000 });
+  assert.equal(A.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 1);
+  let seenEntitlements = null;
+  const superAccount = {
+    ...account,
+    async getEntitlements() {
+      return {
+        role: 'superadmin',
+        allTiers: true,
+        plus: { active: true, expiresAt: null, endedAt: null },
+        packs: [],
+        collections: {},
+      };
+    },
+  };
+  await A.c.syncProgressForAccount(superAccount, (p) => plusStates.push(p), undefined, (ent) => {
+    seenEntitlements = ent;
+  });
+  assert.equal(seenEntitlements?.role, 'superadmin');
+  assert.deepEqual(plusStates.at(-1), { active: true, keptUntil: null });
+  assert.equal(A.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 0, 'allTiers syncs pending progress');
+  const superPanel = A.c.accountPanelHtml(
+    {
+      configured: true,
+      user: { id: 'u1', email: 'thdfreelancer@gmail.com', name: 'THD', avatarUrl: null, emailVerified: true, role: 'superadmin' },
+      signingIn: false,
+      syncing: false,
+      lastSyncAt: t1,
+      lastError: null,
+      plus: { active: true, keptUntil: null },
+      role: 'superadmin',
+    },
+    { now: t1 },
+  );
+  assert.match(superPanel, /class="hx-acct__role">Superadmin<\/span>/);
+  assert.equal(superPanel.includes('hx-plus'), false, 'superadmin account panel shows no Plus upsell');
+  const normalPanel = A.c.accountPanelHtml(
+    {
+      configured: true,
+      user: { id: 'u2', email: 'user@example.com', name: 'Regular', avatarUrl: null, emailVerified: true, role: 'user' },
+      signingIn: false,
+      syncing: false,
+      lastSyncAt: t1,
+      lastError: null,
+      plus: { active: false, keptUntil: null },
+      role: 'user',
+    },
+    { now: t1 },
+  );
+  assert.equal(normalPanel.includes('hx-acct__role'), false, 'regular users do not show superadmin badge');
 
   // The server emptied the collection after a lapse: state:purged makes the device send everything again.
   const before = store('phevere/progress').size;

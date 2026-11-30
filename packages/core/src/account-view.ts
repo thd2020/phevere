@@ -100,9 +100,11 @@ export function accountPanelHtml(state: AccountState | null, opts: AccountPanelO
       ${statusHtml}
     </div>`;
   }
+  const role = state.role ?? user.role;
+  const roleBadge = role === 'superadmin' ? `<span class="hx-acct__role">${tHtml('settings.account.superadmin')}</span>` : '';
   const head = `<div class="hx-acct__who">
       <span class="hx-avatar hx-avatar--lg" aria-hidden="true">${esc(initial(state))}</span>
-      <span class="hx-acct__id"><strong>${esc(user.name || user.email)}</strong><span>${esc(user.email)}</span></span>
+      <div class="hx-acct__id"><div class="hx-acct__name"><strong>${esc(user.name || user.email)}</strong>${roleBadge}</div><span>${esc(user.email)}</span></div>
     </div>
     <div class="hx-acct__sync">
       ${statusHtml || '<span></span>'}

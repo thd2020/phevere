@@ -2778,8 +2778,10 @@ body.main-window .hx-acct__brand { display: flex; align-items: center; gap: 10px
 body.main-window .hx-acct__brand .hx-mark { width: 28px; height: auto; }
 body.main-window .hx-acct__who { display: flex; align-items: center; gap: 12px; }
 body.main-window .hx-acct__id { display: flex; flex-direction: column; min-width: 0; }
+body.main-window .hx-acct__name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 body.main-window .hx-acct__id strong { font-size: 14px; font-weight: 650; }
 body.main-window .hx-acct__id span { font-size: 12.5px; color: var(--pv-ink-soft); overflow-wrap: anywhere; }
+body.main-window .hx-acct__id .hx-acct__role { font-size: 10.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--pv-on-tertiary-container); background: var(--pv-tertiary-container); padding: 2px 7px; border-radius: 999px; line-height: 1.3; overflow-wrap: normal; }
 body.main-window .hx-acct__sync {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 2px 2px 2px 12px; border-radius: var(--pv-radius-sm);

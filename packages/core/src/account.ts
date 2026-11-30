@@ -4,7 +4,14 @@
  * desktop, the system browser and an app link on mobile); everything else is shared.
  */
 
-import { HolarkyAccount, HolarkyAccountError, type HolarkyUser, type KeyValueStorage } from './holarky-account';
+import {
+  HolarkyAccount,
+  HolarkyAccountError,
+  type HolarkyEntitlements,
+  type HolarkyRole,
+  type HolarkyUser,
+  type KeyValueStorage,
+} from './holarky-account';
 import type { HttpClient } from './http';
 import { t, type MessageKey } from './i18n/runtime';
 import { onVocabChanged } from './vocab-store';
@@ -80,6 +87,8 @@ export interface AccountState {
    * when the server deletes the progress it still holds from a lapsed Plus (null: nothing kept).
    */
   plus: { active: boolean; keptUntil: number | null } | null;
+  /** Account role from the profile or entitlements endpoint (`'user'` or `'superadmin'`). */
+  role?: HolarkyRole;
 }
 
 /** Signed in, entitlements known, and Plus is not active: progress stays on this device. */
@@ -136,9 +145,12 @@ export class AccountController {
       return;
     }
     const last = Number(await this.opts.meta.get(META_LAST_SYNC));
-    this.set({ user: await account.getUser(), lastSyncAt: last > 0 ? last : null });
+    const user = await account.getUser();
+    this.set({ user, role: user?.role, lastSyncAt: last > 0 ? last : null });
     // A revoked or expired sign-in clears the session inside the client; reflect it here.
-    this.unsubscribers.push(account.onChange((user) => this.set({ user })));
+    this.unsubscribers.push(
+      account.onChange((next) => this.set({ user: next, ...(next ? (next.role ? { role: next.role } : {}) : { role: undefined }) })),
+    );
     this.unsubscribers.push(onVocabChanged(() => this.requestSync()));
     const period = this.opts.periodMs ?? 15 * 60 * 1000;
     this.periodTimer = setInterval(() => void this.syncNow(), period);
@@ -160,7 +172,8 @@ export class AccountController {
     this.set({ signingIn: true, lastError: null });
     try {
       await run(account);
-      this.set({ user: await account.getUser() });
+      const user = await account.getUser();
+      this.set({ user, role: user?.role });
     } catch (err) {
       this.opts.log?.('account sign-in failed', String(err));
       this.set({ lastError: describeError(err, 'settings.account.error.signIn') });
@@ -179,7 +192,7 @@ export class AccountController {
     const account = this.opts.account;
     if (!account) return;
     await account.signOut();
-    this.set({ user: null, lastError: null, plus: null });
+    this.set({ user: null, lastError: null, plus: null, role: undefined });
   }
 
   /**
@@ -192,7 +205,7 @@ export class AccountController {
     try {
       await account.deleteAccount(confirmEmail.trim());
       await this.opts.meta.remove(META_LAST_SYNC);
-      this.set({ user: null, lastSyncAt: null, lastError: null, plus: null });
+      this.set({ user: null, lastSyncAt: null, lastError: null, plus: null, role: undefined });
       return true;
     } catch (err) {
       this.opts.log?.('account deletion failed', String(err));
@@ -215,7 +228,14 @@ export class AccountController {
   }
 
   private syncProgressIfPlus(account: HolarkyAccount): Promise<number> {
-    return syncProgressForAccount(account, (plus) => this.set({ plus }), this.opts.log);
+    return syncProgressForAccount(
+      account,
+      (plus) => this.set({ plus }),
+      this.opts.log,
+      (ent) => {
+        if (ent.role) this.set({ role: ent.role });
+      },
+    );
   }
 
   /** Syncs now. Never throws: failures land in state.lastError. */
@@ -240,7 +260,7 @@ export class AccountController {
       this.opts.log?.('notebook sync failed', String(err));
       const signedOut = err instanceof HolarkyAccountError && err.code === 'signed_out';
       this.set({ lastError: signedOut ? t('settings.account.error.signedOut') : describeError(err, 'settings.account.error.syncFailed') });
-      if (signedOut) this.set({ user: null });
+      if (signedOut) this.set({ user: null, plus: null, role: undefined });
     } finally {
       this.set({ syncing: false });
     }
@@ -258,12 +278,14 @@ export async function syncProgressForAccount(
   account: ProgressSyncCapable,
   setPlus: (plus: AccountState['plus']) => void,
   log?: (message: string, detail?: unknown) => void,
+  onEntitlements?: (ent: HolarkyEntitlements) => void,
 ): Promise<number> {
   let access = false;
   try {
     const ent = await account.getEntitlements();
+    onEntitlements?.(ent);
     const col = ent.collections?.[PROGRESS_SYNC_NAMESPACE];
-    access = !!col?.access;
+    access = !!(ent.allTiers || col?.access);
     setPlus({ active: access, keptUntil: col?.keptUntil ?? null });
   } catch (err) {
     if ((err as { status?: unknown })?.status === 404) setPlus({ active: false, keptUntil: null });
