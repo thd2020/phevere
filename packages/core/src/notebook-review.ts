@@ -92,6 +92,9 @@ const GRADE_KEY: Record<ReviewGrade, MessageKey> = {
 const PLAY_ICON =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM15.5 9a4 4 0 0 1 0 6M18.5 6a8 8 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
+const LOOKUP_ICON =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM20 20l-4.8-4.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
 const fmt = (n: number) => formatNumber(n);
 const bold = (s: string) => rawHtml(`<b>${s}</b>`);
 
@@ -287,6 +290,40 @@ function playButton(lemma: string, big = false): string {
   return `<button type="button" class="vocab-play${big ? ' nbv-play-big' : ''}" data-act="nb-play" data-lemma="${esc(lemma)}" aria-label="${big ? tHtml('notebook.review.playWord') : tHtml('notebook.review.play', { word: lemma })}">${PLAY_ICON}</button>`;
 }
 
+type LangMap = ReadonlyMap<string, string>;
+
+function buildLangMap(entries: NotebookEntry[]): LangMap {
+  const map = new Map<string, string>();
+  for (const entry of entries) {
+    const lemma = clean(entry.lemma).toLowerCase();
+    if (!lemma || map.has(lemma)) continue;
+    map.set(lemma, vocabLookupLang({ lemma: clean(entry.lemma), sourceLang: clean(entry.sourceLang) }) || '');
+  }
+  return map;
+}
+
+function lookupLang(word: string, sourceLang?: string, langs?: LangMap): string {
+  const cleaned = clean(word);
+  if (!cleaned) return '';
+  const key = cleaned.toLowerCase();
+  if (langs?.has(key)) return langs.get(key) || '';
+  return vocabLookupLang({ lemma: cleaned, sourceLang: clean(sourceLang) }) || '';
+}
+
+function lookupButton(word: string, sourceLang?: string, langs?: LangMap): string {
+  const cleaned = clean(word);
+  if (!cleaned) return '';
+  const lang = lookupLang(cleaned, sourceLang, langs);
+  const label = tHtml('notebook.lookUpWord', { word: cleaned });
+  return `<button type="button" class="nbv-lookup" data-act="lookup" data-q="${esc(cleaned)}"${lang ? ` data-lang="${esc(lang)}"` : ''} aria-label="${label}" title="${label}">${LOOKUP_ICON}</button>`;
+}
+
+function optionLookupWord(q: ReviewQuestion, i: number): string {
+  if (q.kind === 'synonym-choice' || q.kind === 'antonym-choice') return clean(q.options[i]);
+  if (q.kind === 'meaning-choice') return clean(q.optionWords[i] || (i === q.correct ? q.lemma : ''));
+  return clean(q.optionWords[i] || q.options[i]);
+}
+
 function picHtml(e: NotebookEntry, gloss: string): string {
   return `<div class="nbv-card__pic nbv-quiz__pic" data-img-lemma="${esc(clean(e.lemma))}" data-img-lang="${esc(clean(e.sourceLang))}" data-img-gloss="${esc(gloss)}" data-img-pos="${esc(clean(e.partOfSpeech || ''))}" aria-hidden="true"></div>`;
 }
@@ -306,7 +343,7 @@ const ASK: Record<ReviewQuestion['kind'], MessageKey> = {
   flash: 'notebook.review.ask.flash',
 };
 
-function promptHtml(q: ReviewQuestion, e: NotebookEntry): string {
+function promptHtml(q: ReviewQuestion, e: NotebookEntry, answered: boolean): string {
   const reading = entryReadings(e)[0];
   switch (q.kind) {
     case 'meaning-choice':
@@ -320,8 +357,14 @@ function promptHtml(q: ReviewQuestion, e: NotebookEntry): string {
       return `<p class="nbv-quiz__meaning">${esc(q.prompt)}</p>${clean(e.partOfSpeech) ? `<p class="nbv-quiz__pos">${esc(clean(e.partOfSpeech))}</p>` : ''}`;
     case 'cloze':
     case 'cloze-choice':
-    case 'word-form':
-      return `<p class="nbv-quiz__meaning nbv-quiz__cloze">${esc(q.prompt).replace('_____', `<span class="nbv-gap" aria-label="${tHtml('notebook.review.gap')}"></span>`)}</p>${q.cue ? `<p class="nbv-quiz__cue" lang="${esc(clean(e.sourceLang) || 'en')}">${esc(q.cue)}</p>` : ''}`;
+    case 'word-form': {
+      const cue = q.cue
+        ? answered
+          ? `<div class="nbv-quiz__cue-row"><p class="nbv-quiz__cue" lang="${esc(clean(e.sourceLang) || 'en')}">${esc(q.cue)}</p>${lookupButton(q.cue.toLowerCase(), e.sourceLang)}</div>`
+          : `<p class="nbv-quiz__cue" lang="${esc(clean(e.sourceLang) || 'en')}">${esc(q.cue)}</p>`
+        : '';
+      return `<p class="nbv-quiz__meaning nbv-quiz__cloze">${esc(q.prompt).replace('_____', `<span class="nbv-gap" aria-label="${tHtml('notebook.review.gap')}"></span>`)}</p>${cue}`;
+    }
     case 'listen-choice':
     case 'listen-type':
       return `<div class="nbv-quiz__listen" data-autoplay="${esc(q.lemma)}">${playButton(q.lemma, true)}</div>`;
@@ -334,19 +377,24 @@ const OPTION_TICK = '<svg class="nbv-option__mark" viewBox="0 0 24 24" aria-hidd
 const OPTION_CROSS = '<svg class="nbv-option__mark" viewBox="0 0 24 24" aria-hidden="true"><path pathLength="1" d="M7 7l10 10M17 7L7 17" /></svg>';
 const BACK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>';
 
-function optionsHtml(q: ReviewQuestion, state: ReviewState): string {
+function optionsHtml(q: ReviewQuestion, state: ReviewState, e: NotebookEntry, langs: LangMap): string {
   const a = state.answer;
   return `<div class="nbv-options${q.kind === 'meaning-choice' ? ' is-meanings' : ''}" role="group" aria-label="${tHtml('notebook.review.choices')}">${q.options
     .map((text, i) => {
-      let cls = '';
-      if (a) {
-        if (i === q.correct) cls = a.choice === i ? ' is-right is-chosen' : ' is-right';
-        else if (i === a.choice) cls = ' is-wrong is-chosen';
-        else cls = ' is-dim';
+      if (!a) {
+        return `<button type="button" class="nbv-option" data-act="nb-choose" data-choice="${i}"><kbd>${i + 1}</kbd><span>${esc(text)}</span></button>`;
       }
-      const word = a && q.kind === 'meaning-choice' && i !== q.correct && i === a.choice ? `<small>${esc(q.optionWords[i])}</small>` : '';
+      let cls = '';
+      if (i === q.correct) cls = a.choice === i ? ' is-right is-chosen' : ' is-right';
+      else if (i === a.choice) cls = ' is-wrong is-chosen';
+      else cls = ' is-dim';
+      const optionWord = optionLookupWord(q, i);
+      // The tested entry's own answer (meaning/word/listen/cloze) keeps e.sourceLang even if another language has a homograph in the notebook.
+      const ownWord = i === q.correct && q.kind !== 'synonym-choice' && q.kind !== 'antonym-choice';
+      const lookup = lookupButton(optionWord, e.sourceLang, ownWord ? undefined : langs);
+      const word = q.kind === 'meaning-choice' && i !== q.correct && optionWord ? `<small>${esc(optionWord)}</small>` : '';
       const tick = cls.includes('is-right') ? OPTION_TICK : cls.includes('is-wrong') ? OPTION_CROSS : '';
-      return `<button type="button" class="nbv-option${cls}" data-act="nb-choose" data-choice="${i}"${a ? ' disabled' : ''}><kbd>${i + 1}</kbd><span>${esc(text)}${word}</span>${tick}</button>`;
+      return `<div class="nbv-option${cls}"><kbd>${i + 1}</kbd><span>${esc(text)}${word}</span>${tick}${lookup}</div>`;
     })
     .join('')}</div>`;
 }
@@ -495,7 +543,7 @@ function answerCardHtml(e: NotebookEntry): string {
   return `<div class="nbv-answer">
     ${picHtml(e, senses[0] || '')}
     <div class="nbv-answer__text">
-      <div class="nbv-answer__head"><h3>${esc(lemma)}</h3>${playButton(lemma)}</div>
+      <div class="nbv-answer__head"><h3>${esc(lemma)}</h3>${playButton(lemma)}${lookupButton(lemma, e.sourceLang)}</div>
       ${readings.length ? `<p class="nbv-card__ipa">${readings.map((r) => `${r.label ? `<span>${esc(r.label)}</span> ` : ''}${esc(r.ipa)}`).join('  ')}</p>` : ''}
       ${senses.length ? `<ol>${senses.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
       ${note ? `<p class="nbv-card__note">${esc(note)}</p>` : ''}
@@ -531,7 +579,7 @@ function lookupLangAttr(e: NotebookEntry): string {
   return lang ? ` data-lang="${esc(lang)}"` : '';
 }
 
-function questionHtml(q: ReviewQuestion, e: NotebookEntry, state: ReviewState, opts: ReviewRenderOptions, now: number): string {
+function questionHtml(q: ReviewQuestion, e: NotebookEntry, state: ReviewState, opts: ReviewRenderOptions, now: number, langs: LangMap): string {
   const a = state.answer;
   const total = state.queue.length;
   const pct = Math.round((state.index / Math.max(1, total)) * 100);
@@ -546,7 +594,7 @@ function questionHtml(q: ReviewQuestion, e: NotebookEntry, state: ReviewState, o
       </div>${shownSenses(e).length ? '' : `<button type="button" class="nbv-link" data-act="lookup" data-q="${esc(q.lemma)}"${lookupLangAttr(e)}>${tHtml('notebook.review.openInLookup')}</button>`}`;
     }
   } else {
-    body = choice ? optionsHtml(q, state) : q.kind === 'spell-tiles' ? tilesHtml(q, state) : typedHtml(q, state);
+    body = choice ? optionsHtml(q, state, e, langs) : q.kind === 'spell-tiles' ? tilesHtml(q, state) : typedHtml(q, state);
   }
   let below = '';
   if (!a && TYPED_KINDS.includes(q.kind)) {
@@ -583,7 +631,7 @@ function questionHtml(q: ReviewQuestion, e: NotebookEntry, state: ReviewState, o
     <div class="nbv-quiz__stage${stageCls}"${stageStyle}>
       <p class="nbv-quiz__ask">${tHtml(ASK[q.kind])}${tagsHtml(q, e)}${known}</p>
       ${countdownHtml(q, state, opts, now)}
-      <div class="nbv-quiz__q">${promptHtml(q, e)}</div>
+      <div class="nbv-quiz__q">${promptHtml(q, e, !!a)}</div>
       ${body}
       ${markHtml(q, state, now)}
     </div>
@@ -670,24 +718,36 @@ function startHtml(entries: NotebookEntry[], state: ReviewState, now: number, go
 const MATURITY_RANK: Record<Maturity, number> = { new: 0, relearning: 1, learning: 1, young: 2, mature: 3 };
 
 /** Words set aside with "Already know it" this round, each with Undo while it is still set aside. */
-function knownHtml(entries: NotebookEntry[], state: ReviewState): string {
+function summaryWordHtml(lemma: string, entry: NotebookEntry | undefined, langs: LangMap): { word: string; lookup: string } {
+  const fallback = entry ? undefined : langs;
+  const lang = lookupLang(lemma, entry?.sourceLang, fallback);
+  const langAttr = lang ? ` data-lang="${esc(lang)}"` : '';
+  return {
+    word: `<button type="button" class="nbv-missed__word" data-act="lookup" data-q="${esc(lemma)}"${langAttr}>${esc(lemma)}</button>`,
+    lookup: lookupButton(lemma, entry?.sourceLang, fallback),
+  };
+}
+
+function knownHtml(entries: NotebookEntry[], state: ReviewState, langs: LangMap): string {
   const marked = state.knownMarked || [];
   if (!marked.length) return '';
   const byLemma = new Map(entries.map((e) => [clean(e.lemma).toLowerCase(), e]));
   const rows = marked
     .map((l) => {
-      const still = !!(byLemma.get(l.toLowerCase()) as { known?: boolean } | undefined)?.known;
-      return `<li><span class="nbv-missed__word">${esc(l)}</span>${
+      const entry = byLemma.get(l.toLowerCase());
+      const still = !!(entry as { known?: boolean } | undefined)?.known;
+      const { word, lookup } = summaryWordHtml(l, entry, langs);
+      return `<li>${word}${
         still
           ? `<button type="button" class="nbv-link" data-act="wb-known" data-known="0" data-q="${esc(l)}">${tHtml('common.undo')}</button>`
           : `<span>${tHtml('notebook.review.summary.backInWords')}</span>`
-      }</li>`;
+      }${lookup}</li>`;
     })
     .join('');
   return `<div class="nbv-moved nbv-moved--known"><p class="nbv-quiz__ask">${tHtml('notebook.review.summary.alreadyKnown')} <b>${fmt(marked.length)}</b></p><ul>${rows}</ul></div>`;
 }
 
-function summaryHtml(entries: NotebookEntry[], state: ReviewState, now: number): string {
+function summaryHtml(entries: NotebookEntry[], state: ReviewState, now: number, langs: LangMap): string {
   const r = state.results;
   // The saved grade counts, so "I knew it" and "I didn't know it" are respected here too.
   const right = r.filter((x) => x.grade > 1).length;
@@ -718,7 +778,10 @@ function summaryHtml(entries: NotebookEntry[], state: ReviewState, now: number):
   const moved = (rows: typeof up, title: string, cls: string) =>
     rows.length
       ? `<div class="nbv-moved nbv-moved--${cls}"><p class="nbv-quiz__ask">${esc(title)} <b>${fmt(rows.length)}</b></p><ul>${rows
-          .map(([, w]) => `<li><button type="button" class="nbv-missed__word" data-act="lookup" data-q="${esc(w.lemma)}">${esc(w.lemma)}</button><span>${esc(MATURITY_NAME[w.from])} → ${esc(MATURITY_NAME[w.to])}</span></li>`)
+          .map(([id, w]) => {
+            const { word, lookup } = summaryWordHtml(w.lemma, byId.get(id), langs);
+            return `<li>${word}<span>${esc(MATURITY_NAME[w.from])} → ${esc(MATURITY_NAME[w.to])}</span>${lookup}</li>`;
+          })
           .join('')}</ul></div>`
       : '';
   return `<section class="nbv-quiz nbv-quiz--done">
@@ -730,7 +793,7 @@ function summaryHtml(entries: NotebookEntry[], state: ReviewState, now: number):
       <div><b>${fmt(dueTomorrow)}</b><span>${tHtml('notebook.review.summary.dueTomorrow')}</span></div>
     </div>
     ${started.length ? `<div class="nbv-moved nbv-moved--new"><p class="nbv-quiz__ask">${tHtml('notebook.review.summary.newStarted')} <b>${fmt(started.length)}</b></p>${wordChips(started, 40)}</div>` : ''}
-    ${knownHtml(entries, state)}
+    ${knownHtml(entries, state, langs)}
     ${moved(up, t('notebook.review.summary.stronger'), 'up')}
     ${moved(down, t('notebook.review.summary.slippedBack'), 'down')}
     ${missed.length
@@ -738,7 +801,8 @@ function summaryHtml(entries: NotebookEntry[], state: ReviewState, now: number):
           .map(([id, w]) => {
             const e = byId.get(id);
             const sense = e ? bestSense(e) : '';
-            return `<li><button type="button" class="nbv-missed__word" data-act="lookup" data-q="${esc(w.lemma)}">${esc(w.lemma)}</button><span>${esc(sense)}</span></li>`;
+            const { word, lookup } = summaryWordHtml(w.lemma, e, langs);
+            return `<li>${word}<span>${esc(sense)}</span>${lookup}</li>`;
           })
           .join('')}</ul></div>`
       : ''}
@@ -753,6 +817,7 @@ export function reviewHtml(all: NotebookEntry[], state: ReviewState, goal: numbe
   const now = opts.now ?? Date.now();
   // Sentences, symbols and placeholders stay in My words but are neither asked nor counted here.
   const entries = all.filter(isLearnable);
+  const langs = buildLangMap(entries);
   let quiz = '';
   if (!entries.length) {
     quiz = `<p class="nbv-empty">${tHtml('notebook.review.empty')}</p>`;
@@ -761,7 +826,7 @@ export function reviewHtml(all: NotebookEntry[], state: ReviewState, goal: numbe
   } else {
     const q = ensureReviewQuestion(state, entries, { audio: opts.audio, now, examples: opts.examples, synonyms: opts.synonyms, antonyms: opts.antonyms, family: opts.family, learner: opts.learner });
     const e = q ? entries.find((x) => x.id === q.id) : undefined;
-    quiz = q && e ? questionHtml(q, e, state, opts, now) : summaryHtml(entries, state, now);
+    quiz = q && e ? questionHtml(q, e, state, opts, now, langs) : summaryHtml(entries, state, now, langs);
   }
   return `<div class="nbv-review-wrap${state.started ? ' is-running' : ''}">${quiz}${planHtml(entries, goal, now, opts)}</div>`;
 }

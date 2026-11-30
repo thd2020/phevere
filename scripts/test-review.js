@@ -558,6 +558,163 @@ const pool = [
   assert.equal((rhtml.match(/nbv-ink__reveal--/g) || []).length, 1, 'a tick is one stroke');
 }
 
+/* ------------------------------------------- quick look-up buttons in Learn */
+{
+  const quizSection = (html) => html.slice(0, html.indexOf('</section>'));
+  // Before answering, zero quick look-up buttons appear on any question prompt or option rows.
+  const dkWord = { ...pool[0], id: 'dk-give', lemma: 'give', sourceLang: 'da', definition: 'to give as a gift or present' };
+  const dkPool = [dkWord, ...pool.slice(1)];
+  const mcState = core.startReview(dkPool, 10, now);
+  mcState.started = true;
+  mcState.queue = [dkWord.id];
+  mcState.index = 0;
+  const mcQ = {
+    id: dkWord.id,
+    lemma: 'give',
+    level: 1,
+    kind: 'meaning-choice',
+    prompt: 'give',
+    options: ['to give as a gift or present', pool[1].definition, pool[2].definition, pool[3].definition],
+    optionWords: ['give', pool[1].lemma, pool[2].lemma, pool[3].lemma],
+    correct: 0,
+    answers: [],
+    reveal: 0,
+  };
+  mcState.question = mcQ;
+  const mcPre = quizSection(core.reviewHtml(dkPool, mcState, 10, { now }));
+  assert.equal(mcPre.includes('data-act="lookup"'), false, 'meaning-choice pre-answer shows zero quick look-up buttons');
+  assert.equal(mcPre.includes('nbv-option-row'), false, 'unanswered choices keep no option-row wrapper');
+  for (let i = 1; i <= 3; i++) {
+    assert.equal(mcPre.includes(pool[i].lemma), false, `meaning-choice pre-answer hides distractor ${pool[i].lemma}`);
+  }
+
+  // After answering meaning-choice: all 4 become div.nbv-option with quick look-up buttons and distractor lemmas, never disabled buttons or duplicate prompt lookup.
+  mcState.answer = { choice: 1, result: 'wrong', grade: 1, at: now };
+  const mcPost = core.reviewHtml(dkPool, mcState, 10, { now });
+  const mcPromptBlock = mcPost.slice(mcPost.indexOf('nbv-quiz__word'), mcPost.indexOf('nbv-options'));
+  assert.equal(mcPromptBlock.includes('data-act="lookup"'), false, 'prompt headword does not duplicate answer card lookup');
+  assert.match(mcPost, /<div class="nbv-option is-right">/);
+  assert.match(mcPost, /<div class="nbv-option is-wrong is-chosen">/);
+  assert.doesNotMatch(mcPost, /<button[^>]*class="nbv-option[^"]*"[^>]*disabled/);
+  assert.match(mcPost, new RegExp(`<small>${pool[2].lemma}</small>`), 'unpicked wrong meaning-choice options also show their word');
+  assert.doesNotMatch(mcPost, new RegExp(`data-q="${pool[1].lemma}" data-lang="da"`), 'English distractors do not inherit the prompt entry language');
+  for (const w of ['give', pool[1].lemma, pool[2].lemma, pool[3].lemma]) {
+    assert.ok(mcPost.includes(`data-q="${w}"`), `meaning-choice post-answer has quick look-up for ${w}`);
+  }
+  assert.match(mcPost, /nbv-answer__head[\s\S]*class="nbv-lookup" data-act="lookup" data-q="give" data-lang="da"/);
+
+  // Word-option questions omit lookup buttons before answering, then render lookup buttons inside each div.nbv-option after answering.
+  for (const kind of ['word-choice', 'listen-choice', 'cloze-choice']) {
+    const wcState = core.startReview(pool, 10, now);
+    wcState.started = true;
+    wcState.queue = [pool[0].id];
+    wcState.question = {
+      id: pool[0].id,
+      lemma: pool[0].lemma,
+      level: 1,
+      kind,
+      prompt: kind === 'cloze-choice' ? 'Across the _____.' : pool[0].definition,
+      options: [pool[0].lemma, pool[1].lemma, pool[2].lemma, pool[3].lemma],
+      optionWords: [pool[0].lemma, pool[1].lemma, pool[2].lemma, pool[3].lemma],
+      correct: 0,
+      answers: [],
+      reveal: 0,
+    };
+    const pre = quizSection(core.reviewHtml(pool, wcState, 10, { now }));
+    assert.equal(pre.includes('data-act="lookup"'), false, `${kind} pre-answer shows zero quick look-up buttons`);
+    assert.equal(pre.includes('nbv-option-row'), false, `${kind} pre-answer uses clean choice buttons`);
+
+    wcState.answer = { choice: 0, result: 'right', grade: 3, at: now };
+    const post = core.reviewHtml(pool, wcState, 10, { now });
+    for (let i = 0; i < 4; i++) {
+      assert.match(post, new RegExp(`<div class="nbv-option[^>]*>[\\s\\S]*class="nbv-lookup" data-act="lookup" data-q="${pool[i].lemma}"`), `${kind} post-answer has lookup for ${pool[i].lemma}`);
+    }
+  }
+
+  // synonym-choice & antonym-choice omit lookup pre-answer and target options[i] (not optionWords[correct]=lemma) post-answer.
+  for (const kind of ['synonym-choice', 'antonym-choice']) {
+    const relState = core.startReview(pool, 10, now);
+    relState.started = true;
+    relState.queue = [pool[0].id];
+    relState.question = {
+      id: pool[0].id,
+      lemma: pool[0].lemma,
+      level: 2,
+      kind,
+      prompt: pool[0].lemma,
+      options: ['haven', pool[1].lemma, pool[2].lemma, pool[3].lemma],
+      optionWords: [pool[0].lemma, pool[1].lemma, pool[2].lemma, pool[3].lemma],
+      correct: 0,
+      answers: [],
+      reveal: 0,
+    };
+    const relPre = quizSection(core.reviewHtml(pool, relState, 10, { now }));
+    assert.equal(relPre.includes('data-act="lookup"'), false, `${kind} pre-answer shows zero quick look-up buttons`);
+    relState.answer = { choice: 0, result: 'right', grade: 3, at: now };
+    const relPost = core.reviewHtml(pool, relState, 10, { now });
+    assert.match(relPost, /<div class="nbv-option is-right is-chosen">[\s\S]*haven[\s\S]*class="nbv-lookup" data-act="lookup" data-q="haven"/);
+  }
+
+  // word-form cue hides lookup before answering and adds lowercased lookup once answered; flash shows lookup only on revealed answer card.
+  const wfState = core.startReview(pool, 10, now);
+  wfState.started = true;
+  wfState.queue = [pool[0].id];
+  wfState.question = {
+    id: pool[0].id,
+    lemma: pool[0].lemma,
+    level: 2,
+    kind: 'word-form',
+    prompt: 'An old _____.',
+    cue: 'DECREPITUDE',
+    options: [],
+    optionWords: [],
+    correct: -1,
+    answers: [pool[0].lemma],
+    reveal: 0,
+  };
+  const wfPre = quizSection(core.reviewHtml(pool, wfState, 10, { now }));
+  assert.match(wfPre, /class="nbv-quiz__cue"[^>]*>DECREPITUDE</);
+  assert.equal(wfPre.includes('data-act="lookup"'), false, 'word-form pre-answer hides cue lookup button');
+  wfState.answer = { result: 'wrong', grade: 1, at: now, typed: 'wrong' };
+  const wfPost = core.reviewHtml(pool, wfState, 10, { now });
+  assert.match(wfPost, /class="nbv-quiz__cue-row"><p class="nbv-quiz__cue"[^>]*>DECREPITUDE<\/p><button type="button" class="nbv-lookup" data-act="lookup" data-q="decrepitude"/);
+
+  const flUnrevealed = core.startReview(pool, 10, now);
+  flUnrevealed.started = true;
+  flUnrevealed.queue = [pool[0].id];
+  flUnrevealed.question = {
+    id: pool[0].id,
+    lemma: pool[0].lemma,
+    level: 0,
+    kind: 'flash',
+    prompt: pool[0].lemma,
+    options: [],
+    optionWords: [],
+    correct: -1,
+    answers: [],
+    reveal: 0,
+  };
+  assert.equal(quizSection(core.reviewHtml(pool, flUnrevealed, 10, { now })).includes('data-act="lookup"'), false, 'unrevealed flash card hides lookup button');
+  flUnrevealed.revealed = true;
+  const flHtml = core.reviewHtml(pool, flUnrevealed, 10, { now });
+  const flPromptBlock = flHtml.slice(flHtml.indexOf('nbv-quiz__word'), flHtml.indexOf('nbv-answer'));
+  assert.equal(flPromptBlock.includes('data-act="lookup"'), false, 'flash prompt does not duplicate revealed answer card lookup');
+  assert.match(flHtml, new RegExp(`nbv-answer__head[\\s\\S]*class="nbv-lookup" data-act="lookup" data-q="${pool[0].lemma}"`));
+
+  // Summary rows (already known, moved, missed) carry quick look-up icon buttons.
+  const sumState = core.startReview(pool, 10, now);
+  sumState.started = true;
+  sumState.queue = [pool[0].id];
+  sumState.index = 1;
+  sumState.knownMarked = [pool[1].lemma];
+  sumState.results = [{ id: pool[0].id, lemma: pool[0].lemma, grade: 1, ms: 4000, maturityBefore: 'young', maturityAfter: 'relearning' }];
+  const sumHtml = core.reviewHtml(pool, sumState, 10, { now });
+  assert.match(sumHtml, new RegExp(`nbv-moved--known[\\s\\S]*<button type="button" class="nbv-missed__word" data-act="lookup" data-q="${pool[1].lemma}"`));
+  assert.match(sumHtml, new RegExp(`nbv-moved--known[\\s\\S]*class="nbv-lookup" data-act="lookup" data-q="${pool[1].lemma}"`));
+  assert.match(sumHtml, new RegExp(`nbv-moved--down[\\s\\S]*class="nbv-lookup" data-act="lookup" data-q="${pool[0].lemma}"`));
+  assert.match(sumHtml, new RegExp(`nbv-missed[\\s\\S]*class="nbv-lookup" data-act="lookup" data-q="${pool[0].lemma}"`));
+}
+
 /* ------------------------------------------------------------------- FSRS */
 {
   const fresh = { reps: 0, createdAt: now };

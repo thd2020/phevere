@@ -1,5 +1,7 @@
 # Learning in Phevere: what works and what Phevere does
 
+2026-11-30: Unanswered questions and choices stay free of look-up buttons so recall comes first; once a question is answered (or a flashcard is revealed), quick look-up buttons (`data-act="lookup"`) appear directly on the four revealed choices (including `meaning-choice` distractors and `synonym-choice`/`antonym-choice` options), the answered `word-form` cue, the answer card, and every round-summary list. Answered choice cards also render as selectable text blocks so in-page hover lookup and text selection work across every revealed option.
+
 2026-11-26: Synonym and antonym questions now begin at the Young stage (removed from Learning), pick familiar everyday or already-learned words for both the answer and the three wrong options (skipping the format when only obscure words are available), and are capped at 10% of a session (`SYNONYM_CAP`). Dictionary lookups also keep up to sixteen synonyms and antonyms per entry instead of cutting off at six so common synonyms are still available.
 
 2026-11-07: Learn adds two exam formats, picking the opposite in meaning (GRE, TEM-4) and forming the word from a relative in capitals (Cambridge B2 First and C1 Advanced), and asks typed questions sooner: they aim at 78% right instead of 85%, and spelling's share of a session rose to 40%. Progress was rebuilt from scratch as plain panels in the order a learner asks, with the words learned and how that grew, true retention over 30 days, a memory curve and a 26-week study calendar.

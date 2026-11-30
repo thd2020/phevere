@@ -3901,6 +3901,7 @@ export async function startApp(): Promise<void> {
       return;
     }
     if (ev.key === 'Enter') {
+      if (target?.closest('[data-act="lookup"], [data-act="nb-play"], [data-act="nb-override"], [data-act="nb-review-exit"]')) return;
       const next = page.querySelector<HTMLElement>('[data-act="nb-next"], [data-act="nb-start"], [data-act="nb-reveal"], [data-act="nb-round"]');
       if (!next) return;
       ev.preventDefault();

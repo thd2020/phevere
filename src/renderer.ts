@@ -2399,6 +2399,7 @@ function onReviewKey(ev: KeyboardEvent): void {
     return;
   }
   if (ev.key === 'Enter') {
+    if (target?.closest('[data-act="lookup"], [data-act="nb-play"], [data-act="nb-override"], [data-act="nb-review-exit"]')) return;
     const next = body.querySelector<HTMLElement>('[data-act="nb-next"], [data-act="nb-start"], [data-act="nb-reveal"], [data-act="nb-round"]');
     if (!next) return;
     ev.preventDefault();
