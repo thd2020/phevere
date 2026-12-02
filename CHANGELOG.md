@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.7] - 2026-12-02
+
 ### Changed
 
 - Configurable non-conflicting scan and clipboard shortcuts (2026-12-02): Scan under pointer (`Ctrl+Alt+Shift+G`), Scan active window (`Ctrl+Alt+Shift+W`), Scan clipboard image (`Ctrl+Alt+Shift+I`), and Clipboard history (`Ctrl+Alt+Shift+V`) are now editable in Settings → Shortcuts and default to `Ctrl+Alt+Shift+*` combinations so browsers, editors, and terminals keep `Ctrl+Shift+I/W/V/G`. Notifications, tray items, and Settings collision checks match the saved shortcuts. Desktop only.
@@ -785,7 +787,8 @@ All six downloads were replaced on the existing 2.1.0 release; the git tag is un
 - **Windows x64**, **run elevated** when using UIAutomation across the desktop (see README).
 - Install from the release asset; no separate Node.js install required.
 
-[Unreleased]: https://github.com/thd2020/phevere/compare/v4.3.6...HEAD
+[Unreleased]: https://github.com/thd2020/phevere/compare/v4.3.7...HEAD
+[4.3.7]: https://github.com/thd2020/phevere/compare/v4.3.6...v4.3.7
 [4.3.6]: https://github.com/thd2020/phevere/compare/v4.3.5...v4.3.6
 [4.3.5]: https://github.com/thd2020/phevere/compare/v4.3.4...v4.3.5
 [4.3.4]: https://github.com/thd2020/phevere/compare/v4.3.3...v4.3.4
