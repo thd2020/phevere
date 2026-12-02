@@ -64,9 +64,11 @@ function resizeContain(img: ImageRawData, width?: number, height?: number): Imag
 
 export function createElectronImageRaw(ImageRawBase: ImageRawBaseCtor): unknown {
   class ElectronImageRaw extends ImageRawBase {
-    static async open(path: string): Promise<ElectronImageRaw> {
-      const native = nativeImage.createFromPath(path);
-      if (native.isEmpty()) throw new Error(`Cannot decode image: ${path}`);
+    static async open(input: string | Buffer): Promise<ElectronImageRaw> {
+      const native = Buffer.isBuffer(input)
+        ? nativeImage.createFromBuffer(input)
+        : nativeImage.createFromPath(input);
+      if (native.isEmpty()) throw new Error(`Cannot decode image: ${Buffer.isBuffer(input) ? '<buffer>' : input}`);
       return new ElectronImageRaw(fromNative(native));
     }
 

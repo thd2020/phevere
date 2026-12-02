@@ -56,6 +56,8 @@ const mainConfig = {
     '@gutenye/ocr-common': 'commonjs2 @gutenye/ocr-common',
     '@gutenye/ocr-models': 'commonjs2 @gutenye/ocr-models',
     '@gutenye/ocr-models/node': 'commonjs2 @gutenye/ocr-models/node',
+    '@techstark/opencv-js': 'commonjs2 @techstark/opencv-js',
+    'js-clipper': 'commonjs2 js-clipper',
     'onnxruntime-node': 'commonjs2 onnxruntime-node',
     sharp: 'commonjs2 sharp',
   },

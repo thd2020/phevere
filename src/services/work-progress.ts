@@ -17,20 +17,18 @@ export interface WorkProgressState {
 }
 
 let progressWindow: BrowserWindow | null = null;
+let progressLoaded = false;
+let pendingState: WorkProgressState | null = null;
+let pendingCloseTimer: NodeJS.Timeout | null = null;
 
-function buildHtml(state: WorkProgressState): string {
-  const title = escapeHtml(state.title || t('main.progress.working'));
-  const subtitle = escapeHtml(state.subtitle || '');
-  const pct =
-    typeof state.percent === 'number'
-      ? Math.max(0, Math.min(100, Math.round(state.percent)))
-      : null;
-  const barInner =
-    pct == null
-      ? `<div class="bar indeterminate"></div>`
-      : `<div class="bar determinate" style="width:${pct}%"></div>`;
-  const pctLabel = pct == null ? '' : `<span class="pct">${escapeHtml(formatPercent(pct / 100))}</span>`;
+function cancelPendingClose(): void {
+  if (pendingCloseTimer) {
+    clearTimeout(pendingCloseTimer);
+    pendingCloseTimer = null;
+  }
+}
 
+function buildShellHtml(): string {
   return `<!DOCTYPE html>
 <html lang="${escapeHtml(uiLocale())}"><head><meta charset="utf-8"/>
 <style>
@@ -41,6 +39,7 @@ function buildHtml(state: WorkProgressState): string {
   .title{font-size:13px;font-weight:600;letter-spacing:.01em}
   .pct{font-size:11px;color:#94a3b8;font-variant-numeric:tabular-nums}
   .sub{font-size:11px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sub:empty{display:none}
   .track{height:3px;border-radius:999px;background:rgba(148,163,184,.25);overflow:hidden}
   .bar{height:100%;border-radius:999px;background:linear-gradient(90deg,#38bdf8,#818cf8,#c084fc)}
   .bar.determinate{transition:width .25s ease}
@@ -48,10 +47,38 @@ function buildHtml(state: WorkProgressState): string {
   @keyframes slide{0%{transform:translateX(-120%)}100%{transform:translateX(280%)}}
 </style></head>
 <body><div class="wrap">
-  <div class="row"><div class="title">${title}</div>${pctLabel}</div>
-  <div class="track">${barInner}</div>
-  ${subtitle ? `<div class="sub">${subtitle}</div>` : ''}
-</div></body></html>`;
+  <div class="row"><div class="title" id="t"></div><span class="pct" id="p"></span></div>
+  <div class="track"><div class="bar indeterminate" id="b"></div></div>
+  <div class="sub" id="s"></div>
+</div>
+<script>
+  window.__setProgress = function(title, subtitle, pctLabel, pct) {
+    document.getElementById('t').textContent = title || '';
+    document.getElementById('s').textContent = subtitle || '';
+    document.getElementById('p').textContent = pctLabel || '';
+    var b = document.getElementById('b');
+    if (pct === null || pct === undefined) {
+      b.className = 'bar indeterminate';
+      b.style.width = '';
+    } else {
+      b.className = 'bar determinate';
+      b.style.width = pct + '%';
+    }
+  };
+</script>
+</body></html>`;
+}
+
+function pushProgressState(win: BrowserWindow, state: WorkProgressState): void {
+  const title = state.title || t('main.progress.working');
+  const subtitle = state.subtitle || '';
+  const pct =
+    typeof state.percent === 'number'
+      ? Math.max(0, Math.min(100, Math.round(state.percent)))
+      : null;
+  const pctLabel = pct == null ? '' : formatPercent(pct / 100);
+  const call = `window.__setProgress && window.__setProgress(${JSON.stringify(title)},${JSON.stringify(subtitle)},${JSON.stringify(pctLabel)},${pct === null ? 'null' : pct});`;
+  void win.webContents.executeJavaScript(call).catch((): void => undefined);
 }
 
 function escapeHtml(s: string): string {
@@ -77,15 +104,21 @@ export function showWorkProgress(
   screenY: number,
   state: WorkProgressState
 ): void {
+  cancelPendingClose();
   const pos = placeNear(screenX, screenY);
 
   if (progressWindow && !progressWindow.isDestroyed()) {
     progressWindow.setPosition(pos.x, pos.y, false);
-    void progressWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildHtml(state))}`);
-    progressWindow.showInactive();
+    pendingState = state;
+    if (progressLoaded) {
+      pushProgressState(progressWindow, state);
+      progressWindow.showInactive();
+    }
     return;
   }
 
+  progressLoaded = false;
+  pendingState = state;
   progressWindow = new BrowserWindow({
     width: 280,
     height: 72,
@@ -110,26 +143,45 @@ export function showWorkProgress(
   progressWindow.setIgnoreMouseEvents(true);
   progressWindow.on('closed', () => {
     progressWindow = null;
+    progressLoaded = false;
+    pendingState = null;
+    cancelPendingClose();
   });
 
-  void progressWindow
-    .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildHtml(state))}`)
+  const win = progressWindow;
+  void win
+    .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildShellHtml())}`)
     .then(() => {
-      if (progressWindow && !progressWindow.isDestroyed()) {
-        progressWindow.showInactive();
-      }
+      if (win.isDestroyed()) return;
+      progressLoaded = true;
+      if (pendingState) pushProgressState(win, pendingState);
+      win.showInactive();
     })
     .catch((err) => console.warn('progress window failed', err));
 }
 
 export function updateWorkProgress(state: WorkProgressState): void {
   if (!progressWindow || progressWindow.isDestroyed()) return;
-  void progressWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildHtml(state))}`);
+  pendingState = state;
+  if (progressLoaded) {
+    pushProgressState(progressWindow, state);
+  }
 }
 
 export function closeWorkProgress(): void {
+  cancelPendingClose();
+  pendingState = null;
+  progressLoaded = false;
   if (progressWindow && !progressWindow.isDestroyed()) {
     progressWindow.close();
   }
   progressWindow = null;
+}
+
+export function closeWorkProgressAfter(ms: number): void {
+  cancelPendingClose();
+  pendingCloseTimer = setTimeout(() => {
+    pendingCloseTimer = null;
+    closeWorkProgress();
+  }, Math.max(0, ms));
 }

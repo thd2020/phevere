@@ -10,6 +10,7 @@
 import * as fs from 'fs';
 import type { OcrQuad, OcrRawLine, OcrRawPage, OcrRawWord } from '@phevere/core/ocr-layout';
 import { subQuad } from '@phevere/core/ocr-layout';
+import { fastImageToInput } from './ocr-split-lines';
 
 export type CtcChar = { ch: string; t: number; p: number };
 
@@ -120,10 +121,10 @@ export class PpOcrPageReader {
     return this.ready;
   }
 
-  /** Read a PNG file of `width` by `height` pixels into raw page lines in its pixel space. */
-  async read(file: string, width: number, height: number, opts: { keepCtc?: boolean } = {}): Promise<OcrRawPage> {
+  /** Read a PNG file or buffer of `width` by `height` pixels into raw page lines in its pixel space. */
+  async read(input: string | Buffer, width: number, height: number, opts: { keepCtc?: boolean } = {}): Promise<OcrRawPage> {
     await this.ensure();
-    const lineImages: { box: number[][]; image: any }[] = await this.det.run(file);
+    const lineImages: { box: number[][]; image: any }[] = await this.det.run(input);
     // Boxes are in the detector's input, which is resized to multiples of 32.
     const sx = width / Math.max(32, Math.ceil(width / 32) * 32);
     const sy = height / Math.max(32, Math.ceil(height / 32) * 32);
@@ -131,7 +132,7 @@ export class PpOcrPageReader {
     for (const li of lineImages) {
       if (!li?.box || li.box.length < 4 || !li.image) continue;
       const image = await li.image.resize({ height: 48 });
-      const modelData = this.rec.imageToInput(image, {});
+      const modelData = fastImageToInput(image, {});
       const output = await this.rec.runModel({ modelData });
       const steps = Number(output.dims[1]);
       const classes = Number(output.dims[2]);

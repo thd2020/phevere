@@ -27,6 +27,7 @@ import { finalizeOcrLines, glueSpacedLetters } from './ocr-text';
 import { createElectronImageRaw } from './ocr-image-electron';
 import { findOcrPackRoot, installedPackRoot } from './ocr-pack';
 import { PpOcrPageReader, type PpOcrModels } from './ocr-page-onnx';
+import { createSplitIntoLineImages, ensureOpenCvReady, fastImageToInput } from './ocr-split-lines';
 import { buildOcrPage, ocrPageText, pageLines, type OcrPage, type OcrRawLine, type OcrRawPage, type OcrQuad } from '@phevere/core/ocr-layout';
 
 export { glueSpacedLetters } from './ocr-text';
@@ -212,27 +213,16 @@ function assertOnnxNativeBinding(): void {
   }
 }
 
-/**
- * @gutenye/ocr-node is ESM. Webpack's require.resolve() of the external
- * returns the bare specifier, so pathToFileURL() pointed at
- * <cwd>/@gutenye/ocr-node. Resolve the file on disk and import() it
- * through Function so webpack cannot rewrite the load.
- */
-function patchGutenyeUnclip(): void {
-  const abs = resolveNodeModuleFile('@gutenye', 'ocr-common', 'build', 'backend', 'splitIntoLineImages.js');
-  if (!abs) return;
-  try {
-    const src = fs.readFileSync(abs, 'utf8');
-    if (src.includes('const unclip_ratio = 2.2')) return;
-    if (!src.includes('const unclip_ratio = 1.5')) return;
-    fs.writeFileSync(abs, src.replace('const unclip_ratio = 1.5', 'const unclip_ratio = 2.2'));
-    console.log('DB unclip_ratio 1.5 → 2.2 (same probe for v4/v5)');
-  } catch {
-    /* read-only pack */
-  }
-}
-
 const importEsm = new Function('u', 'return import(u)') as (u: string) => Promise<any>;
+
+async function loadOpenCvAndClipper(): Promise<{ cv: any; clipper: any }> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const cv = require('@techstark/opencv-js');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const clipper = require('js-clipper');
+  await ensureOpenCvReady(cv);
+  return { cv, clipper };
+}
 
 /**
  * Linux: assemble the GutenYe backend ourselves so sharp never loads. Its
@@ -246,8 +236,8 @@ async function loadGutenOcrLinux(): Promise<{ create: (opts: unknown) => Promise
     return pathToFileURL(abs).href;
   };
   const common = await importEsm(file('@gutenye', 'ocr-common', 'build', 'index.js'));
-  const split = await importEsm(file('@gutenye', 'ocr-common', 'build', 'backend', 'splitIntoLineImages.js'));
   const models = await importEsm(file('@gutenye', 'ocr-models', 'node.js'));
+  const { cv, clipper } = await loadOpenCvAndClipper();
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { InferenceSession } = require('onnxruntime-node');
   class FileUtils extends common.FileUtilsBase {
@@ -255,11 +245,12 @@ async function loadGutenOcrLinux(): Promise<{ create: (opts: unknown) => Promise
       return fs.promises.readFile(p, 'utf8');
     }
   }
+  const ImageRaw = createElectronImageRaw(common.ImageRawBase);
   common.registerBackend({
     FileUtils,
-    ImageRaw: createElectronImageRaw(common.ImageRawBase),
+    ImageRaw,
     InferenceSession,
-    splitIntoLineImages: split.splitIntoLineImages,
+    splitIntoLineImages: createSplitIntoLineImages(cv, clipper, ImageRaw as any),
     defaultModels: models.default,
   });
   return common.default;
@@ -326,7 +317,6 @@ async function withoutOpencvProcessHandlers<T>(load: () => Promise<T>): Promise<
 
 async function loadGutenOcr(): Promise<{ create: (opts: unknown) => Promise<any> }> {
   assertOnnxNativeBinding();
-  patchGutenyeUnclip();
   if (process.platform === 'linux') return loadGutenOcrLinux();
   const entry = resolveNodeModuleFile('@gutenye', 'ocr-node', 'build', 'index.js');
   if (!entry) {
@@ -334,6 +324,21 @@ async function loadGutenOcr(): Promise<{ create: (opts: unknown) => Promise<any>
   }
   const href = pathToFileURL(entry).href;
   const mod = await importEsm(href);
+  // Replace GutenYe's OpenCV line-splitter with our leak-free, non-blocking implementation.
+  const commonAbs = resolveNodeModuleFile('@gutenye', 'ocr-common', 'build', 'index.js');
+  const backendAbs = resolveNodeModuleFile('@gutenye', 'ocr-common', 'build', 'backend', 'index.js');
+  if (commonAbs && backendAbs) {
+    const common = await importEsm(pathToFileURL(commonAbs).href);
+    const backend = await importEsm(pathToFileURL(backendAbs).href);
+    const { cv, clipper } = await loadOpenCvAndClipper();
+    common.registerBackend({
+      FileUtils: backend.FileUtils,
+      ImageRaw: backend.ImageRaw,
+      InferenceSession: backend.InferenceSession,
+      splitIntoLineImages: createSplitIntoLineImages(cv, clipper, backend.ImageRaw),
+      defaultModels: backend.defaultModels,
+    });
+  }
   return mod.default || mod;
 }
 
@@ -478,6 +483,17 @@ class OnnxNativeOcrEngine implements OcrEngine {
   private pageReader: PpOcrPageReader | null = null;
   /** One detector and one recogniser, used for screen regions and whole images alike. */
   private models: PpOcrModels | null = null;
+  /** Serialize ONNX / OpenCV calls so hover, warm-up, and whole-page scans never overlap. */
+  private queue: Promise<void> = Promise.resolve();
+
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(fn, fn);
+    this.queue = next.then(
+      (): void => undefined,
+      (): void => undefined,
+    );
+    return next;
+  }
 
   getActiveProfileId(): string {
     return this.settings.activeProfileId;
@@ -548,18 +564,20 @@ class OnnxNativeOcrEngine implements OcrEngine {
     }
 
     saveOcrSettings(this.settings);
-    this.dispose();
-    this.available = null;
-    this.lastError = null;
-    try {
-      await this.ensureReady();
-      this.available = true;
-      return { ok: true, detail: t('main.ocr.using', { model: ocrProfileLabel(profile) }) };
-    } catch (error) {
-      this.available = false;
-      this.lastError = error instanceof Error ? error.message : String(error);
-      return { ok: false, detail: this.lastError };
-    }
+    return this.enqueue(async () => {
+      this.dispose();
+      this.available = null;
+      this.lastError = null;
+      try {
+        await this.ensureReady();
+        this.available = true;
+        return { ok: true, detail: t('main.ocr.using', { model: ocrProfileLabel(profile) }) };
+      } catch (error) {
+        this.available = false;
+        this.lastError = error instanceof Error ? error.message : String(error);
+        return { ok: false, detail: this.lastError };
+      }
+    });
   }
 
   private async ensureDownloaded(profile: OcrProfileMeta): Promise<void> {
@@ -644,90 +662,76 @@ class OnnxNativeOcrEngine implements OcrEngine {
   }
 
   async recognize(png: Buffer): Promise<OcrResult> {
-    try {
-      await this.ensureReady();
-    } catch (error) {
-      this.lastError = error instanceof Error ? error.message : String(error);
-      return { text: '', lines: [], engine: 'none' };
-    }
-
-    const tmp = path.join(
-      os.tmpdir(),
-      `phevere-onnx-ocr-${Date.now()}-${Math.random().toString(36).slice(2)}.png`
-    );
-    try {
-      fs.writeFileSync(tmp, png);
-      const size = pngSize(png);
-      const linesRaw: any[] = await this.ocr.detect(tmp);
-      const lines: OcrLine[] = (Array.isArray(linesRaw) ? linesRaw : [])
-        .map((row) => lineFromOcrRow(row, size?.width, size?.height))
-        .filter((l) => l.text.trim());
-      const finalized = finalizeOcrLines(lines);
-
-      const scores = (Array.isArray(linesRaw) ? linesRaw : [])
-        .map((r) => Number(r?.mean ?? r?.score))
-        .filter((n) => Number.isFinite(n));
-      const text = finalized.text;
-      const confidence =
-        scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : text ? 0.8 : 0;
-
-      return {
-        text,
-        lines: finalized.lines,
-        confidence,
-        engine: text ? 'onnx-native' : 'none',
-        language: 'multi',
-      };
-    } catch (error) {
-      this.lastError = error instanceof Error ? error.message : String(error);
-      console.warn('Native OCR recognize failed', this.lastError);
-      return { text: '', lines: [], engine: 'none' };
-    } finally {
+    return this.enqueue(async (): Promise<OcrResult> => {
       try {
-        fs.unlinkSync(tmp);
-      } catch {
-        /* ignore */
+        await this.ensureReady();
+      } catch (error) {
+        this.lastError = error instanceof Error ? error.message : String(error);
+        return { text: '', lines: [], engine: 'none' };
       }
-    }
+
+      try {
+        const size = pngSize(png);
+        const linesRaw: any[] = await this.ocr.detect(png);
+        const lines: OcrLine[] = (Array.isArray(linesRaw) ? linesRaw : [])
+          .map((row) => lineFromOcrRow(row, size?.width, size?.height))
+          .filter((l) => l.text.trim());
+        const finalized = finalizeOcrLines(lines);
+
+        const scores = (Array.isArray(linesRaw) ? linesRaw : [])
+          .map((r) => Number(r?.mean ?? r?.score))
+          .filter((n) => Number.isFinite(n));
+        const text = finalized.text;
+        const confidence =
+          scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : text ? 0.8 : 0;
+
+        return {
+          text,
+          lines: finalized.lines,
+          confidence,
+          engine: text ? 'onnx-native' : 'none',
+          language: 'multi',
+        };
+      } catch (error) {
+        this.lastError = error instanceof Error ? error.message : String(error);
+        console.warn('Native OCR recognize failed', this.lastError);
+        return { text: '', lines: [], engine: 'none' };
+      }
+    });
   }
 
   /** Whole image: every detected line, kept even when the recogniser is unsure, with word boxes. */
   async readPage(png: Buffer): Promise<OcrRawPage | null> {
-    try {
-      await this.ensureReady();
-    } catch (error) {
-      this.lastError = error instanceof Error ? error.message : String(error);
-      return null;
-    }
-    const size = pngSize(png);
-    if (!size || !this.modelFiles) return null;
-    if (!this.pageReader) {
-      this.pageReader = new PpOcrPageReader(this.modelFiles.dict, async () => {
-        await this.ensureReady();
-        if (!this.models) throw new Error('OCR models are not loaded');
-        return this.models;
-      });
-    }
-    const tmp = path.join(os.tmpdir(), `phevere-onnx-page-${Date.now()}-${Math.random().toString(36).slice(2)}.png`);
-    try {
-      // A large photo is read at about four megapixels (RapidOCR caps the long side at 2000 px
-      // for the same reason); a pixel budget rather than a side cap keeps long screenshots legible.
-      const k = Math.min(1, Math.sqrt(PAGE_PIXELS / Math.max(1, size.width * size.height)));
-      const w = Math.max(1, Math.round(size.width * k)), h = Math.max(1, Math.round(size.height * k));
-      fs.writeFileSync(tmp, k < 1 ? nativeImage.createFromBuffer(png).resize({ width: w, height: h, quality: 'best' }).toPNG() : png);
-      const raw = await this.pageReader.read(tmp, w, h);
-      return k < 1 ? scaleRawPage(raw, size.width, size.height, 1 / k) : raw;
-    } catch (error) {
-      this.lastError = error instanceof Error ? error.message : String(error);
-      console.warn('Native OCR page read failed', this.lastError);
-      return null;
-    } finally {
+    return this.enqueue(async (): Promise<OcrRawPage | null> => {
       try {
-        fs.unlinkSync(tmp);
-      } catch {
-        /* ignore */
+        await this.ensureReady();
+      } catch (error) {
+        this.lastError = error instanceof Error ? error.message : String(error);
+        return null;
       }
-    }
+      const size = pngSize(png);
+      if (!size || !this.modelFiles) return null;
+      if (!this.pageReader) {
+        this.pageReader = new PpOcrPageReader(this.modelFiles.dict, async () => {
+          await this.ensureReady();
+          if (!this.models) throw new Error('OCR models are not loaded');
+          return this.models;
+        });
+      }
+      try {
+        // A large photo is read at about four megapixels (RapidOCR caps the long side at 2000 px
+        // for the same reason); a pixel budget rather than a side cap keeps long screenshots legible.
+        const k = Math.min(1, Math.sqrt(PAGE_PIXELS / Math.max(1, size.width * size.height)));
+        const w = Math.max(1, Math.round(size.width * k)), h = Math.max(1, Math.round(size.height * k));
+        const inputPng = k < 1 ? nativeImage.createFromBuffer(png).resize({ width: w, height: h, quality: 'good' }).toPNG() : png;
+        const raw = await this.pageReader.read(inputPng, w, h);
+        return k < 1 ? scaleRawPage(raw, size.width, size.height, 1 / k) : raw;
+      } catch (error) {
+        this.lastError = error instanceof Error ? error.message : String(error);
+        console.warn('Native OCR page read failed', this.lastError);
+        return null;
+      }
+    });
   }
 
   private async ensureReady(): Promise<void> {
@@ -763,10 +767,16 @@ class OnnxNativeOcrEngine implements OcrEngine {
           recognitionPath: files.rec,
           dictionaryPath: files.dict,
         },
+        onnxOptions: {
+          // Avoid pinning ~1.4 GB of ONNX CPU arena memory after scanning a single large page.
+          enableCpuMemArena: false,
+        },
       };
       const { Detection, Recognition } = await loadGutenModels();
       const detection = await Detection.create(opts);
       const recognition = await Recognition.create(opts);
+      detection.imageToInput = fastImageToInput;
+      recognition.imageToInput = fastImageToInput;
       this.models = { detection, recognition };
       this.ocr = new (Ocr as unknown as new (m: PpOcrModels) => any)({ detection, recognition });
     })();

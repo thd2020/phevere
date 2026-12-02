@@ -132,9 +132,11 @@ async function start(): Promise<void> {
     else if ((e.ctrlKey || e.metaKey) && e.key === '0') setZoom(1);
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && !editing && view.mode === 'picture') {
       // Select all: the words of the picture, not the toolbar.
+      const layer = root.querySelector('.ocr-layer');
+      if (!layer) return;
       e.preventDefault();
       const r = document.createRange();
-      r.selectNodeContents(root.querySelector('.ocr-layer')!);
+      r.selectNodeContents(layer);
       const sel = window.getSelection();
       sel?.removeAllRanges();
       sel?.addRange(r);
