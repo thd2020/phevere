@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Configurable non-conflicting scan and clipboard shortcuts (2026-12-02): Scan under pointer (`Ctrl+Alt+Shift+G`), Scan active window (`Ctrl+Alt+Shift+W`), Scan clipboard image (`Ctrl+Alt+Shift+I`), and Clipboard history (`Ctrl+Alt+Shift+V`) are now editable in Settings → Shortcuts and default to `Ctrl+Alt+Shift+*` combinations so browsers, editors, and terminals keep `Ctrl+Shift+I/W/V/G`. Notifications, tray items, and Settings collision checks match the saved shortcuts. Desktop only.
+
+### Fixed
+
+- Stalling and high CPU/memory use when copying large screenshots (2026-12-02): the clipboard image watcher now checks Windows clipboard sequence numbers (and compact 32×32 thumbnails on other platforms) instead of decoding and PNG-encoding clipboard bitmaps every two seconds even across app restarts, caps clipboard, pasted, and dropped images at 4.2 megapixels before PNG conversion, turns off ONNX Runtime CPU arena caching, eliminates OpenCV WASM heap leaks and synchronous UI stalls during line splitting, serializes overlapping OCR scans in memory without temp PNG files, and keeps the progress and scanned-text windows from hanging or blanking out. Desktop only.
+- Global shortcut capture, conflict handling, and Clipboard History restore (2026-12-02): recording a shortcut in Settings now suspends active global hotkeys, supports shifted punctuation and `Insert` keys, keeps `Meta` separate from `Control` on Windows/Linux, warns cleanly when another app owns a shortcut without losing your choice, lets `Escape` close Settings without colliding with menu/recording cancellation, restores minimized main windows when opening Clipboard History, and keeps the hover switch from re-saving shortcuts. Desktop only.
+
 ## [4.3.6] - 2026-11-30
 
 ### Added

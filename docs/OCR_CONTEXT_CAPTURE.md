@@ -1,5 +1,7 @@
 # Beyond selectable text — context capture & OCR plan
 
+**2026-12-02:** Scan under pointer (`Ctrl+Alt+Shift+G`), Scan active window (`Ctrl+Alt+Shift+W`), Scan clipboard image (`Ctrl+Alt+Shift+I`), and Clipboard history (`Ctrl+Alt+Shift+V`) are now editable in Settings → Shortcuts with non-conflicting defaults; the clipboard image watcher checks Windows clipboard sequence numbers (and 32×32 thumbnails elsewhere) instead of PNG-encoding large bitmaps every two seconds, caps clipboard/pasted/dropped images at 4.2 megapixels before PNG conversion, and runs in-memory leak-free PP-OCR with ONNX CPU arena caching turned off.
+
 **2026-11-06:** The scanned-text window and the phone's Scan screen have Translate, which paints each paragraph's translation over the picture. See "Translate in place" below.
 
 **2026-11-06:** Whole images (pasted, dropped or clipboard images, Scan active window, and a scanned region with more than one line) open the scanned-text window: the picture with its recognised text in place. See "Text in place" below. A one-line region is still looked up straight away, and hover and Scan under pointer are unchanged.
@@ -18,10 +20,11 @@ Related: `src/services/native-selection.ts`, `src/services/hover-lookup.ts`, `sr
 | Shortcut + hold | Monitor mode `shortcut` | cycle / trigger (settings) |
 | **Hover dwell** | ~450 ms idle → UIA `RangeFromPoint`, else OCR under cursor | **editable** (default Ctrl+Shift+H) |
 | Region OCR | Drag rectangle → RapidOCR | **editable** (default Ctrl+Shift+O) |
-| Scan under pointer | Small rect OCR at cursor | Ctrl+Shift+G |
-| Scan active window | Foreground HWND bounds → OCR | Ctrl+Shift+W |
-| Clipboard image | Win+Shift+S / copy image → OCR | Ctrl+Shift+I |
-| Now playing | Windows SMTC media session | Ctrl+Alt+Shift+P (Settings → Shortcuts) |
+| Scan under pointer | Small rect OCR at cursor | **editable** (default Ctrl+Alt+Shift+G) |
+| Scan active window | Foreground HWND bounds → OCR | **editable** (default Ctrl+Alt+Shift+W) |
+| Clipboard image | Win+Shift+S / copy image → OCR | **editable** (default Ctrl+Alt+Shift+I) |
+| Clipboard history | Open Clipboard History panel in main window | **editable** (default Ctrl+Alt+Shift+V) |
+| Now playing | Windows SMTC media session | **editable** (default Ctrl+Alt+Shift+P) |
 | Translate and replace | Synthetic copy, translate, synthetic paste; clipboard restored | **editable**, off by default (default Ctrl+Alt+T) |
 | Choose a translation | Same copy, then a panel of every engine; Enter pastes | **editable**, off by default (default Ctrl+Alt+Shift+T) |
 
@@ -83,7 +86,7 @@ This interface is also the target for the **macOS AX draft** (`docs/MACOS_SELECT
 ### Phase 1 — Screen capture
 
 - [x] Transparent overlay for region select
-- [x] Optional “grab under cursor” small rect (`Ctrl+Shift+G`)
+- [x] Optional “grab under cursor” small rect (**editable**, default `Ctrl+Alt+Shift+G`)
 - [x] Prefer Electron `desktopCapturer` for portability; crop in the **returned bitmap’s** pixel space (`getSize()` / display DIP). Packaged Electron often ignores `thumbnailSize`, so using `display.scaleFactor` alone sliced glyphs.
 - [x] Persist capture only in memory / short-lived temp; never upload by default
 
@@ -106,7 +109,7 @@ This interface is also the target for the **macOS AX draft** (`docs/MACOS_SELECT
 
 - [x] Wire OCR region shortcut (editable in settings; default `Ctrl+Shift+O`) → region OCR → popup
 - [x] Hover dwell lookup (UIA first, OCR fallback); toggle shortcut editable in settings. Popup anchor is the Electron DIP cursor (`coordSpace: 'dip'`). Win32 UIA `GetWordAtPoint` is called with physical pixels; its bounding rect is **not** used for placement (HiDPI `screenToDipPoint` on DIP points pinned the strip to one workArea corner).
-- [x] Explicit “read this window” action (`Ctrl+Shift+W` / `⌘⇧W`, foreground HWND or macOS System Events bounds + OCR)
+- [x] Explicit “read this window” action (**editable**, default `Ctrl+Alt+Shift+W` / `⌘⌥⇧W`, foreground HWND or macOS System Events bounds + OCR)
 
 ### Phase 5 — Media sessions
 
@@ -118,7 +121,7 @@ Solves Spotify-class apps with clean strings and no OCR.
 ### Phase 6 — Images & PDFs
 
 - [x] Drag/drop or paste image → OCR → scanned-text window with the text in place (main window + settings dropzone)
-- [x] Clipboard watcher: bitmap (e.g. Win+Shift+S / ⌘⌃⇧4) → balloon or Notification + `Ctrl+Shift+I` / `⌘⇧I` OCR
+- [x] Clipboard watcher: bitmap (e.g. Win+Shift+S / ⌘⌃⇧4) → sequence-gated balloon or Notification + **editable** `Ctrl+Alt+Shift+I` / `⌘⌥⇧I` OCR (images capped at 4.2 MP)
 - [ ] UVDoc dewarp for photographed pages when quality needs it
 - [ ] PDF page raster → OCR (deferred)
 
