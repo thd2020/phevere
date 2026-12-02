@@ -20,7 +20,7 @@ function keyToAcceleratorToken(ev: KeyboardEvent): string | null {
   if (k === 'Escape') {
     return null;
   }
-  if (['Control', 'Shift', 'Alt', 'Meta'].includes(k)) {
+  if (['Control', 'Shift', 'Alt', 'Meta', 'OS', 'Super'].includes(k)) {
     return null;
   }
 
@@ -84,7 +84,7 @@ function keyToAcceleratorToken(ev: KeyboardEvent): string | null {
     }
   }
 
-  // Fallback: physical code (helps when key is wrong for layout)
+  // Fallback: physical code (helps when Shift or keyboard layout alters ev.key)
   const code = ev.code;
   if (code.startsWith('Key')) {
     return code.slice(3).toUpperCase();
@@ -92,12 +92,39 @@ function keyToAcceleratorToken(ev: KeyboardEvent): string | null {
   if (code.startsWith('Digit')) {
     return code.slice(5);
   }
+  const codePunct: Record<string, string> = {
+    Minus: '-',
+    Equal: '=',
+    BracketLeft: '[',
+    BracketRight: ']',
+    Backslash: '\\',
+    Semicolon: ';',
+    Quote: "'",
+    Comma: ',',
+    Period: '.',
+    Slash: '/',
+    Backquote: '`',
+  };
+  if (codePunct[code]) {
+    return codePunct[code];
+  }
   if (code.startsWith('Numpad')) {
     return null;
   }
 
   return null;
 }
+
+const STANDALONE_KEYS = new Set([
+  'PrintScreen',
+  'VolumeMute',
+  'VolumeDown',
+  'VolumeUp',
+  'MediaNextTrack',
+  'MediaPreviousTrack',
+  'MediaStop',
+  'MediaPlayPause',
+]);
 
 export function keyboardEventToElectronAccelerator(ev: KeyboardEvent): string | null {
   const mac = isMac();
@@ -113,10 +140,8 @@ export function keyboardEventToElectronAccelerator(ev: KeyboardEvent): string | 
     if (hasMeta) parts.push('CommandOrControl');
     if (hasCtrl) parts.push('Control');
   } else {
-    // Ensure Ctrl on Windows maps correctly to CommandOrControl for cross-platform safety
-    if (hasCtrl || hasMeta) {
-      parts.push('CommandOrControl');
-    }
+    if (hasCtrl) parts.push('CommandOrControl');
+    if (hasMeta) parts.push('Super');
   }
   
   if (hasAlt) {
@@ -132,7 +157,13 @@ export function keyboardEventToElectronAccelerator(ev: KeyboardEvent): string | 
   }
 
   // If the user only pressed a modifier key by itself, ignore it
-  if (['Control', 'Shift', 'Alt', 'Meta'].includes(ev.key)) {
+  if (['Control', 'Shift', 'Alt', 'Meta', 'OS', 'Super'].includes(ev.key)) {
+    return null;
+  }
+
+  // Reject bare or Shift-only typing/editing keys so global shortcuts cannot hijack normal typing.
+  const canStandAlone = /^F([1-9]|1[0-9]|2[0-4])$/.test(token) || STANDALONE_KEYS.has(token);
+  if (!hasCtrl && !hasAlt && !hasMeta && !canStandAlone) {
     return null;
   }
 

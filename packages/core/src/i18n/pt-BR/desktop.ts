@@ -69,6 +69,7 @@ export default {
   'desktop.settings.shortcuts.scanActiveWindow': 'Escanear a janela ativa',
   'desktop.settings.shortcuts.scanClipboardImage': 'Escanear imagem copiada',
   'desktop.settings.shortcuts.lookUpNowPlaying': 'Consultar o que está tocando',
+  'desktop.settings.shortcuts.clipboardHistory': 'Histórico da área de transferência',
   'desktop.settings.shortcuts.recording': 'Pressione um atalho…',
   'desktop.settings.shortcuts.saved': 'Salvo',
   'desktop.settings.shortcuts.saveFailed': 'Não foi possível salvar',

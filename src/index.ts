@@ -24,13 +24,13 @@ import {
 import { contextCaptureHub, ContextEvent, selectionToContext } from './services/context-capture';
 import { captureScreenRegion, captureAroundPoint, canCaptureWithoutPrompt } from './services/screen-capture';
 import { ocrEngine, textNearPoint, ensureOcrDeps, getOcrStatus, setOcrProfile, resetOcrEngine, recognizeOcrPage, ocrPageLineCount, type OcrPageResult } from './services/ocr-engine';
-import { configureOcrResultTranslate, openOcrResultWindow } from './services/ocr-result-window';
+import { configureOcrResultClipboard, configureOcrResultTranslate, openOcrResultWindow } from './services/ocr-result-window';
 import { pageTarget, translateUnits } from '@phevere/core/ocr-translate';
 import { isLookupWorthy } from './services/text-normalize';
 import { HoverLookupService, phevereWindowFocused } from './services/hover-lookup';
 import { placePopupNearPoint, placePanelNearPoint, eventCoordSpace, physicalToDip, setWindowBounds, type ScreenCoordSpace, type PanelSide } from './services/popup-placement';
 import { popupSize } from './services/popup-size';
-import { showWorkProgress, updateWorkProgress, closeWorkProgress } from './services/work-progress';
+import { showWorkProgress, updateWorkProgress, closeWorkProgress, closeWorkProgressAfter } from './services/work-progress';
 import { isAcceleratorPhysicallyHeld, isPrimaryMouseDown, primaryMousePressedSinceLastPoll } from './services/accelerator-key-state';
 import { getForegroundWindowBoundsDip } from './services/foreground-window';
 import { getNowPlaying, formatNowPlayingQuery } from './services/media-session';
@@ -97,12 +97,22 @@ import {
   type BookPayload,
   type BookScope,
 } from '@phevere/core';
-import { readClipboardImage, loadImageFileAsPng, pngFromBase64 } from './services/clipboard-image';
 import {
+  getClipboardSequenceNumber,
+  hasClipboardImage,
+  loadImageFileAsPng,
+  MAX_OCR_IMAGE_PIXELS,
+  pngFromBase64,
+  readClipboardImage,
+  readClipboardImageSignature,
+} from './services/clipboard-image';
+import {
+  formatAcceleratorForDisplay,
   loadMonitorSettings,
   saveMonitorSettingsFile,
   mergeMonitorSettings,
   monitorDefaults,
+  normalizeAccelerator,
   MonitorMode,
   MonitorSettings,
   LookupOpens,
@@ -342,10 +352,30 @@ let registeredGrabAccelerator: string | null = null;
 let registeredReadWindowAccelerator: string | null = null;
 let registeredClipboardOcrAccelerator: string | null = null;
 let registeredMediaAccelerator: string | null = null;
+let registeredClipboardHistoryAccelerator: string | null = null;
 let registeredQuickReplaceAccelerator: string | null = null;
 let registeredQuickPanelAccelerator: string | null = null;
-let lastClipboardImageHash: string | null = null;
+let shortcutsSuspended = false;
 let clipboardImageWatchTimer: NodeJS.Timeout | null = null;
+let clipboardImageWatchActive = false;
+let clipboardImagePausedUntil = 0;
+let lastClipboardSeq: number | null = null;
+let lastClipboardImageSig: string | null = null;
+let ocrScanInFlight = false;
+
+function pauseClipboardImageWatcher(ms: number): void {
+  clipboardImagePausedUntil = Math.max(clipboardImagePausedUntil, Date.now() + ms);
+}
+
+function noteOwnClipboardImageWrite(): void {
+  clipboardImagePausedUntil = 0;
+  const seq = getClipboardSequenceNumber();
+  if (seq !== null) {
+    lastClipboardSeq = seq;
+    return;
+  }
+  lastClipboardImageSig = hasClipboardImage() ? readClipboardImageSignature() : null;
+}
 /** Max age of last selection for "select text, then press trigger" (ms). */
 const TRIGGER_AFTER_SELECTION_MAX_MS = 60_000;
 let nativeSelectionHandlerRegistered = false;
@@ -404,7 +434,9 @@ function clipboardOcrHint(): string {
 }
 
 function clipboardOcrReadyHint(): string {
-  return t('main.notify.clipboardImageReady', { keys: process.platform === 'darwin' ? '⌘⇧I' : 'Ctrl+Shift+I' });
+  return t('main.notify.clipboardImageReady', {
+    keys: formatAcceleratorForDisplay(monitorSettings.clipboardOcrShortcut),
+  });
 }
 let lastPopupText: string = '';
 let lastPopupAt: number = 0;
@@ -501,10 +533,11 @@ function unregisterTriggerShortcut(): void {
 function syncGlobalMonitorShortcuts(): void {
   unregisterCycleMonitorShortcut();
   unregisterTriggerShortcut();
+  if (shortcutsSuspended) return;
 
   const acc = monitorSettings.cycleShortcut;
   const ok = globalShortcut.register(acc, () => {
-    cycleMonitoringMode();
+    setTimeout(() => cycleMonitoringMode(), 0);
   });
   if (ok) {
     registeredCycleAccelerator = acc;
@@ -515,7 +548,7 @@ function syncGlobalMonitorShortcuts(): void {
   if (monitorSettings.mode === 'shortcut') {
     const accTrigger = monitorSettings.triggerShortcut;
     const okTrigger = globalShortcut.register(accTrigger, () => {
-      onTriggerShortcutAfterSelection();
+      setTimeout(() => onTriggerShortcutAfterSelection(), 0);
     });
     if (okTrigger) {
       registeredTriggerAccelerator = accTrigger;
@@ -650,7 +683,7 @@ function registerOrWarn(acc: string, handler: () => void, label: string): string
   return null;
 }
 
-/** OCR / hover / grab / media shortcuts from settings + fixed clipboard-history. */
+/** OCR / hover / grab / media / clipboard shortcuts from settings. */
 function syncFixedAppShortcuts(): void {
   unregisterAccel(registeredOcrAccelerator);
   unregisterAccel(registeredHoverAccelerator);
@@ -658,73 +691,96 @@ function syncFixedAppShortcuts(): void {
   unregisterAccel(registeredReadWindowAccelerator);
   unregisterAccel(registeredClipboardOcrAccelerator);
   unregisterAccel(registeredMediaAccelerator);
+  unregisterAccel(registeredClipboardHistoryAccelerator);
   registeredOcrAccelerator = null;
   registeredHoverAccelerator = null;
   registeredGrabAccelerator = null;
   registeredReadWindowAccelerator = null;
   registeredClipboardOcrAccelerator = null;
   registeredMediaAccelerator = null;
+  registeredClipboardHistoryAccelerator = null;
+
+  if (shortcutsSuspended) {
+    syncQuickTranslateShortcuts();
+    return;
+  }
 
   registeredOcrAccelerator = registerOrWarn(
     monitorSettings.ocrShortcut,
     () => {
-      if (ocrOverlayWindow && !ocrOverlayWindow.isDestroyed()) {
-        closeOcrOverlay();
-        log.info('main', 'OCR ROI overlay cancelled via shortcut');
-        return;
-      }
-      void startOcrRegionCapture();
+      setTimeout(() => {
+        if (ocrOverlayWindow && !ocrOverlayWindow.isDestroyed()) {
+          closeOcrOverlay();
+          log.info('main', 'OCR ROI overlay cancelled via shortcut');
+          return;
+        }
+        void startOcrRegionCapture();
+      }, 0);
     },
     'ocr',
   );
 
   registeredHoverAccelerator = registerOrWarn(
     monitorSettings.hoverShortcut,
-    () => setHoverEnabled(!monitorSettings.hoverEnabled),
+    () => setTimeout(() => setHoverEnabled(!monitorSettings.hoverEnabled), 0),
     'hover',
   );
 
   registeredGrabAccelerator = registerOrWarn(
-    'CommandOrControl+Shift+G',
-    () => void grabOcrUnderCursor(),
+    monitorSettings.grabShortcut,
+    () => setTimeout(() => void grabOcrUnderCursor(), 0),
     'grab',
   );
 
   registeredReadWindowAccelerator = registerOrWarn(
-    'CommandOrControl+Shift+W',
-    () => void readForegroundWindowOcr(),
+    monitorSettings.readWindowShortcut,
+    () => setTimeout(() => void readForegroundWindowOcr(), 0),
     'read-window',
   );
 
   registeredClipboardOcrAccelerator = registerOrWarn(
-    'CommandOrControl+Shift+I',
-    () => void ocrClipboardImage(),
+    monitorSettings.clipboardOcrShortcut,
+    () => setTimeout(() => void ocrClipboardImage(), 0),
     'clipboard-ocr',
   );
 
   registeredMediaAccelerator = registerOrWarn(
     monitorSettings.mediaShortcut,
-    () => void lookupNowPlaying(),
+    () => setTimeout(() => void lookupNowPlaying(), 0),
     'media',
   );
 
-  syncQuickTranslateShortcuts();
+  registeredClipboardHistoryAccelerator = registerOrWarn(
+    monitorSettings.clipboardHistoryShortcut,
+    () => {
+      setTimeout(() => {
+        showOrRestoreMainWindow();
+        try {
+          mainWindow?.webContents.send('show-clipboard-history');
+        } catch {
+          /* ignore */
+        }
+      }, 0);
+    },
+    'clipboard-history',
+  );
 
-  // Clipboard history panel (fixed; not settings-editable)
-  try {
-    globalShortcut.unregister('CommandOrControl+Shift+V');
-  } catch {
-    /* ignore */
-  }
-  try {
-    globalShortcut.register('CommandOrControl+Shift+V', () => {
-      if (mainWindow) {
-        mainWindow.webContents.send('show-clipboard-history');
-      }
-    });
-  } catch {
-    /* ignore */
-  }
+  syncQuickTranslateShortcuts();
+}
+
+function suspendGlobalShortcuts(): void {
+  if (shortcutsSuspended) return;
+  shortcutsSuspended = true;
+  unregisterCycleMonitorShortcut();
+  unregisterTriggerShortcut();
+  syncFixedAppShortcuts();
+}
+
+function resumeGlobalShortcuts(): void {
+  if (!shortcutsSuspended) return;
+  shortcutsSuspended = false;
+  syncGlobalMonitorShortcuts();
+  syncFixedAppShortcuts();
 }
 
 function registerFixedAppShortcuts(): void {
@@ -743,7 +799,9 @@ function setHoverEnabled(enabled: boolean): void {
   }
   log.info('main', enabled ? 'Hover lookup enabled' : 'Hover lookup disabled');
   notifyUser(
-    t(enabled ? 'main.notify.hoverOn' : 'main.notify.hoverOff', { shortcut: monitorSettings.hoverShortcut }),
+    t(enabled ? 'main.notify.hoverOn' : 'main.notify.hoverOff', {
+      shortcut: formatAcceleratorForDisplay(monitorSettings.hoverShortcut),
+    }),
     'hoverToggle',
   );
 }
@@ -777,9 +835,17 @@ function syncQuickTranslateShortcuts(): void {
   unregisterAccel(registeredQuickPanelAccelerator);
   registeredQuickReplaceAccelerator = null;
   registeredQuickPanelAccelerator = null;
-  if (!quickPrefs.enabled || !canSynthesizeKeys()) return;
-  registeredQuickReplaceAccelerator = registerOrWarn(quickPrefs.replaceShortcut, () => void runQuickReplace(), 'quick-replace');
-  registeredQuickPanelAccelerator = registerOrWarn(quickPrefs.panelShortcut, () => void openQuickPanel(), 'quick-panel');
+  if (shortcutsSuspended || !quickPrefs.enabled || !canSynthesizeKeys()) return;
+  registeredQuickReplaceAccelerator = registerOrWarn(
+    quickPrefs.replaceShortcut,
+    () => setTimeout(() => void runQuickReplace(), 0),
+    'quick-replace',
+  );
+  registeredQuickPanelAccelerator = registerOrWarn(
+    quickPrefs.panelShortcut,
+    () => setTimeout(() => void openQuickPanel(), 0),
+    'quick-panel',
+  );
 }
 
 /** The engines for the panel, the Translation engine from Settings first. */
@@ -795,8 +861,10 @@ async function runQuickReplace(): Promise<void> {
   if (quickBusy) return;
   quickBusy = true;
   clipboardService.pauseFor(4000);
+  pauseClipboardImageWatcher(4000);
   try {
     const { text, backup } = await copySelection();
+    noteOwnClipboardImageWrite();
     if (!text) return;
     const hit = await dictionaryService.translateText(text, quickPrefs.to, quickPrefs.from, loadTranslationPrefs().provider);
     if (!hit?.text) {
@@ -804,7 +872,9 @@ async function runQuickReplace(): Promise<void> {
       return;
     }
     clipboardService.pauseFor(2000);
+    pauseClipboardImageWatcher(2000);
     await pasteText(shapeLike(text, hit.text), backup);
+    noteOwnClipboardImageWrite();
   } catch (error) {
     log.warn('main', 'Quick translation failed', { err: String(error) });
   } finally {
@@ -843,9 +913,11 @@ async function openQuickPanel(): Promise<void> {
   if (quickBusy) return;
   quickBusy = true;
   clipboardService.pauseFor(4000);
+  pauseClipboardImageWatcher(4000);
   try {
     const hwnd = foregroundWindowHandle();
     const { text, backup } = await copySelection();
+    noteOwnClipboardImageWrite();
     if (!text) return;
     quickSession = { text, backup, hwnd };
     const win = quickPanelWindow();
@@ -885,7 +957,12 @@ function closeQuickPanel(paste: string | false): void {
   if (process.platform === 'darwin') app.hide();
   if (paste === false) return;
   clipboardService.pauseFor(2000);
-  setTimeout(() => void pasteText(shapeLike(session.text, paste), session.backup), 120);
+  pauseClipboardImageWatcher(2000);
+  setTimeout(() => {
+    void pasteText(shapeLike(session.text, paste), session.backup).finally(() => {
+      noteOwnClipboardImageWrite();
+    });
+  }, 120);
 }
 
 ipcMain.handle('quick-panel-translate', async (_e, req: { from?: string; to?: string; provider?: string }) => {
@@ -908,19 +985,68 @@ ipcMain.handle('quick-translate-get', () => ({
   languages: dictionaryService.getSupportedLanguages().map((l) => ({ code: l.code, name: l.name })),
 }));
 
+function allMonitorShortcuts(s = monitorSettings): string[] {
+  return [
+    s.cycleShortcut,
+    s.triggerShortcut,
+    s.ocrShortcut,
+    s.hoverShortcut,
+    s.grabShortcut,
+    s.readWindowShortcut,
+    s.clipboardOcrShortcut,
+    s.mediaShortcut,
+    s.clipboardHistoryShortcut,
+  ];
+}
+
+function takenMonitorShortcuts(): string[] {
+  if (shortcutsSuspended) return [];
+  const taken: string[] = [];
+  if (!registeredCycleAccelerator) taken.push('cycle');
+  if (monitorSettings.mode === 'shortcut' && !registeredTriggerAccelerator) taken.push('trigger');
+  if (!registeredOcrAccelerator) taken.push('ocr');
+  if (!registeredHoverAccelerator) taken.push('hover');
+  if (!registeredGrabAccelerator) taken.push('grab');
+  if (!registeredReadWindowAccelerator) taken.push('readWindow');
+  if (!registeredClipboardOcrAccelerator) taken.push('clipboardOcr');
+  if (!registeredMediaAccelerator) taken.push('media');
+  if (!registeredClipboardHistoryAccelerator) taken.push('clipboardHistory');
+  return taken;
+}
+
+ipcMain.handle('shortcuts-suspend', () => {
+  suspendGlobalShortcuts();
+  return { success: true };
+});
+
+ipcMain.handle('shortcuts-resume', () => {
+  resumeGlobalShortcuts();
+  return { success: true };
+});
+
 ipcMain.handle('quick-translate-set', (_e, patch: Partial<QuickTranslatePrefs>) => {
   const next = { ...quickPrefs, ...(patch || {}) };
   if (next.enabled) {
     const replace = (next.replaceShortcut || '').trim();
     const panel = (next.panelShortcut || '').trim();
-    const taken = [monitorSettings.cycleShortcut, monitorSettings.triggerShortcut, monitorSettings.ocrShortcut, monitorSettings.hoverShortcut, monitorSettings.mediaShortcut];
-    if (!replace || !panel || replace === panel || taken.includes(replace) || taken.includes(panel)) {
+    const nReplace = normalizeAccelerator(replace);
+    const nPanel = normalizeAccelerator(panel);
+    if (!replace || !panel || !nReplace || !nPanel) {
+      return { success: false, error: t('main.shortcuts.invalid'), prefs: quickPrefs };
+    }
+    const takenNorm = new Set(allMonitorShortcuts().map((a) => normalizeAccelerator(a)).filter(Boolean));
+    if (nReplace === nPanel || takenNorm.has(nReplace) || takenNorm.has(nPanel)) {
       return { success: false, error: t('main.shortcuts.mustDiffer'), prefs: quickPrefs };
+    }
+    if (checkAcceleratorSyntax(replace) === 'invalid' || checkAcceleratorSyntax(panel) === 'invalid') {
+      return { success: false, error: t('main.shortcuts.invalid'), prefs: quickPrefs };
     }
   }
   // Save even when another app holds a shortcut, so the reader can pick a different one.
   quickPrefs = saveQuickTranslatePrefs(next, quickPrefs);
-  syncQuickTranslateShortcuts();
+  shortcutsSuspended = false;
+  syncGlobalMonitorShortcuts();
+  syncFixedAppShortcuts();
   const inUse: string[] = [];
   if (quickPrefs.enabled && !registeredQuickReplaceAccelerator) inUse.push('replace');
   if (quickPrefs.enabled && !registeredQuickPanelAccelerator) inUse.push('panel');
@@ -936,34 +1062,38 @@ configureOcrResultTranslate({
   },
   translate: (texts, to, wanted) => translateUnits(dictionaryService, texts, to, { provider: loadTranslationPrefs().provider, wanted }),
 });
+configureOcrResultClipboard({ onWriteImage: noteOwnClipboardImageWrite });
 
-function tryRegisterAccelerator(accelerator: string): boolean {
-  if (!accelerator || !accelerator.trim()) {
-    return false;
-  }
-  // If it's already the currently registered accelerator, it's valid by default
-  if (
-    accelerator === registeredCycleAccelerator ||
-    accelerator === registeredTriggerAccelerator ||
-    accelerator === registeredOcrAccelerator ||
-    accelerator === registeredHoverAccelerator ||
-    accelerator === registeredGrabAccelerator ||
-    accelerator === registeredReadWindowAccelerator ||
-    accelerator === registeredClipboardOcrAccelerator ||
-    accelerator === registeredMediaAccelerator ||
-    accelerator === registeredQuickReplaceAccelerator ||
-    accelerator === registeredQuickPanelAccelerator
-  ) {
-    return true;
-  }
+function ownRegisteredNormalizedSet(): Set<string> {
+  const active = [
+    registeredCycleAccelerator,
+    registeredTriggerAccelerator,
+    registeredOcrAccelerator,
+    registeredHoverAccelerator,
+    registeredGrabAccelerator,
+    registeredReadWindowAccelerator,
+    registeredClipboardOcrAccelerator,
+    registeredMediaAccelerator,
+    registeredClipboardHistoryAccelerator,
+    registeredQuickReplaceAccelerator,
+    registeredQuickPanelAccelerator,
+  ];
+  return new Set(active.map((a) => (a ? normalizeAccelerator(a) : '')).filter(Boolean));
+}
+
+function checkAcceleratorSyntax(accelerator: string): 'ok' | 'taken' | 'invalid' {
+  const acc = (accelerator || '').trim();
+  if (!acc || !normalizeAccelerator(acc)) return 'invalid';
+  if (ownRegisteredNormalizedSet().has(normalizeAccelerator(acc))) return 'ok';
   try {
-    const ok = globalShortcut.register(accelerator, () => {});
+    const ok = globalShortcut.register(acc, () => {});
     if (ok) {
-      globalShortcut.unregister(accelerator);
+      globalShortcut.unregister(acc);
+      return 'ok';
     }
-    return ok;
+    return 'taken';
   } catch {
-    return false;
+    return 'invalid';
   }
 }
 
@@ -1199,17 +1329,17 @@ function buildTrayContextMenu(): Electron.Menu {
     },
     {
       label: t('main.tray.scanUnderPointer'),
-      accelerator: 'CommandOrControl+Shift+G',
+      accelerator: monitorSettings.grabShortcut,
       click: () => void grabOcrUnderCursor(),
     },
     {
       label: t('main.tray.scanActiveWindow'),
-      accelerator: 'CommandOrControl+Shift+W',
+      accelerator: monitorSettings.readWindowShortcut,
       click: () => void readForegroundWindowOcr(),
     },
     {
       label: t('main.tray.scanClipboardImage'),
-      accelerator: 'CommandOrControl+Shift+I',
+      accelerator: monitorSettings.clipboardOcrShortcut,
       click: () => void ocrClipboardImage(),
     },
     {
@@ -1219,7 +1349,7 @@ function buildTrayContextMenu(): Electron.Menu {
     },
     {
       label: t('main.tray.clipboardHistory'),
-      accelerator: 'CommandOrControl+Shift+V',
+      accelerator: monitorSettings.clipboardHistoryShortcut,
       click: () => {
         showOrRestoreMainWindow();
         try {
@@ -1296,6 +1426,7 @@ async function quitPhevere(): Promise<void> {
     Promise.race([p, new Promise<void>((resolve) => setTimeout(resolve, ms))]);
 
   try {
+    stopClipboardImageWatcher();
     clipboardService.stopMonitoring();
   } catch {
     /* ignore */
@@ -1339,6 +1470,7 @@ async function quitPhevere(): Promise<void> {
   externalWindows = [];
   closeWin(mainWindow);
   mainWindow = null;
+  for (const w of BrowserWindow.getAllWindows()) closeWin(w);
 
   if (tray && !tray.isDestroyed()) {
     try {
@@ -2110,14 +2242,12 @@ const createSettingsWindow = (section?: string): void => {
 
   showWhenLoaded(settingsWindow);
 
-  settingsWindow.on('closed', () => {
-    settingsWindow = null;
+  settingsWindow.on('blur', () => {
+    resumeGlobalShortcuts();
   });
-  // Allow ESC to close via IPC from renderer
-  settingsWindow.webContents.on('before-input-event', (_event, input) => {
-    if (input.key === 'Escape') {
-      settingsWindow?.close();
-    }
+  settingsWindow.on('closed', () => {
+    resumeGlobalShortcuts();
+    settingsWindow = null;
   });
   if (settingsWindow) {
     markDurableWindowChrome(settingsWindow);
@@ -2296,6 +2426,8 @@ async function handleOcrRegionSelected(region: {
 }): Promise<void> {
   const overlayBounds = ocrOverlayWindow?.getBounds();
   closeOcrOverlay();
+  if (ocrScanInFlight) return;
+  ocrScanInFlight = true;
 
   // Overlay uses client/DIP coords relative to its window; map to screen DIP.
   const screenRegion = {
@@ -2310,96 +2442,101 @@ async function handleOcrRegionSelected(region: {
 
   log.info('main', 'OCR region selected', screenRegion);
 
-  showWorkProgress(progressX, progressY, {
-    title: t('main.progress.recognizing'),
-    subtitle: t('main.progress.capturingRegion'),
-  });
-
-  const capture = await captureScreenRegion(screenRegion);
-  if (!capture) {
-    closeWorkProgress();
-    log.warn('main', 'Screen capture failed for OCR region');
+  let tick: NodeJS.Timeout | null = null;
+  try {
     showWorkProgress(progressX, progressY, {
-      title: t('main.progress.captureFailed'),
-      subtitle: t('main.progress.tryLargerRegion'),
+      title: t('main.progress.recognizing'),
+      subtitle: t('main.progress.capturingRegion'),
     });
-    setTimeout(() => closeWorkProgress(), 1600);
-    return;
-  }
 
-  updateWorkProgress({
-    title: t('main.progress.recognizing'),
-    subtitle: t('main.progress.readingText'),
-  });
+    const capture = await captureScreenRegion(screenRegion);
+    if (!capture) {
+      log.warn('main', 'Screen capture failed for OCR region');
+      showWorkProgress(progressX, progressY, {
+        title: t('main.progress.captureFailed'),
+        subtitle: t('main.progress.tryLargerRegion'),
+      });
+      closeWorkProgressAfter(1600);
+      return;
+    }
 
-  const started = Date.now();
-  const tick = setInterval(() => {
-    const secs = Math.round((Date.now() - started) / 1000);
     updateWorkProgress({
       title: t('main.progress.recognizing'),
-      subtitle: t('main.progress.stillWorking', { seconds: secs }),
+      subtitle: t('main.progress.readingText'),
     });
-  }, 800);
 
-  let ocr: OcrPageResult;
-  try {
-    ocr = await recognizeOcrPage(capture.png);
-  } finally {
+    const started = Date.now();
+    tick = setInterval(() => {
+      const secs = Math.round((Date.now() - started) / 1000);
+      updateWorkProgress({
+        title: t('main.progress.recognizing'),
+        subtitle: t('main.progress.stillWorking', { seconds: secs }),
+      });
+    }, 800);
+
+    const ocr = await recognizeOcrPage(capture.png);
     clearInterval(tick);
-  }
+    tick = null;
 
-  const text = (ocr.text || '').trim();
+    const text = (ocr.text || '').trim();
 
-  if (!text || !isLookupWorthy(text)) {
-    closeWorkProgress();
-    log.warn('main', 'OCR produced no lookup-worthy text', {
-      engine: ocr.engine,
-      rawLen: (ocr.text || '').length,
+    if (!text || !isLookupWorthy(text)) {
+      closeWorkProgress();
+      log.warn('main', 'OCR produced no lookup-worthy text', {
+        engine: ocr.engine,
+        rawLen: (ocr.text || '').length,
+      });
+      const available = await ocrEngine.isAvailable().catch(() => false);
+      const status = getOcrStatus();
+      const hint = available
+        ? t('main.scan.noText')
+        : status.needsPack
+          ? t('main.scan.needsPack')
+          : t('main.scan.unavailable', { reason: status.lastError || t('main.scan.engineFailedToLoad') });
+      contextCaptureHub.emit({
+        text: hint,
+        x: progressX,
+        y: progressY,
+        timestamp: Date.now(),
+        origin: 'ocr',
+        confidence: 0,
+        bounds: screenRegion,
+        imageHash: capture.imageHash,
+      });
+      return;
+    }
+
+    // More than one line of text: the picture with its text in place. One line: look it up.
+    if (ocrPageLineCount(ocr) > 1) {
+      closeWorkProgress();
+      showOcrResult(capture.png, ocr, { x: progressX, y: progressY });
+      return;
+    }
+
+    updateWorkProgress({
+      title: t('main.progress.lookingUp'),
+      subtitle: text.length > 48 ? text.slice(0, 48) + '…' : text,
     });
-    const available = await ocrEngine.isAvailable().catch(() => false);
-    const status = getOcrStatus();
-    const hint = available
-      ? t('main.scan.noText')
-      : status.needsPack
-        ? t('main.scan.needsPack')
-        : t('main.scan.unavailable', { reason: status.lastError || t('main.scan.engineFailedToLoad') });
+
+    // Brief beat so the user sees the transition, then hand off to the popup.
+    closeWorkProgressAfter(180);
+
     contextCaptureHub.emit({
-      text: hint,
+      text,
       x: progressX,
       y: progressY,
       timestamp: Date.now(),
       origin: 'ocr',
-      confidence: 0,
       bounds: screenRegion,
       imageHash: capture.imageHash,
     });
-    return;
-  }
-
-  // More than one line of text: the picture with its text in place. One line: look it up.
-  if (ocrPageLineCount(ocr) > 1) {
+  } catch (error) {
     closeWorkProgress();
-    showOcrResult(capture.png, ocr, { x: progressX, y: progressY });
-    return;
+    log.warn('main', 'Region OCR failed', { err: String(error) });
+  } finally {
+    if (tick) clearInterval(tick);
+    ocrScanInFlight = false;
   }
-
-  updateWorkProgress({
-    title: t('main.progress.lookingUp'),
-    subtitle: text.length > 48 ? text.slice(0, 48) + '…' : text,
-  });
-
-  // Brief beat so the user sees the transition, then hand off to the popup.
-  setTimeout(() => closeWorkProgress(), 180);
-
-  contextCaptureHub.emit({
-    text,
-    x: progressX,
-    y: progressY,
-    timestamp: Date.now(),
-    origin: 'ocr',
-    bounds: screenRegion,
-    imageHash: capture.imageHash,
-  });
 }
 
 /** Open the scanned-text window: the picture with its recognised text in place. */
@@ -2433,7 +2570,7 @@ ipcMain.on('ocr-overlay-cancel', (_event, reason?: string) => {
       title: t('main.progress.regionTooSmall'),
       subtitle: t('main.progress.selectLargerArea'),
     });
-    setTimeout(() => closeWorkProgress(), 1600);
+    closeWorkProgressAfter(1600);
   }
 });
 
@@ -2464,86 +2601,100 @@ async function emitOcrFromPng(opts: {
     });
   }, 800);
 
-  let ocr: { text: string; confidence?: number };
-  let page: OcrPageResult | null = null;
   try {
+    let ocr: { text: string; confidence?: number };
+    let page: OcrPageResult | null = null;
     if (opts.view) ocr = page = await recognizeOcrPage(opts.png);
     else ocr = await ocrEngine.recognize(opts.png);
-  } finally {
     clearInterval(tick);
-  }
 
-  const text = (ocr.text || '').trim();
-  if (page && text && (opts.view === 'always' || ocrPageLineCount(page) > 1)) {
-    closeWorkProgress();
-    showOcrResult(opts.png, page, { x: opts.x, y: opts.y });
-    return;
-  }
-  if (!text || !isLookupWorthy(text)) {
-    closeWorkProgress();
-    const available = await ocrEngine.isAvailable().catch(() => false);
+    const text = (ocr.text || '').trim();
+    if (page && text && (opts.view === 'always' || ocrPageLineCount(page) > 1)) {
+      closeWorkProgress();
+      showOcrResult(opts.png, page, { x: opts.x, y: opts.y });
+      return;
+    }
+    if (!text || !isLookupWorthy(text)) {
+      closeWorkProgress();
+      const available = await ocrEngine.isAvailable().catch(() => false);
+      contextCaptureHub.emit({
+        text:
+          opts.emptyMessage ||
+          (available
+            ? t('main.scan.noText')
+            : getOcrStatus().needsPack
+              ? t('main.scan.needsPack')
+              : t('main.scan.unavailable', { reason: getOcrStatus().lastError || t('main.scan.engineFailed') })),
+        x: opts.x,
+        y: opts.y,
+        timestamp: Date.now(),
+        origin: opts.origin,
+        confidence: 0,
+        bounds: opts.bounds,
+        imageHash: opts.imageHash,
+      });
+      return;
+    }
+
+    updateWorkProgress({
+      title: t('main.progress.lookingUp'),
+      subtitle: text.length > 48 ? text.slice(0, 48) + '…' : text,
+    });
+    closeWorkProgressAfter(180);
+
     contextCaptureHub.emit({
-      text:
-        opts.emptyMessage ||
-        (available
-          ? t('main.scan.noText')
-          : getOcrStatus().needsPack
-            ? t('main.scan.needsPack')
-            : t('main.scan.unavailable', { reason: getOcrStatus().lastError || t('main.scan.engineFailed') })),
+      text,
       x: opts.x,
       y: opts.y,
       timestamp: Date.now(),
       origin: opts.origin,
-      confidence: 0,
+      confidence: ocr.confidence,
       bounds: opts.bounds,
       imageHash: opts.imageHash,
     });
-    return;
+  } catch (error) {
+    closeWorkProgress();
+    log.warn('main', 'OCR from image failed', { err: String(error) });
+  } finally {
+    clearInterval(tick);
   }
-
-  updateWorkProgress({
-    title: t('main.progress.lookingUp'),
-    subtitle: text.length > 48 ? text.slice(0, 48) + '…' : text,
-  });
-  setTimeout(() => closeWorkProgress(), 180);
-
-  contextCaptureHub.emit({
-    text,
-    x: opts.x,
-    y: opts.y,
-    timestamp: Date.now(),
-    origin: opts.origin,
-    confidence: ocr.confidence,
-    bounds: opts.bounds,
-    imageHash: opts.imageHash,
-  });
 }
 
 async function grabOcrUnderCursor(): Promise<void> {
-  const cur = screen.getCursorScreenPoint();
-  log.info('main', 'Grab OCR under cursor', { x: cur.x, y: cur.y });
-  showWorkProgress(cur.x, cur.y + 24, {
-    title: t('main.progress.scanningUnderPointer'),
-    subtitle: t('main.progress.capturingNearby'),
-  });
-  const capture = await captureAroundPoint(cur.x, cur.y, 160, 64);
-  if (!capture) {
+  if (ocrScanInFlight) return;
+  ocrScanInFlight = true;
+  try {
+    const cur = screen.getCursorScreenPoint();
+    log.info('main', 'Grab OCR under cursor', { x: cur.x, y: cur.y });
+    showWorkProgress(cur.x, cur.y + 24, {
+      title: t('main.progress.scanningUnderPointer'),
+      subtitle: t('main.progress.capturingNearby'),
+    });
+    const capture = await captureAroundPoint(cur.x, cur.y, 160, 64);
+    if (!capture) {
+      closeWorkProgress();
+      log.warn('main', 'Grab capture failed');
+      return;
+    }
+    await emitOcrFromPng({
+      png: capture.png,
+      x: cur.x,
+      y: cur.y + 24,
+      bounds: capture.bounds,
+      imageHash: capture.imageHash,
+      origin: 'ocr',
+      progressTitle: t('main.progress.scanningUnderPointer'),
+    });
+  } catch (error) {
     closeWorkProgress();
-    log.warn('main', 'Grab capture failed');
-    return;
+    log.warn('main', 'Grab OCR under cursor failed', { err: String(error) });
+  } finally {
+    ocrScanInFlight = false;
   }
-  await emitOcrFromPng({
-    png: capture.png,
-    x: cur.x,
-    y: cur.y + 24,
-    bounds: capture.bounds,
-    imageHash: capture.imageHash,
-    origin: 'ocr',
-    progressTitle: t('main.progress.scanningUnderPointer'),
-  });
 }
 
 async function readForegroundWindowOcr(): Promise<void> {
+  if (ocrScanInFlight) return;
   const bounds = getForegroundWindowBoundsDip();
   const cur = screen.getCursorScreenPoint();
   if (!bounds) {
@@ -2564,46 +2715,77 @@ async function readForegroundWindowOcr(): Promise<void> {
     return;
   }
 
-  log.info('main', 'Read foreground window OCR', { ...bounds });
-  showWorkProgress(bounds.x + Math.floor(bounds.width / 2), bounds.y + 40, {
-    title: t('main.progress.scanningWindow'),
-    subtitle: t('main.progress.capturingWindow'),
-  });
-  const capture = await captureScreenRegion(bounds);
-  if (!capture) {
+  ocrScanInFlight = true;
+  try {
+    log.info('main', 'Read foreground window OCR', { ...bounds });
+    showWorkProgress(bounds.x + Math.floor(bounds.width / 2), bounds.y + 40, {
+      title: t('main.progress.scanningWindow'),
+      subtitle: t('main.progress.capturingWindow'),
+    });
+    const capture = await captureScreenRegion(bounds);
+    if (!capture) {
+      closeWorkProgress();
+      return;
+    }
+    await emitOcrFromPng({
+      png: capture.png,
+      x: bounds.x + Math.floor(bounds.width / 2),
+      y: bounds.y + 40,
+      bounds,
+      imageHash: capture.imageHash,
+      origin: 'ocr',
+      progressTitle: t('main.progress.scanningWindow'),
+      view: 'multiline',
+    });
+  } catch (error) {
     closeWorkProgress();
-    return;
+    log.warn('main', 'Read foreground window OCR failed', { err: String(error) });
+  } finally {
+    ocrScanInFlight = false;
   }
-  await emitOcrFromPng({
-    png: capture.png,
-    x: bounds.x + Math.floor(bounds.width / 2),
-    y: bounds.y + 40,
-    bounds,
-    imageHash: capture.imageHash,
-    origin: 'ocr',
-    progressTitle: t('main.progress.scanningWindow'),
-    view: 'multiline',
-  });
 }
 
 async function ocrClipboardImage(): Promise<void> {
-  const cur = screen.getCursorScreenPoint();
-  const img = readClipboardImage();
-  if (!img) {
+  if (ocrScanInFlight) return;
+  if (!hasClipboardImage()) {
     log.info('main', 'No clipboard image to OCR');
     notifyUser(clipboardOcrHint(), null);
     return;
   }
-  lastClipboardImageHash = img.imageHash;
-  await emitOcrFromPng({
-    png: img.png,
-    x: cur.x,
-    y: cur.y,
-    imageHash: img.imageHash,
-    origin: 'clipboard',
-    progressTitle: t('main.progress.scanningClipboard'),
-    view: 'always',
-  });
+  ocrScanInFlight = true;
+  const cur = screen.getCursorScreenPoint();
+  try {
+    showWorkProgress(cur.x, cur.y, {
+      title: t('main.progress.scanningClipboard'),
+      subtitle: t('main.progress.readingText'),
+    });
+    // Let the progress toast paint before synchronous bitmap reading/downscaling runs.
+    await new Promise<void>((resolve) => setTimeout(resolve, 30));
+    const img = readClipboardImage({ maxPixels: MAX_OCR_IMAGE_PIXELS });
+    if (!img) {
+      closeWorkProgress();
+      log.info('main', 'No clipboard image to OCR');
+      notifyUser(clipboardOcrHint(), null);
+      return;
+    }
+    const seq = getClipboardSequenceNumber();
+    if (seq !== null) lastClipboardSeq = seq;
+    else lastClipboardImageSig = readClipboardImageSignature();
+    await emitOcrFromPng({
+      png: img.png,
+      x: cur.x,
+      y: cur.y,
+      imageHash: img.imageHash,
+      origin: 'clipboard',
+      progressTitle: t('main.progress.scanningClipboard'),
+      view: 'always',
+    });
+  } catch (error) {
+    closeWorkProgress();
+    log.warn('main', 'Clipboard image OCR failed', { err: String(error) });
+  } finally {
+    ocrScanInFlight = false;
+  }
 }
 
 async function lookupNowPlaying(): Promise<void> {
@@ -2635,47 +2817,130 @@ async function lookupNowPlaying(): Promise<void> {
   });
 }
 
-function startClipboardImageWatcher(): void {
-  if (clipboardImageWatchTimer) return;
-  clipboardImageWatchTimer = setInterval(() => {
-    const img = readClipboardImage();
-    if (!img) return;
-    if (img.imageHash === lastClipboardImageHash) return;
-    lastClipboardImageHash = img.imageHash;
-    notifyUser(clipboardOcrReadyHint(), 'clipboardImage');
+function scheduleClipboardImageWatch(): void {
+  if (!clipboardImageWatchActive) return;
+  if (clipboardImageWatchTimer) {
+    clearTimeout(clipboardImageWatchTimer);
+    clipboardImageWatchTimer = null;
+  }
+  clipboardImageWatchTimer = setTimeout(() => {
+    clipboardImageWatchTimer = null;
+    pollClipboardImageOnce();
   }, 2000);
 }
 
+function pollClipboardImageOnce(): void {
+  if (!clipboardImageWatchActive) return;
+  if (Date.now() >= clipboardImagePausedUntil) {
+    const seq = getClipboardSequenceNumber();
+    if (seq !== null) {
+      if (seq !== lastClipboardSeq) {
+        lastClipboardSeq = seq;
+        if (loadNotificationPrefs().clipboardImage && hasClipboardImage()) {
+          notifyUser(clipboardOcrReadyHint(), 'clipboardImage');
+        }
+      }
+    } else if (loadNotificationPrefs().clipboardImage) {
+      if (!hasClipboardImage()) {
+        lastClipboardImageSig = null;
+      } else {
+        const sig = readClipboardImageSignature();
+        if (sig && sig !== lastClipboardImageSig) {
+          lastClipboardImageSig = sig;
+          notifyUser(clipboardOcrReadyHint(), 'clipboardImage');
+        }
+      }
+    }
+  }
+  scheduleClipboardImageWatch();
+}
+
+function startClipboardImageWatcher(): void {
+  if (clipboardImageWatchActive) return;
+  clipboardImageWatchActive = true;
+  const seq = getClipboardSequenceNumber();
+  if (seq !== null) {
+    lastClipboardSeq = seq;
+  } else {
+    lastClipboardImageSig = hasClipboardImage() ? readClipboardImageSignature() : null;
+  }
+  scheduleClipboardImageWatch();
+}
+
+function stopClipboardImageWatcher(): void {
+  clipboardImageWatchActive = false;
+  if (clipboardImageWatchTimer) {
+    clearTimeout(clipboardImageWatchTimer);
+    clipboardImageWatchTimer = null;
+  }
+}
+
 ipcMain.handle('ocr-image-file', async (_event, filePath: string) => {
+  if (ocrScanInFlight) return { success: false, error: t('main.progress.working') };
+  ocrScanInFlight = true;
   const cur = screen.getCursorScreenPoint();
-  const img = loadImageFileAsPng(String(filePath || ''));
-  if (!img) return { success: false, error: t('main.scan.imageLoadFailed') };
-  await emitOcrFromPng({
-    png: img.png,
-    x: cur.x,
-    y: cur.y,
-    imageHash: img.imageHash,
-    origin: 'ocr',
-    progressTitle: t('main.progress.scanningImage'),
-    view: 'always',
-  });
-  return { success: true };
+  try {
+    showWorkProgress(cur.x, cur.y, {
+      title: t('main.progress.scanningImage'),
+      subtitle: t('main.progress.readingText'),
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    const img = loadImageFileAsPng(String(filePath || ''), { maxPixels: MAX_OCR_IMAGE_PIXELS });
+    if (!img) {
+      closeWorkProgress();
+      return { success: false, error: t('main.scan.imageLoadFailed') };
+    }
+    await emitOcrFromPng({
+      png: img.png,
+      x: cur.x,
+      y: cur.y,
+      imageHash: img.imageHash,
+      origin: 'ocr',
+      progressTitle: t('main.progress.scanningImage'),
+      view: 'always',
+    });
+    return { success: true };
+  } catch (error) {
+    closeWorkProgress();
+    log.warn('main', 'Image file OCR failed', { err: String(error) });
+    return { success: false, error: t('main.scan.imageLoadFailed') };
+  } finally {
+    ocrScanInFlight = false;
+  }
 });
 
 ipcMain.handle('ocr-image-data', async (_event, dataUrl: string) => {
+  if (ocrScanInFlight) return { success: false, error: t('main.progress.working') };
+  ocrScanInFlight = true;
   const cur = screen.getCursorScreenPoint();
-  const img = pngFromBase64(String(dataUrl || ''));
-  if (!img) return { success: false, error: t('main.scan.imageDecodeFailed') };
-  await emitOcrFromPng({
-    png: img.png,
-    x: cur.x,
-    y: cur.y,
-    imageHash: img.imageHash,
-    origin: 'clipboard',
-    progressTitle: t('main.progress.scanningImage'),
-    view: 'always',
-  });
-  return { success: true };
+  try {
+    showWorkProgress(cur.x, cur.y, {
+      title: t('main.progress.scanningImage'),
+      subtitle: t('main.progress.readingText'),
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    const img = pngFromBase64(String(dataUrl || ''), { maxPixels: MAX_OCR_IMAGE_PIXELS });
+    if (!img) {
+      closeWorkProgress();
+      return { success: false, error: t('main.scan.imageDecodeFailed') };
+    }
+    await emitOcrFromPng({
+      png: img.png,
+      x: cur.x,
+      y: cur.y,
+      imageHash: img.imageHash,
+      origin: 'clipboard',
+      progressTitle: t('main.progress.scanningImage'),
+      view: 'always',
+    });
+    return { success: true };
+  } catch (error) {
+    closeWorkProgress();
+    log.warn('main', 'Image data OCR failed', { err: String(error) });
+    return { success: false, error: t('main.scan.imageDecodeFailed') };
+  } finally {
+    ocrScanInFlight = false;
+  }
 });
 
 /** Plasma Wayland: KWin reports the pointer; Electron's freezes over Wayland windows. */
@@ -2717,6 +2982,7 @@ function ensureHoverLookup(): HoverLookupService {
         isPrimaryMouseDown() ||
         phevereWindowFocused(mainWindow, popupWindows, settingsWindow, ocrOverlayWindow, externalWindows),
       skipOcr: () => {
+        if (ocrScanInFlight) return true;
         if (getOcrStatus().needsPack) return true;
         // Wayland without KWin capture: each OCR would open the screencast picker.
         if (!canCaptureWithoutPrompt()) return true;
@@ -2875,7 +3141,12 @@ ipcMain.handle('monitor-get-state', () => {
     hoverEnabled: monitorSettings.hoverEnabled,
     ocrShortcut: monitorSettings.ocrShortcut,
     hoverShortcut: monitorSettings.hoverShortcut,
+    grabShortcut: monitorSettings.grabShortcut,
+    readWindowShortcut: monitorSettings.readWindowShortcut,
+    clipboardOcrShortcut: monitorSettings.clipboardOcrShortcut,
     mediaShortcut: monitorSettings.mediaShortcut,
+    clipboardHistoryShortcut: monitorSettings.clipboardHistoryShortcut,
+    taken: takenMonitorShortcuts(),
     rememberSources: monitorSettings.rememberSources,
     lookupOpens: monitorSettings.lookupOpens,
   };
@@ -2936,29 +3207,39 @@ ipcMain.handle(
       triggerShortcut: string;
       ocrShortcut?: string;
       hoverShortcut?: string;
+      grabShortcut?: string;
+      readWindowShortcut?: string;
+      clipboardOcrShortcut?: string;
       mediaShortcut?: string;
+      clipboardHistoryShortcut?: string;
       hoverEnabled?: boolean;
     },
   ) => {
-    const cycle = (payload?.cycleShortcut || '').trim();
-    const trigger = (payload?.triggerShortcut || '').trim();
-    const ocr = (payload?.ocrShortcut || monitorSettings.ocrShortcut).trim();
-    const hover = (payload?.hoverShortcut || monitorSettings.hoverShortcut).trim();
-    const media = (payload?.mediaShortcut || monitorSettings.mediaShortcut).trim();
-    if (!cycle || !trigger || !ocr || !hover || !media) {
+    const pick = (v: string | undefined, fallback: string) => (v === undefined ? fallback : v).trim();
+    const cycle = pick(payload?.cycleShortcut, '');
+    const trigger = pick(payload?.triggerShortcut, '');
+    const ocr = pick(payload?.ocrShortcut, monitorSettings.ocrShortcut);
+    const hover = pick(payload?.hoverShortcut, monitorSettings.hoverShortcut);
+    const grab = pick(payload?.grabShortcut, monitorSettings.grabShortcut);
+    const readWindow = pick(payload?.readWindowShortcut, monitorSettings.readWindowShortcut);
+    const clipboardOcr = pick(payload?.clipboardOcrShortcut, monitorSettings.clipboardOcrShortcut);
+    const media = pick(payload?.mediaShortcut, monitorSettings.mediaShortcut);
+    const clipboardHistory = pick(payload?.clipboardHistoryShortcut, monitorSettings.clipboardHistoryShortcut);
+    const all = [cycle, trigger, ocr, hover, grab, readWindow, clipboardOcr, media, clipboardHistory];
+    if (all.some((s) => !s)) {
       return { success: false, error: t('main.shortcuts.allRequired') };
     }
-    const all = [cycle, trigger, ocr, hover, media];
-    if (new Set(all).size !== all.length) {
+    const normalized = all.map((a) => normalizeAccelerator(a));
+    if (normalized.some((n) => !n)) {
+      return { success: false, error: t('main.shortcuts.invalid') };
+    }
+    const qtNormalized = quickPrefs.enabled
+      ? [quickPrefs.replaceShortcut, quickPrefs.panelShortcut].map((a) => normalizeAccelerator(a)).filter(Boolean)
+      : [];
+    if (new Set(normalized).size !== normalized.length || normalized.some((n) => qtNormalized.includes(n))) {
       return { success: false, error: t('main.shortcuts.mustDiffer') };
     }
-    if (
-      !tryRegisterAccelerator(cycle) ||
-      !tryRegisterAccelerator(trigger) ||
-      !tryRegisterAccelerator(ocr) ||
-      !tryRegisterAccelerator(hover) ||
-      !tryRegisterAccelerator(media)
-    ) {
+    if (all.some((a) => checkAcceleratorSyntax(a) === 'invalid')) {
       return {
         success: false,
         error: t('main.shortcuts.invalid'),
@@ -2970,18 +3251,28 @@ ipcMain.handle(
         triggerShortcut: trigger,
         ocrShortcut: ocr,
         hoverShortcut: hover,
+        grabShortcut: grab,
+        readWindowShortcut: readWindow,
+        clipboardOcrShortcut: clipboardOcr,
         mediaShortcut: media,
+        clipboardHistoryShortcut: clipboardHistory,
         hoverEnabled:
           typeof payload?.hoverEnabled === 'boolean' ? payload.hoverEnabled : monitorSettings.hoverEnabled,
       },
       monitorSettings,
     );
     saveMonitorSettingsFile(monitorSettings);
+    shortcutsSuspended = false;
     syncGlobalMonitorShortcuts();
     syncFixedAppShortcuts();
     applyHoverFromSettings();
     updateTrayContextMenu();
-    return { success: true };
+    try {
+      mainWindow?.webContents.send('monitor-shortcuts-changed', { ocrShortcut: monitorSettings.ocrShortcut });
+    } catch {
+      /* ignore */
+    }
+    return { success: true, taken: takenMonitorShortcuts() };
   },
 );
 
@@ -4435,6 +4726,7 @@ app.on('will-quit', () => {
     /* ignore */
   }
   try {
+    stopClipboardImageWatcher();
     clipboardService.stopMonitoring();
   } catch {
     /* ignore */

@@ -69,6 +69,7 @@ export default {
   'desktop.settings.shortcuts.scanActiveWindow': '활성 창 스캔',
   'desktop.settings.shortcuts.scanClipboardImage': '클립보드 이미지 스캔',
   'desktop.settings.shortcuts.lookUpNowPlaying': '재생 중인 항목 찾아보기',
+  'desktop.settings.shortcuts.clipboardHistory': '클립보드 기록',
   'desktop.settings.shortcuts.recording': '단축키를 누르세요…',
   'desktop.settings.shortcuts.saved': '저장됨',
   'desktop.settings.shortcuts.saveFailed': '저장하지 못함',

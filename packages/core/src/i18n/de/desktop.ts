@@ -69,6 +69,7 @@ export default {
   'desktop.settings.shortcuts.scanActiveWindow': 'Aktives Fenster scannen',
   'desktop.settings.shortcuts.scanClipboardImage': 'Bild in Zwischenablage scannen',
   'desktop.settings.shortcuts.lookUpNowPlaying': 'Aktuelle Wiedergabe nachschlagen',
+  'desktop.settings.shortcuts.clipboardHistory': 'Zwischenablage-Verlauf',
   'desktop.settings.shortcuts.recording': 'Tastenkürzel drücken…',
   'desktop.settings.shortcuts.saved': 'Gespeichert',
   'desktop.settings.shortcuts.saveFailed': 'Speichern fehlgeschlagen',

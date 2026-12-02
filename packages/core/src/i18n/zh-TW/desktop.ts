@@ -76,6 +76,7 @@ export default {
   'desktop.settings.shortcuts.scanActiveWindow': '掃描使用中視窗',
   'desktop.settings.shortcuts.scanClipboardImage': '掃描剪貼簿圖片',
   'desktop.settings.shortcuts.lookUpNowPlaying': '查詢正在播放的內容',
+  'desktop.settings.shortcuts.clipboardHistory': '剪貼簿記錄',
   'desktop.settings.shortcuts.recording': '請按下快速鍵…',
   'desktop.settings.shortcuts.saved': '已儲存',
   'desktop.settings.shortcuts.saveFailed': '無法儲存',

@@ -79,6 +79,7 @@ export default {
   'desktop.settings.shortcuts.scanActiveWindow': 'Сканировать активное окно',
   'desktop.settings.shortcuts.scanClipboardImage': 'Сканировать изображение из буфера',
   'desktop.settings.shortcuts.lookUpNowPlaying': 'Найти то, что сейчас играет',
+  'desktop.settings.shortcuts.clipboardHistory': 'История буфера обмена',
   'desktop.settings.shortcuts.recording': 'Нажмите сочетание…',
   'desktop.settings.shortcuts.saved': 'Сохранено',
   'desktop.settings.shortcuts.saveFailed': 'Не удалось сохранить',

@@ -69,6 +69,7 @@ export default {
   'desktop.settings.shortcuts.scanActiveWindow': 'Escanear la ventana activa',
   'desktop.settings.shortcuts.scanClipboardImage': 'Escanear la imagen del portapapeles',
   'desktop.settings.shortcuts.lookUpNowPlaying': 'Buscar lo que se está reproduciendo',
+  'desktop.settings.shortcuts.clipboardHistory': 'Historial del portapapeles',
   'desktop.settings.shortcuts.recording': 'Pulsa un atajo…',
   'desktop.settings.shortcuts.saved': 'Guardado',
   'desktop.settings.shortcuts.saveFailed': 'No se pudo guardar',

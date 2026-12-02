@@ -244,7 +244,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     hoverEnabled?: boolean;
     ocrShortcut?: string;
     hoverShortcut?: string;
+    grabShortcut?: string;
+    readWindowShortcut?: string;
+    clipboardOcrShortcut?: string;
     mediaShortcut?: string;
+    clipboardHistoryShortcut?: string;
+    taken?: string[];
     rememberSources?: boolean;
     lookupOpens?: 'strip' | 'panel';
   }> => {
@@ -268,11 +273,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
       triggerShortcut: string;
       ocrShortcut?: string;
       hoverShortcut?: string;
+      grabShortcut?: string;
+      readWindowShortcut?: string;
+      clipboardOcrShortcut?: string;
       mediaShortcut?: string;
+      clipboardHistoryShortcut?: string;
       hoverEnabled?: boolean;
     },
-  ): Promise<{ success: boolean; error?: string }> => {
+  ): Promise<{ success: boolean; error?: string; taken?: string[] }> => {
     return ipcRenderer.invoke('monitor-set-shortcuts', payload);
+  },
+  suspendShortcuts: (): Promise<{ success: boolean }> => {
+    return ipcRenderer.invoke('shortcuts-suspend');
+  },
+  resumeShortcuts: (): Promise<{ success: boolean }> => {
+    return ipcRenderer.invoke('shortcuts-resume');
+  },
+  onMonitorShortcutsChanged: (callback: (payload: { ocrShortcut?: string }) => void) => {
+    ipcRenderer.removeAllListeners('monitor-shortcuts-changed');
+    ipcRenderer.on('monitor-shortcuts-changed', (_event: any, payload: { ocrShortcut?: string }) => callback(payload));
   },
   setHoverEnabled: (enabled: boolean): Promise<{ success: boolean; hoverEnabled?: boolean }> => {
     return ipcRenderer.invoke('monitor-set-hover', enabled);
@@ -684,7 +703,12 @@ declare global {
         hoverEnabled?: boolean;
         ocrShortcut?: string;
         hoverShortcut?: string;
+        grabShortcut?: string;
+        readWindowShortcut?: string;
+        clipboardOcrShortcut?: string;
         mediaShortcut?: string;
+        clipboardHistoryShortcut?: string;
+        taken?: string[];
         rememberSources?: boolean;
         lookupOpens?: 'strip' | 'panel';
       }>;
@@ -697,9 +721,16 @@ declare global {
         triggerShortcut: string;
         ocrShortcut?: string;
         hoverShortcut?: string;
+        grabShortcut?: string;
+        readWindowShortcut?: string;
+        clipboardOcrShortcut?: string;
         mediaShortcut?: string;
+        clipboardHistoryShortcut?: string;
         hoverEnabled?: boolean;
-      }) => Promise<{ success: boolean; error?: string }>;
+      }) => Promise<{ success: boolean; error?: string; taken?: string[] }>;
+      suspendShortcuts?: () => Promise<{ success: boolean }>;
+      resumeShortcuts?: () => Promise<{ success: boolean }>;
+      onMonitorShortcutsChanged?: (callback: (payload: { ocrShortcut?: string }) => void) => void;
       setHoverEnabled?: (enabled: boolean) => Promise<{ success: boolean; hoverEnabled?: boolean }>;
       getNotificationPrefs?: () => Promise<{
         clipboardImage: boolean;

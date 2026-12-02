@@ -69,6 +69,7 @@ export default {
   'desktop.settings.shortcuts.scanActiveWindow': 'Scanner la fenêtre active',
   'desktop.settings.shortcuts.scanClipboardImage': 'Scanner l’image du presse-papiers',
   'desktop.settings.shortcuts.lookUpNowPlaying': 'Chercher le titre en cours de lecture',
+  'desktop.settings.shortcuts.clipboardHistory': 'Historique du presse-papiers',
   'desktop.settings.shortcuts.recording': 'Appuyez sur un raccourci…',
   'desktop.settings.shortcuts.saved': 'Enregistré',
   'desktop.settings.shortcuts.saveFailed': 'Impossible d’enregistrer',

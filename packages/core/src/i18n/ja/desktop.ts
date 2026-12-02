@@ -69,6 +69,7 @@ export default {
   'desktop.settings.shortcuts.scanActiveWindow': 'アクティブウィンドウをスキャン',
   'desktop.settings.shortcuts.scanClipboardImage': 'クリップボードの画像をスキャン',
   'desktop.settings.shortcuts.lookUpNowPlaying': '再生中のタイトルを調べる',
+  'desktop.settings.shortcuts.clipboardHistory': 'クリップボード履歴',
   'desktop.settings.shortcuts.recording': 'ショートカットを入力…',
   'desktop.settings.shortcuts.saved': '保存しました',
   'desktop.settings.shortcuts.saveFailed': '保存できませんでした',

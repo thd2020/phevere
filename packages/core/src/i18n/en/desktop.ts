@@ -96,6 +96,7 @@ export default {
   'desktop.settings.shortcuts.scanActiveWindow': 'Scan active window',
   'desktop.settings.shortcuts.scanClipboardImage': 'Scan clipboard image',
   'desktop.settings.shortcuts.lookUpNowPlaying': 'Look up now playing',
+  'desktop.settings.shortcuts.clipboardHistory': 'Clipboard history',
   /** Shown on a shortcut's Set… button while it waits for keys. */
   'desktop.settings.shortcuts.recording': 'Press a shortcut…',
   'desktop.settings.shortcuts.saved': 'Saved',

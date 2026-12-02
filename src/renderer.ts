@@ -313,22 +313,40 @@ function initializeSettingsWindow() {
                   <button type="button" class="sv-btn" id="hover-shortcut-set">${tHtml('desktop.settings.shortcuts.set')}</button>
                 </div>
                 <div class="sv-row sv-row--keys">
+                  <span class="sv-row__text"><span id="label-grab-shortcut" class="sv-row__label">${tHtml('desktop.settings.shortcuts.scanUnderPointer')}</span></span>
+                  <div class="sv-keycaps sv-keyfield" id="grab-shortcut-keys"></div>
+                  <input type="text" id="grab-shortcut" readonly class="sv-vh" spellcheck="false" autocomplete="off" tabindex="-1" aria-labelledby="label-grab-shortcut" />
+                  <button type="button" class="sv-btn" id="grab-shortcut-set">${tHtml('desktop.settings.shortcuts.set')}</button>
+                </div>
+                <div class="sv-row sv-row--keys">
+                  <span class="sv-row__text"><span id="label-read-window-shortcut" class="sv-row__label">${tHtml('desktop.settings.shortcuts.scanActiveWindow')}</span></span>
+                  <div class="sv-keycaps sv-keyfield" id="read-window-shortcut-keys"></div>
+                  <input type="text" id="read-window-shortcut" readonly class="sv-vh" spellcheck="false" autocomplete="off" tabindex="-1" aria-labelledby="label-read-window-shortcut" />
+                  <button type="button" class="sv-btn" id="read-window-shortcut-set">${tHtml('desktop.settings.shortcuts.set')}</button>
+                </div>
+                <div class="sv-row sv-row--keys">
+                  <span class="sv-row__text"><span id="label-clipboard-ocr-shortcut" class="sv-row__label">${tHtml('desktop.settings.shortcuts.scanClipboardImage')}</span></span>
+                  <div class="sv-keycaps sv-keyfield" id="clipboard-ocr-shortcut-keys"></div>
+                  <input type="text" id="clipboard-ocr-shortcut" readonly class="sv-vh" spellcheck="false" autocomplete="off" tabindex="-1" aria-labelledby="label-clipboard-ocr-shortcut" />
+                  <button type="button" class="sv-btn" id="clipboard-ocr-shortcut-set">${tHtml('desktop.settings.shortcuts.set')}</button>
+                </div>
+                <div class="sv-row sv-row--keys">
                   <span class="sv-row__text"><span id="label-media-shortcut" class="sv-row__label">${tHtml('desktop.settings.shortcuts.lookUpNowPlaying')}</span></span>
                   <div class="sv-keycaps sv-keyfield" id="media-shortcut-keys"></div>
                   <input type="text" id="media-shortcut" readonly class="sv-vh" spellcheck="false" autocomplete="off" tabindex="-1" aria-labelledby="label-media-shortcut" />
                   <button type="button" class="sv-btn" id="media-shortcut-set">${tHtml('desktop.settings.shortcuts.set')}</button>
+                </div>
+                <div class="sv-row sv-row--keys">
+                  <span class="sv-row__text"><span id="label-clipboard-history-shortcut" class="sv-row__label">${tHtml('desktop.settings.shortcuts.clipboardHistory')}</span></span>
+                  <div class="sv-keycaps sv-keyfield" id="clipboard-history-shortcut-keys"></div>
+                  <input type="text" id="clipboard-history-shortcut" readonly class="sv-vh" spellcheck="false" autocomplete="off" tabindex="-1" aria-labelledby="label-clipboard-history-shortcut" />
+                  <button type="button" class="sv-btn" id="clipboard-history-shortcut-set">${tHtml('desktop.settings.shortcuts.set')}</button>
                 </div>
                 <div class="sv-ledger__foot">
                   <span id="monitor-shortcuts-status" class="sv-actions__status" role="status" aria-live="polite"></span>
                   <button type="button" id="monitor-save-shortcuts" class="sv-btn sv-btn--accent">${tHtml('common.save')}</button>
                 </div>
               </div>
-              <header class="sv-head"><h3 class="sv-head__title">${tHtml('desktop.settings.shortcuts.builtIn')}</h3></header>
-              <ul class="sv-ledger" id="builtin-shortcuts">
-                <li class="sv-row sv-row--keys is-fixed"><span class="sv-row__label">${tHtml('desktop.settings.shortcuts.scanUnderPointer')}</span><span class="sv-keycaps" data-accel="CommandOrControl+Shift+G"></span></li>
-                <li class="sv-row sv-row--keys is-fixed"><span class="sv-row__label">${tHtml('desktop.settings.shortcuts.scanActiveWindow')}</span><span class="sv-keycaps" data-accel="CommandOrControl+Shift+W"></span></li>
-                <li class="sv-row sv-row--keys is-fixed"><span class="sv-row__label">${tHtml('desktop.settings.shortcuts.scanClipboardImage')}</span><span class="sv-keycaps" data-accel="CommandOrControl+Shift+I"></span></li>
-              </ul>
               <div id="qt-section" class="sv-section" hidden>
                 <header class="sv-head"><h3 class="sv-head__title">${tHtml('desktop.settings.quickTranslation.title')}</h3></header>
                 <div class="sv-ledger">
@@ -534,6 +552,12 @@ function initializeSettingsWindow() {
     document.getElementById('settings-close')?.addEventListener('click', () => {
       stopCapture();
       window.close();
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        stopCapture();
+        window.close();
+      }
     });
     window.addEventListener('pagehide', () => stopCapture());
   });
@@ -1172,7 +1196,9 @@ function wireSettingsImageDrop(): void {
     e.preventDefault();
     zone.classList.remove('is-dragover');
     const file = e.dataTransfer?.files?.[0];
-    if (file) void scanFile(file);
+    if (file && (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(file.name))) {
+      void scanFile(file);
+    }
   });
 
   // A click, Enter or Space opens the file picker.
@@ -1224,6 +1250,9 @@ function wireSettingsImageDrop(): void {
 function acceleratorParts(acc: string): string[] {
   const mac = isMac();
   return (acc || '')
+    .trim()
+    .replace(/^\+$/, 'Plus')
+    .replace(/\+\+$/, '+Plus')
     .split('+')
     .map((p) => p.trim())
     .filter(Boolean)
@@ -1246,12 +1275,6 @@ function keycapsInnerHtml(acc: string): string {
 function paintShortcutKeycaps(input: HTMLInputElement): void {
   const host = document.getElementById(`${input.id}-keys`);
   if (host) host.innerHTML = keycapsInnerHtml(input.value);
-}
-
-function paintStaticCheatKeycaps(): void {
-  document.querySelectorAll<HTMLElement>('#builtin-shortcuts [data-accel]').forEach((el) => {
-    el.innerHTML = keycapsInnerHtml(el.dataset.accel || '');
-  });
 }
 
 /** Settings → Shortcuts → Quick translation. Every change saves at once. */
@@ -1330,17 +1353,32 @@ async function wireMonitorSettingsFields(): Promise<{ stopCapture: () => void }>
       triggerShortcut: string;
       ocrShortcut?: string;
       hoverShortcut?: string;
+      grabShortcut?: string;
+      readWindowShortcut?: string;
+      clipboardOcrShortcut?: string;
       mediaShortcut?: string;
+      clipboardHistoryShortcut?: string;
+      taken?: string[];
       hoverEnabled?: boolean;
+      rememberSources?: boolean;
+      lookupOpens?: 'strip' | 'panel';
     }>;
     setMonitorShortcuts?: (p: {
       cycleShortcut: string;
       triggerShortcut: string;
       ocrShortcut?: string;
       hoverShortcut?: string;
+      grabShortcut?: string;
+      readWindowShortcut?: string;
+      clipboardOcrShortcut?: string;
       mediaShortcut?: string;
+      clipboardHistoryShortcut?: string;
       hoverEnabled?: boolean;
-    }) => Promise<{ success: boolean; error?: string }>;
+    }) => Promise<{ success: boolean; error?: string; taken?: string[] }>;
+    setHoverEnabled?: (enabled: boolean) => Promise<{ success: boolean; hoverEnabled?: boolean }>;
+    onMonitorHoverChanged?: (callback: (payload: { hoverEnabled: boolean }) => void) => void;
+    suspendShortcuts?: () => Promise<{ success: boolean }>;
+    resumeShortcuts?: () => Promise<{ success: boolean }>;
   };
   if (!api?.getMonitorState || !api?.setMonitorShortcuts) {
     return { stopCapture: noop };
@@ -1349,7 +1387,11 @@ async function wireMonitorSettingsFields(): Promise<{ stopCapture: () => void }>
   const triggerEl = document.getElementById('monitor-trigger-shortcut') as HTMLInputElement | null;
   const ocrEl = document.getElementById('ocr-shortcut') as HTMLInputElement | null;
   const hoverEl = document.getElementById('hover-shortcut') as HTMLInputElement | null;
+  const grabEl = document.getElementById('grab-shortcut') as HTMLInputElement | null;
+  const readWindowEl = document.getElementById('read-window-shortcut') as HTMLInputElement | null;
+  const clipboardOcrEl = document.getElementById('clipboard-ocr-shortcut') as HTMLInputElement | null;
   const mediaEl = document.getElementById('media-shortcut') as HTMLInputElement | null;
+  const clipboardHistoryEl = document.getElementById('clipboard-history-shortcut') as HTMLInputElement | null;
   const hoverToggle = document.getElementById('enable-hover') as HTMLInputElement | null;
   const rememberToggle = document.getElementById('remember-sources') as HTMLInputElement | null;
   rememberToggle?.addEventListener('change', () => {
@@ -1364,18 +1406,64 @@ async function wireMonitorSettingsFields(): Promise<{ stopCapture: () => void }>
   const triggerSetBtn = document.getElementById('monitor-trigger-set') as HTMLButtonElement | null;
   const ocrSetBtn = document.getElementById('ocr-shortcut-set') as HTMLButtonElement | null;
   const hoverSetBtn = document.getElementById('hover-shortcut-set') as HTMLButtonElement | null;
+  const grabSetBtn = document.getElementById('grab-shortcut-set') as HTMLButtonElement | null;
+  const readWindowSetBtn = document.getElementById('read-window-shortcut-set') as HTMLButtonElement | null;
+  const clipboardOcrSetBtn = document.getElementById('clipboard-ocr-shortcut-set') as HTMLButtonElement | null;
   const mediaSetBtn = document.getElementById('media-shortcut-set') as HTMLButtonElement | null;
+  const clipboardHistorySetBtn = document.getElementById('clipboard-history-shortcut-set') as HTMLButtonElement | null;
   const qtReplaceEl = document.getElementById('qt-replace') as HTMLInputElement | null;
   const qtPanelEl = document.getElementById('qt-panel') as HTMLInputElement | null;
   const qtReplaceSetBtn = document.getElementById('qt-replace-set') as HTMLButtonElement | null;
   const qtPanelSetBtn = document.getElementById('qt-panel-set') as HTMLButtonElement | null;
 
-  const setBtns = [cycleSetBtn, triggerSetBtn, ocrSetBtn, hoverSetBtn, mediaSetBtn, qtReplaceSetBtn, qtPanelSetBtn].filter(Boolean) as HTMLButtonElement[];
+  const setBtns = [
+    cycleSetBtn,
+    triggerSetBtn,
+    ocrSetBtn,
+    hoverSetBtn,
+    grabSetBtn,
+    readWindowSetBtn,
+    clipboardOcrSetBtn,
+    mediaSetBtn,
+    clipboardHistorySetBtn,
+    qtReplaceSetBtn,
+    qtPanelSetBtn,
+  ].filter(Boolean) as HTMLButtonElement[];
   let cancelCapture: (() => void) | null = null;
+  let suspended = false;
+
+  const shortcutLabel = (which: string): string => {
+    switch (which) {
+      case 'cycle':
+        return t('desktop.settings.shortcuts.selectionMode');
+      case 'trigger':
+        return t('desktop.settings.shortcuts.popupTrigger');
+      case 'ocr':
+        return t('desktop.settings.shortcuts.scanRegion');
+      case 'hover':
+        return t('desktop.settings.shortcuts.hoverLookup');
+      case 'grab':
+        return t('desktop.settings.shortcuts.scanUnderPointer');
+      case 'readWindow':
+        return t('desktop.settings.shortcuts.scanActiveWindow');
+      case 'clipboardOcr':
+        return t('desktop.settings.shortcuts.scanClipboardImage');
+      case 'media':
+        return t('desktop.settings.shortcuts.lookUpNowPlaying');
+      case 'clipboardHistory':
+        return t('desktop.settings.shortcuts.clipboardHistory');
+      default:
+        return which;
+    }
+  };
 
   function stopCaptureUi(): void {
     cancelCapture?.();
     cancelCapture = null;
+    if (suspended) {
+      suspended = false;
+      void api.resumeShortcuts?.();
+    }
     for (const b of setBtns) {
       b.textContent = t('desktop.settings.shortcuts.set');
       b.classList.remove('is-recording');
@@ -1387,10 +1475,16 @@ async function wireMonitorSettingsFields(): Promise<{ stopCapture: () => void }>
       stopCaptureUi();
       setBtn.textContent = t('desktop.settings.shortcuts.recording');
       setBtn.classList.add('is-recording');
+      suspended = true;
+      void api.suspendShortcuts?.();
       cancelCapture = captureNextShortcut((acc) => {
         cancelCapture = null;
         setBtn.textContent = t('desktop.settings.shortcuts.set');
         setBtn.classList.remove('is-recording');
+        if (suspended) {
+          suspended = false;
+          void api.resumeShortcuts?.();
+        }
         if (acc) {
           input.value = acc;
           paintShortcutKeycaps(input);
@@ -1412,12 +1506,24 @@ async function wireMonitorSettingsFields(): Promise<{ stopCapture: () => void }>
     });
   }
 
+  window.addEventListener('blur', stopCaptureUi);
+
   if (cycleEl && cycleSetBtn) bindCapture(cycleEl, cycleSetBtn);
   if (triggerEl && triggerSetBtn) bindCapture(triggerEl, triggerSetBtn);
   if (ocrEl && ocrSetBtn) bindCapture(ocrEl, ocrSetBtn);
   if (hoverEl && hoverSetBtn) bindCapture(hoverEl, hoverSetBtn);
+  if (grabEl && grabSetBtn) bindCapture(grabEl, grabSetBtn);
+  if (readWindowEl && readWindowSetBtn) bindCapture(readWindowEl, readWindowSetBtn);
+  if (clipboardOcrEl && clipboardOcrSetBtn) bindCapture(clipboardOcrEl, clipboardOcrSetBtn);
   if (mediaEl && mediaSetBtn) bindCapture(mediaEl, mediaSetBtn);
+  if (clipboardHistoryEl && clipboardHistorySetBtn) bindCapture(clipboardHistoryEl, clipboardHistorySetBtn);
   void wireQuickTranslateSettings(qtReplaceEl, qtPanelEl, (input, btn, onSet) => bindCapture(input, btn, onSet), [qtReplaceSetBtn, qtPanelSetBtn]);
+
+  const statusEl = document.getElementById('monitor-shortcuts-status');
+  const formatTakenNote = (taken?: string[]): string =>
+    taken?.length
+      ? t('desktop.settings.quickTranslation.taken', { names: formatList(taken.map(shortcutLabel)) })
+      : '';
 
   try {
     const st = await api.getMonitorState();
@@ -1425,47 +1531,55 @@ async function wireMonitorSettingsFields(): Promise<{ stopCapture: () => void }>
     if (triggerEl) triggerEl.value = st.triggerShortcut || '';
     if (ocrEl) ocrEl.value = st.ocrShortcut || 'CommandOrControl+Shift+O';
     if (hoverEl) hoverEl.value = st.hoverShortcut || 'CommandOrControl+Shift+H';
+    if (grabEl) grabEl.value = st.grabShortcut || 'CommandOrControl+Alt+Shift+G';
+    if (readWindowEl) readWindowEl.value = st.readWindowShortcut || 'CommandOrControl+Alt+Shift+W';
+    if (clipboardOcrEl) clipboardOcrEl.value = st.clipboardOcrShortcut || 'CommandOrControl+Alt+Shift+I';
     if (mediaEl) mediaEl.value = st.mediaShortcut || 'CommandOrControl+Alt+Shift+P';
+    if (clipboardHistoryEl) clipboardHistoryEl.value = st.clipboardHistoryShortcut || 'CommandOrControl+Alt+Shift+V';
     if (hoverToggle) hoverToggle.checked = st.hoverEnabled !== false;
-    if (rememberToggle) rememberToggle.checked = (st as { rememberSources?: boolean }).rememberSources !== false;
-    if (lookupOpensSelect) lookupOpensSelect.value = (st as { lookupOpens?: string }).lookupOpens === 'panel' ? 'panel' : 'strip';
-    if (cycleEl) paintShortcutKeycaps(cycleEl);
-    if (triggerEl) paintShortcutKeycaps(triggerEl);
-    if (ocrEl) paintShortcutKeycaps(ocrEl);
-    if (hoverEl) paintShortcutKeycaps(hoverEl);
-    if (mediaEl) paintShortcutKeycaps(mediaEl);
+    if (rememberToggle) rememberToggle.checked = st.rememberSources !== false;
+    if (lookupOpensSelect) lookupOpensSelect.value = st.lookupOpens === 'panel' ? 'panel' : 'strip';
+    for (const el of [cycleEl, triggerEl, ocrEl, hoverEl, grabEl, readWindowEl, clipboardOcrEl, mediaEl, clipboardHistoryEl]) {
+      if (el) paintShortcutKeycaps(el);
+    }
+    const initialTaken = formatTakenNote(st.taken);
+    if (statusEl && initialTaken) {
+      statusEl.textContent = initialTaken;
+      statusEl.classList.add('is-error');
+    }
   } catch {
     /* ignore */
   }
-  paintStaticCheatKeycaps();
 
   const btn = document.getElementById('monitor-save-shortcuts');
-  const statusEl = document.getElementById('monitor-shortcuts-status');
   btn?.addEventListener('click', async () => {
     if (!cycleEl || !triggerEl || !ocrEl || !hoverEl || !statusEl) return;
     statusEl.textContent = '';
-    const r = await api.setMonitorShortcuts({
+    const r = await api.setMonitorShortcuts!({
       cycleShortcut: cycleEl.value.trim(),
       triggerShortcut: triggerEl.value.trim(),
       ocrShortcut: ocrEl.value.trim(),
       hoverShortcut: hoverEl.value.trim(),
+      grabShortcut: grabEl?.value.trim() || undefined,
+      readWindowShortcut: readWindowEl?.value.trim() || undefined,
+      clipboardOcrShortcut: clipboardOcrEl?.value.trim() || undefined,
       mediaShortcut: mediaEl?.value.trim() || undefined,
+      clipboardHistoryShortcut: clipboardHistoryEl?.value.trim() || undefined,
       hoverEnabled: hoverToggle ? hoverToggle.checked : true,
     });
-    statusEl.textContent = r.success ? t('desktop.settings.shortcuts.saved') : (r.error || t('desktop.settings.shortcuts.saveFailed'));
-    statusEl.classList.toggle('is-error', !r.success);
+    const takenNote = r.success ? formatTakenNote(r.taken) : '';
+    const hasError = !r.success || !!takenNote;
+    statusEl.textContent = !r.success
+      ? r.error || t('desktop.settings.shortcuts.saveFailed')
+      : takenNote || t('desktop.settings.shortcuts.saved');
+    statusEl.classList.toggle('is-error', hasError);
   });
 
   hoverToggle?.addEventListener('change', async () => {
-    if (!cycleEl || !triggerEl || !ocrEl || !hoverEl) return;
-    await api.setMonitorShortcuts({
-      cycleShortcut: cycleEl.value.trim(),
-      triggerShortcut: triggerEl.value.trim(),
-      ocrShortcut: ocrEl.value.trim(),
-      hoverShortcut: hoverEl.value.trim(),
-      mediaShortcut: mediaEl?.value.trim() || undefined,
-      hoverEnabled: hoverToggle.checked,
-    });
+    await api.setHoverEnabled?.(hoverToggle.checked);
+  });
+  api.onMonitorHoverChanged?.((payload) => {
+    if (hoverToggle) hoverToggle.checked = !!payload.hoverEnabled;
   });
 
   return { stopCapture: stopCaptureUi };
@@ -2994,7 +3108,7 @@ function wireMainWindowImageIngest(): void {
   });
   document.addEventListener('drop', async (e) => {
     const file = e.dataTransfer?.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
+    if (!file || (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp|bmp|gif)$/i.test(file.name))) return;
     e.preventDefault();
     const anyFile = file as File & { path?: string };
     if (anyFile.path && api.ocrImageFile) {
@@ -3178,7 +3292,12 @@ function initializeMainWindowControls() {
     });
   }
 
-  if (ocrStatusBtn) ocrStatusBtn.title = t('desktop.status.scanTitle', { shortcut: 'Ctrl+Shift+O' });
+  const syncOcrTitle = (acc?: string): void => {
+    if (!ocrStatusBtn) return;
+    const shortcut = acceleratorParts(acc || 'CommandOrControl+Shift+O').join(isMac() ? '' : '+');
+    ocrStatusBtn.title = t('desktop.status.scanTitle', { shortcut });
+  };
+  syncOcrTitle();
   if (ocrStatusBtn && window.electronAPI?.startOcrRegion) {
     ocrStatusBtn.addEventListener('click', () => {
       void window.electronAPI.startOcrRegion!();
@@ -3201,6 +3320,9 @@ function initializeMainWindowControls() {
     window.electronAPI.onMonitorHoverChanged?.((payload: { hoverEnabled: boolean }) => {
       syncHoverUi(!!payload.hoverEnabled);
     });
+    window.electronAPI.onMonitorShortcutsChanged?.((payload: { ocrShortcut?: string }) => {
+      syncOcrTitle(payload.ocrShortcut);
+    });
   }
 
   syncClipboardUi(true);
@@ -3215,6 +3337,7 @@ function initializeMainWindowControls() {
   void (async () => {
     try {
       const st = await window.electronAPI?.getMonitorState?.();
+      syncOcrTitle(st?.ocrShortcut);
       if (st?.mode) {
         syncSelectionMonitorUi(st.mode);
       }

@@ -76,6 +76,7 @@ export default {
   'desktop.settings.shortcuts.scanActiveWindow': '扫描活动窗口',
   'desktop.settings.shortcuts.scanClipboardImage': '扫描剪贴板图片',
   'desktop.settings.shortcuts.lookUpNowPlaying': '查询正在播放的内容',
+  'desktop.settings.shortcuts.clipboardHistory': '剪贴板历史',
   'desktop.settings.shortcuts.recording': '请按下快捷键…',
   'desktop.settings.shortcuts.saved': '已保存',
   'desktop.settings.shortcuts.saveFailed': '无法保存',
