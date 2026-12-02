@@ -1,5 +1,6 @@
 import { clipboard } from 'electron';
 import { wrapConsole } from '../logger';
+import { getClipboardSequenceNumber } from './clipboard-image';
 
 const console = wrapConsole('clipboard');
 
@@ -15,6 +16,7 @@ export class ClipboardService {
   private maxHistorySize: number = 50;
   private isMonitoring: boolean = false;
   private lastClipboardText: string = '';
+  private lastSequenceNumber: number | null = null;
   private checkInterval: NodeJS.Timeout | null = null;
   private pausedUntil = 0;
 
@@ -37,6 +39,7 @@ export class ClipboardService {
     this.isMonitoring = true;
     
     try {
+      this.lastSequenceNumber = getClipboardSequenceNumber();
       this.lastClipboardText = clipboard.readText();
     } catch (error) {
       console.error('[ERROR] ClipboardService: Error reading initial clipboard:', error);
@@ -63,6 +66,7 @@ export class ClipboardService {
     if (!this.isMonitoring) return;
 
     this.isMonitoring = false;
+    this.lastSequenceNumber = null;
     
     if (this.checkInterval) {
       clearInterval(this.checkInterval);
@@ -86,6 +90,11 @@ export class ClipboardService {
   private checkClipboard(): void {
     if (Date.now() < this.pausedUntil) return;
     try {
+      const seq = getClipboardSequenceNumber();
+      if (seq !== null) {
+        if (seq === this.lastSequenceNumber) return;
+        this.lastSequenceNumber = seq;
+      }
       const currentText = clipboard.readText();
       
       // Check if text has changed and is not empty
@@ -134,6 +143,7 @@ export class ClipboardService {
       return;
     }
     try {
+      this.lastSequenceNumber = getClipboardSequenceNumber();
       const currentText = clipboard.readText();
       if (!currentText || currentText.trim().length === 0) {
         return;
@@ -194,6 +204,8 @@ export class ClipboardService {
   copyToClipboard(text: string): void {
     try {
       clipboard.writeText(text);
+      this.lastSequenceNumber = getClipboardSequenceNumber();
+      this.lastClipboardText = text;
       this.addToHistory(text, 'text');
       console.log(`Copied to clipboard: ${text.length} chars`);
     } catch (error) {
@@ -220,6 +232,8 @@ export class ClipboardService {
   clearClipboard(): void {
     try {
       clipboard.clear();
+      this.lastSequenceNumber = getClipboardSequenceNumber();
+      this.lastClipboardText = '';
       console.log('[DEBUG] Clipboard cleared');
       
       // Verify the clear worked

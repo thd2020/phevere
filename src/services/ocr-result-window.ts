@@ -24,9 +24,14 @@ const cancelled = new Set<string>();
 const pages = new Map<number, Entry>();
 let wired = false;
 let translate: OcrResultTranslate | null = null;
+let onCopyImageWritten: (() => void) | null = null;
 
 export function configureOcrResultTranslate(t: OcrResultTranslate): void {
   translate = t;
+}
+
+export function configureOcrResultClipboard(opts: { onWriteImage?: () => void }): void {
+  onCopyImageWritten = opts.onWriteImage || null;
 }
 
 function wire(): void {
@@ -52,6 +57,7 @@ function wire(): void {
   });
   ipcMain.handle('ocr-result-copy-image', (_e, png: ArrayBuffer) => {
     clipboard.writeImage(nativeImage.createFromBuffer(Buffer.from(png)));
+    onCopyImageWritten?.();
   });
   ipcMain.handle('ocr-result-save-image', async (e, png: ArrayBuffer) => {
     const win = BrowserWindow.fromWebContents(e.sender);
@@ -115,10 +121,16 @@ export function openOcrResultWindow(opts: {
   const id = win.webContents.id;
   pages.set(id, { image: `data:image/png;base64,${opts.png.toString('base64')}`, page: opts.page });
   win.on('closed', () => pages.delete(id));
-  win.once('ready-to-show', () => {
-    win.show();
-    win.focus();
+  const reveal = () => {
+    if (!win.isDestroyed() && !win.isVisible()) {
+      win.show();
+      win.focus();
+    }
+  };
+  win.once('ready-to-show', reveal);
+  win.webContents.once('did-finish-load', () => setTimeout(reveal, 200));
+  void win.loadURL(opts.entry).catch(() => {
+    pages.delete(id);
   });
-  void win.loadURL(opts.entry);
   return win;
 }
