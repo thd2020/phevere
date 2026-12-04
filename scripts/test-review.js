@@ -1121,6 +1121,39 @@ async function main() {
   assert.equal(A.c.deleteEmailMatches(linuxDoState, 'LD_ALICE'), true);
   assert.equal(A.c.deleteEmailMatches(linuxDoState, 'wrong'), false);
 
+  // Linked sign-in methods list hides "Link LINUX DO" once LINUX DO is attached and lets non-current methods unlink.
+  const linkedPanel = A.c.accountPanelHtml(
+    {
+      configured: true,
+      user: {
+        id: 'google-oauth2|1',
+        email: 'owner@example.com',
+        name: 'Owner',
+        avatarUrl: null,
+        emailVerified: true,
+        role: 'superadmin',
+        identities: [
+          { id: 'google-oauth2|1', provider: 'google-oauth2', label: 'owner@example.com', linkedAt: t1, current: true },
+          { id: 'oauth2|linuxdo|42', provider: 'linuxdo', label: 'ld_owner', linkedAt: t1 + 1, current: false },
+        ],
+      },
+      signingIn: false,
+      linking: false,
+      unlinking: null,
+      syncing: false,
+      lastSyncAt: t1,
+      lastError: null,
+      role: 'superadmin',
+    },
+    { device: 'computer', now: t1 },
+  );
+  assert.match(linkedPanel, /Google/);
+  assert.match(linkedPanel, /LINUX DO/);
+  assert.match(linkedPanel, /data-act="account-unlink" data-sub="oauth2\|linuxdo\|42"/);
+  assert.match(linkedPanel, /data-act="account-link"/);
+  assert.equal(linkedPanel.includes('account-link-linuxdo'), false, 'Link LINUX DO button hides once LINUX DO is linked');
+  assert.match(superPanel, /data-act="account-link-linuxdo"/, 'Link LINUX DO button shows when LINUX DO is not linked');
+
   // The server emptied the collection after a lapse: state:purged makes the device send everything again.
   const before = store('phevere/progress').size;
   store('phevere/progress').clear();

@@ -436,6 +436,7 @@ export {
   isPlusRequired,
   PROGRESS_NAMESPACE,
   type HolarkyEntitlements,
+  type HolarkyIdentity,
   type HolarkyRole,
   type ProgressEvent,
   browserStorage,

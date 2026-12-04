@@ -122,7 +122,16 @@ export function getAccountState(): AccountState | null {
 
 export function signIn(connection?: string): Promise<void> {
   if (!controller) return Promise.resolve();
-  return controller.signIn((account) => loopbackSignIn(account, connection));
+  return controller.signIn((account) => loopbackAuth(account, 'sign-in', connection));
+}
+
+export function linkIdentity(connection?: string): Promise<void> {
+  if (!controller) return Promise.resolve();
+  return controller.linkIdentity((account) => loopbackAuth(account, 'link', connection));
+}
+
+export function unlinkIdentity(identityId: string): Promise<boolean> {
+  return controller ? controller.unlinkIdentity(identityId) : Promise.resolve(false);
 }
 
 export function cancelSignIn(): void {
@@ -146,7 +155,7 @@ export function disposeAccount(): void {
   controller?.dispose();
 }
 
-async function loopbackSignIn(account: HolarkyAccount, connection?: string): Promise<void> {
+async function loopbackAuth(account: HolarkyAccount, mode: 'sign-in' | 'link', connection?: string): Promise<void> {
   const { server, port } = await listenOnFreePort();
   const redirectUri = `http://127.0.0.1:${port}/callback`;
   try {
@@ -167,10 +176,17 @@ async function loopbackSignIn(account: HolarkyAccount, connection?: string): Pro
       });
     });
     callback.catch((): void => undefined); // rejected before we await it when cancelled early
-    await shell.openExternal(await account.beginSignIn(connection ? { redirectUri, connection } : { redirectUri }));
+    // Always pass prompt='login' so Auth0 shows the login/provider picker instead of silently
+    // reusing a lingering browser SSO cookie from an earlier provider (e.g. LINUX DO).
+    const authUrl =
+      mode === 'link'
+        ? await account.beginLinkSignIn(connection ? { redirectUri, connection } : { redirectUri })
+        : await account.beginSignIn(connection ? { redirectUri, connection, prompt: 'login' } : { redirectUri, prompt: 'login' });
+    await shell.openExternal(authUrl);
     const { url, res } = await callback;
     try {
-      await account.completeSignIn(url);
+      if (mode === 'link') await account.completeLinkSignIn(url);
+      else await account.completeSignIn(url);
       respond(res, 'main.account.signedIn.title', 'main.account.signedIn.message');
     } catch (err) {
       respond(res, 'main.account.signInFailed.title', 'main.account.signInFailed.message');

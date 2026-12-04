@@ -258,4 +258,12 @@ export default {
   'settings.account.error.withCode': '{message}（{code}）',
   'settings.account.error.withDetail': '{message}{detail}',
   'settings.account.superadmin': '超级管理员',
+  'settings.account.signInMethods': '登录方式',
+  'settings.account.providerEmail': '邮箱和密码',
+  'settings.account.currentMethod': '当前',
+  'settings.account.linkAnother': '关联其他登录方式',
+  'settings.account.linkLinuxDo': '关联 LINUX DO',
+  'settings.account.unlink': '解绑',
+  'settings.account.error.linkFailed': '无法关联该账户。',
+  'settings.account.error.unlinkFailed': '无法解绑该登录方式。',
 } satisfies Partial<Catalog>;

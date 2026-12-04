@@ -903,7 +903,15 @@ function wireAccountMenu(): void {
     switch (btn.dataset.act) {
       case 'account-sign-in': void api.signIn(); break;
       case 'account-sign-in-linuxdo': void api.signIn(HOLARKY_ACCOUNT.linuxDoConnection); break;
+      case 'account-link': void api.link(); break;
+      case 'account-link-linuxdo': void api.link(HOLARKY_ACCOUNT.linuxDoConnection); break;
+      case 'account-link-cancel':
       case 'account-cancel': void api.cancelSignIn(); break;
+      case 'account-unlink': {
+        const sub = btn.dataset.sub || '';
+        if (sub) void api.unlink(sub);
+        break;
+      }
       case 'account-sync': void api.syncNow(); break;
       case 'account-sign-out':
         setOpen(false);

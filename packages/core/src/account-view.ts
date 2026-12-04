@@ -4,6 +4,7 @@
  * Both return HTML strings; buttons carry `data-act` so each shell wires them its own way.
  */
 import type { AccountState } from './account';
+import type { HolarkyIdentity } from './holarky-account';
 import { formatDate, formatRelativeTime, t, tHtml } from './i18n/runtime';
 
 /**
@@ -51,7 +52,7 @@ function initial(state: AccountState): string {
 
 /** One line under the user, or under Sign in while the browser is open. */
 export function accountStatusText(state: AccountState, now = Date.now()): string {
-  if (state.signingIn) return t('settings.account.finishInBrowser');
+  if (state.signingIn || state.linking) return t('settings.account.finishInBrowser');
   if (state.lastError) return state.lastError;
   if (!state.user) return '';
   if (state.syncing) return t('settings.account.syncing');
@@ -82,6 +83,44 @@ export interface AccountPanelOptions {
 /** What the user must type to confirm account deletion (email, or display name when email-less). */
 export function deleteConfirmTarget(state: AccountState | null): string {
   return String(state?.user?.email || state?.user?.name || '').trim();
+}
+
+function providerName(provider: string): string {
+  if (provider === 'google-oauth2') return 'Google';
+  if (provider === 'linuxdo') return 'LINUX DO';
+  if (provider === 'auth0') return t('settings.account.providerEmail');
+  return provider;
+}
+
+function identitiesSectionHtml(state: AccountState, identities: HolarkyIdentity[] | undefined): string {
+  const list = Array.isArray(identities) ? identities : [];
+  const hasLinuxDo = list.some((i) => i.provider === 'linuxdo');
+  const rows = list
+    .map((ident) => {
+      const name = providerName(ident.provider);
+      const label = ident.label && ident.label.toLowerCase() !== name.toLowerCase() ? `<span class="hx-acct__ident-label">${esc(ident.label)}</span>` : '';
+      const canUnlink = list.length > 1 && !ident.current;
+      const busy = state.unlinking === ident.id;
+      const trailing = canUnlink
+        ? `<button type="button" class="hx-btn hx-btn--quiet hx-acct__unlink" data-act="account-unlink" data-sub="${esc(ident.id)}" ${busy || state.linking ? 'disabled' : ''}>${tHtml('settings.account.unlink')}</button>`
+        : ident.current && list.length > 1
+          ? `<span class="hx-acct__ident-cur">${tHtml('settings.account.currentMethod')}</span>`
+          : '';
+      return `<li class="hx-acct__ident"><div class="hx-acct__ident-info"><strong>${esc(name)}</strong>${label}</div>${trailing}</li>`;
+    })
+    .join('');
+  const listHtml = rows ? `<ul class="hx-acct__ident-list">${rows}</ul>` : '';
+  const actions = state.linking
+    ? `<button type="button" class="hx-btn hx-btn--quiet" data-act="account-link-cancel">${tHtml('common.cancel')}</button>`
+    : `<div class="hx-acct__row">
+        <button type="button" class="hx-btn hx-btn--compact" data-act="account-link">${tHtml('settings.account.linkAnother')}</button>
+        ${hasLinuxDo ? '' : `<button type="button" class="hx-btn hx-btn--compact" data-act="account-link-linuxdo">${tHtml('settings.account.linkLinuxDo')}</button>`}
+      </div>`;
+  return `<div class="hx-acct__links">
+    <div class="hx-acct__links-title">${tHtml('settings.account.signInMethods')}</div>
+    ${listHtml}
+    ${actions}
+  </div>`;
 }
 
 /** Popover (desktop) or bottom sheet (phone) content. */
@@ -132,6 +171,7 @@ export function accountPanelHtml(state: AccountState | null, opts: AccountPanelO
   }
   return `<div class="hx-acct">
     ${head}
+    ${identitiesSectionHtml(state, user.identities)}
     <div class="hx-acct__row">
       <button type="button" class="hx-btn" data-act="account-sign-out">${tHtml('settings.account.signOut')}</button>
       <button type="button" class="hx-btn hx-btn--quiet hx-btn--danger-text" data-act="account-delete-start">${tHtml('settings.account.deleteStart')}</button>

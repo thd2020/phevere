@@ -302,4 +302,12 @@ export default {
   'settings.account.error.withDetail': '{message} {detail}',
   /** Quiet badge beside the account name when the account holds the superadmin role. */
   'settings.account.superadmin': 'Superadmin',
+  'settings.account.signInMethods': 'Sign-in methods',
+  'settings.account.providerEmail': 'Email & password',
+  'settings.account.currentMethod': 'Current',
+  'settings.account.linkAnother': 'Link another sign-in',
+  'settings.account.linkLinuxDo': 'Link LINUX DO',
+  'settings.account.unlink': 'Unlink',
+  'settings.account.error.linkFailed': 'Could not link that account.',
+  'settings.account.error.unlinkFailed': 'Could not unlink that sign-in method.',
 };

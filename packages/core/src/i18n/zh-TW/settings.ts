@@ -258,4 +258,12 @@ export default {
   'settings.account.error.withCode': '{message}（{code}）',
   'settings.account.error.withDetail': '{message} {detail}',
   'settings.account.superadmin': '超級管理員',
+  'settings.account.signInMethods': '登入方式',
+  'settings.account.providerEmail': '電子郵件與密碼',
+  'settings.account.currentMethod': '目前',
+  'settings.account.linkAnother': '連結其他登入方式',
+  'settings.account.linkLinuxDo': '連結 LINUX DO',
+  'settings.account.unlink': '解除連結',
+  'settings.account.error.linkFailed': '無法連結該帳號。',
+  'settings.account.error.unlinkFailed': '無法解除該登入方式的連結。',
 } satisfies Partial<Catalog>;

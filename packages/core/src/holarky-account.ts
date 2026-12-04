@@ -10,14 +10,29 @@
 /** Account role returned by the sync API. */
 export type HolarkyRole = 'user' | 'superadmin';
 
+/** One sign-in provider linked to a sync account. */
+export interface HolarkyIdentity {
+  /** Auth0 user id, e.g. "google-oauth2|1234", "auth0|abc", "oauth2|linuxdo|42". */
+  id: string;
+  /** Provider key: "google-oauth2", "auth0", "linuxdo", etc. */
+  provider: string;
+  /** Human-readable hint for this login (email or display name). */
+  label: string;
+  linkedAt: number;
+  /** True for the sign-in method backing the current device session. */
+  current?: boolean;
+}
+
 export interface HolarkyUser {
-  /** Auth0 user id, e.g. "google-oauth2|1234". Stable for the life of the account. */
+  /** Canonical account id, e.g. "google-oauth2|1234". Stable across linked providers. */
   id: string;
   email: string;
   name: string;
   avatarUrl: string | null;
   emailVerified: boolean;
   role?: HolarkyRole;
+  /** Linked sign-in methods returned by /v1/me, when supported by the server. */
+  identities?: HolarkyIdentity[];
 }
 
 export interface HolarkySession {
@@ -140,6 +155,7 @@ type Listener = (user: HolarkyUser | null) => void;
 
 const REFRESH_MARGIN_MS = 60_000;
 const SCOPE = 'openid profile email offline_access';
+const LINK_SCOPE = 'openid profile email';
 
 export class HolarkyAccount {
   private readonly domain: string;
@@ -228,7 +244,7 @@ export class HolarkyAccount {
 
   private async isCurrentSession(previous: HolarkySession, version: number): Promise<boolean> {
     const current = await this.getSession();
-    return version === this.sessionVersion && current?.refreshToken === previous.refreshToken && current.user.id === previous.user.id;
+    return version === this.sessionVersion && current?.refreshToken === previous.refreshToken;
   }
 
   // ---- Sign-in ----
@@ -307,8 +323,87 @@ export class HolarkyAccount {
     return session.user;
   }
 
-  private async loadPending(): Promise<PendingSignIn | null> {
-    const raw = await this.storage.get(`${this.key}:pending`);
+  /**
+   * Starts a secondary browser sign-in used to prove ownership of another provider
+   * (Google, email + password, LINUX DO, etc.) and link it to the currently signed-in account.
+   * Always sends `prompt=login` so Auth0 shows the login screen instead of reusing an SSO cookie.
+   */
+  async beginLinkSignIn(opts: { redirectUri?: string; connection?: string } = {}): Promise<string> {
+    const redirectUri = opts.redirectUri ?? this.redirectUri;
+    if (!redirectUri) throw new Error('HolarkyAccount: redirectUri is required');
+    const verifier = randomString(this.webCrypto, 32);
+    const state = randomString(this.webCrypto, 16);
+    const pending: PendingSignIn = { verifier, state, redirectUri };
+    await this.storage.set(`${this.key}:link-pending`, JSON.stringify(pending));
+    const u = new URL(`https://${this.domain}/authorize`);
+    u.searchParams.set('response_type', 'code');
+    u.searchParams.set('client_id', this.clientId);
+    u.searchParams.set('redirect_uri', redirectUri);
+    u.searchParams.set('audience', this.audience);
+    u.searchParams.set('scope', LINK_SCOPE);
+    u.searchParams.set('code_challenge', await pkceChallenge(this.webCrypto, verifier));
+    u.searchParams.set('code_challenge_method', 'S256');
+    u.searchParams.set('state', state);
+    u.searchParams.set('prompt', 'login');
+    if (opts.connection) u.searchParams.set('connection', opts.connection);
+    return u.toString();
+  }
+
+  /** True when this address is the browser returning from beginLinkSignIn(). */
+  async isLinkCallback(callbackUrl: string): Promise<boolean> {
+    const pending = await this.loadPending(`${this.key}:link-pending`);
+    if (!pending) return false;
+    const p = new URL(callbackUrl).searchParams;
+    return p.get('state') === pending.state && (p.has('code') || p.has('error'));
+  }
+
+  /**
+   * Completes a secondary sign-in from beginLinkSignIn() and links that identity into the
+   * currently signed-in account on the server without replacing the local session tokens.
+   */
+  async completeLinkSignIn(callbackUrl: string): Promise<{ user: HolarkyUser; merged: boolean }> {
+    const p = new URL(callbackUrl).searchParams;
+    const pending = await this.loadPending(`${this.key}:link-pending`);
+    if (!pending) throw new HolarkyAccountError('no_pending_link', 0, 'No account link is in progress.');
+    if (p.get('state') !== pending.state) throw new HolarkyAccountError('state_mismatch', 0, 'This response does not belong to this app.');
+    await this.storage.remove(`${this.key}:link-pending`);
+    const error = p.get('error');
+    if (error) throw new HolarkyAccountError(error, 0, p.get('error_description') || `Sign-in failed: ${error}`);
+    const code = p.get('code');
+    if (!code) throw new HolarkyAccountError('invalid_response', 0, 'The sign-in response had no code.');
+
+    const res = await this.fetchImpl(`https://${this.domain}/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: pending.redirectUri,
+        code_verifier: pending.verifier,
+        client_id: this.clientId,
+      }).toString(),
+    });
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok || typeof body.access_token !== 'string') {
+      throw new HolarkyAccountError(String(body.error ?? 'token_error'), res.status, typeof body.error_description === 'string' ? body.error_description : undefined);
+    }
+    const linked = await this.json<{ user: HolarkyUser; merged: boolean }>('/v1/me/identities', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: body.access_token }),
+    });
+    const user = await this.storeUser(linked.user);
+    return { user, merged: linked.merged === true };
+  }
+
+  /** Unlinks another sign-in provider from the current account. */
+  async unlinkIdentity(identityId: string): Promise<HolarkyUser> {
+    const res = await this.json<{ user: HolarkyUser }>(`/v1/me/identities/${encodeURIComponent(identityId)}`, { method: 'DELETE' });
+    return this.storeUser(res.user);
+  }
+
+  private async loadPending(storageKey = `${this.key}:pending`): Promise<PendingSignIn | null> {
+    const raw = await this.storage.get(storageKey);
     if (!raw) return null;
     try {
       return JSON.parse(raw) as PendingSignIn;
@@ -327,6 +422,7 @@ export class HolarkyAccount {
     const session = await this.withSessionState(async () => {
       const current = await this.getSession();
       await this.storage.remove(`${this.key}:pending`);
+      await this.storage.remove(`${this.key}:link-pending`);
       // Later sign-ins cannot commit ahead of this queued removal. A second logout must not
       // cause this one to resolve before the stored session has actually been cleared.
       await this.writeSession(null, this.sessionVersion);
@@ -372,7 +468,7 @@ export class HolarkyAccount {
         // Another tab or process may have refreshed while we waited for the lock.
         await this.sessionUpdates;
         const current = await this.getSession();
-        if (!current || version !== this.sessionVersion || current.user.id !== stale.user.id) return null;
+        if (!current || version !== this.sessionVersion) return null;
         if (current.refreshToken !== stale.refreshToken && current.expiresAt - REFRESH_MARGIN_MS > this.now()) return current;
         try {
           const next = await this.tokenRequest({ grant_type: 'refresh_token', refresh_token: current.refreshToken }, current);
@@ -403,13 +499,16 @@ export class HolarkyAccount {
     if (!res.ok) throw new HolarkyAccountError(String(body.error ?? 'token_error'), res.status, typeof body.error_description === 'string' ? body.error_description : undefined);
     const refreshToken = typeof body.refresh_token === 'string' ? body.refresh_token : previous?.refreshToken;
     if (!refreshToken) throw new HolarkyAccountError('no_refresh_token', res.status, 'The Auth0 app must allow offline access (refresh tokens).');
-    const user = typeof body.id_token === 'string' ? userFromIdToken(body.id_token) : previous?.user;
-    if (!user) throw new HolarkyAccountError('no_id_token', res.status);
-    // Keep a name and role read from Holarky (they come from the API, not the ID token).
-    if (previous && previous.user.id === user.id) {
-      if (previous.user.name !== user.name) user.name = previous.user.name;
-      if (previous.user.role) user.role = previous.user.role;
-    }
+    const idUser = typeof body.id_token === 'string' ? userFromIdToken(body.id_token) : previous?.user;
+    if (!idUser) throw new HolarkyAccountError('no_id_token', res.status);
+    // On token refresh, keep the canonical user resolved by /v1/me (canonical id, display name,
+    // role and linked identities — especially when signed in via a linked secondary provider).
+    const user: HolarkyUser = previous
+      ? {
+          ...previous.user,
+          avatarUrl: previous.user.avatarUrl ?? idUser.avatarUrl,
+        }
+      : idUser;
     return { accessToken: String(body.access_token), refreshToken, expiresAt: this.now() + Number(body.expires_in) * 1000, user };
   }
 
@@ -472,7 +571,8 @@ export class HolarkyAccount {
   private async storeUser(api: HolarkyUser): Promise<HolarkyUser> {
     const version = this.sessionVersion;
     const session = await this.getSession();
-    const role = api.role ?? (session?.user.id === api.id ? session.user.role : undefined);
+    const role = api.role ?? session?.user.role;
+    const identities = Array.isArray(api.identities) ? api.identities : session?.user.identities;
     const user: HolarkyUser = {
       id: api.id,
       email: api.email,
@@ -480,8 +580,9 @@ export class HolarkyAccount {
       avatarUrl: api.avatarUrl,
       emailVerified: api.emailVerified,
       ...(role ? { role } : {}),
+      ...(identities ? { identities } : {}),
     };
-    if (session && session.user.id === user.id) await this.save({ ...session, user }, version, session);
+    if (session) await this.save({ ...session, user }, version, session);
     return user;
   }
 

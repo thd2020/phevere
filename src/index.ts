@@ -3789,6 +3789,8 @@ function broadcastToWindows(channel: string, payload: unknown): void {
 // Sync account (sign-in and notebook sync)
 ipcMain.handle('account-get-state', () => accountService.getAccountState());
 ipcMain.handle('account-sign-in', (_e, connection?: string) => accountService.signIn(typeof connection === 'string' && connection ? connection : undefined));
+ipcMain.handle('account-link', (_e, connection?: string) => accountService.linkIdentity(typeof connection === 'string' && connection ? connection : undefined));
+ipcMain.handle('account-unlink', (_e, identityId: string) => accountService.unlinkIdentity(String(identityId || '')));
 ipcMain.handle('account-cancel-sign-in', () => accountService.cancelSignIn());
 ipcMain.handle('account-sign-out', () => accountService.signOut());
 ipcMain.handle('account-sync-now', () => accountService.syncNow());

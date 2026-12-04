@@ -248,4 +248,12 @@ export default {
   'settings.account.error.withCode': '{message} ({code})',
   'settings.account.error.withDetail': '{message} {detail}',
   'settings.account.superadmin': 'Superadmin',
+  'settings.account.signInMethods': 'Anmeldemethoden',
+  'settings.account.providerEmail': 'E-Mail & Passwort',
+  'settings.account.currentMethod': 'Aktuell',
+  'settings.account.linkAnother': 'Weitere Anmeldung verknüpfen',
+  'settings.account.linkLinuxDo': 'LINUX DO verknüpfen',
+  'settings.account.unlink': 'Trennen',
+  'settings.account.error.linkFailed': 'Dieses Konto konnte nicht verknüpft werden.',
+  'settings.account.error.unlinkFailed': 'Diese Anmeldemethode konnte nicht getrennt werden.',
 } satisfies Partial<Catalog>;

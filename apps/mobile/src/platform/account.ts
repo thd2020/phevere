@@ -50,7 +50,9 @@ async function resumeSignIn(): Promise<void> {
   if (!account || !hasNativeBridge()) return;
   try {
     const res = await nativeCall<{ url?: string | null }>('takeAuthCallback', {});
-    if (res.url && (await account.isSignInCallback(res.url))) {
+    if (res.url && (await account.isLinkCallback(res.url))) {
+      await controller!.linkIdentity((a) => a.completeLinkSignIn(res.url!));
+    } else if (res.url && (await account.isSignInCallback(res.url))) {
       await controller!.signIn((a) => a.completeSignIn(res.url!));
     }
   } catch {
@@ -62,29 +64,49 @@ export function getAccountState(): AccountState | null {
   return controller ? controller.getState() : null;
 }
 
+async function runNativeAuth(url: string): Promise<string> {
+  if (!hasNativeBridge()) throw new Error(t('mobile.account.signInNeedsApp'));
+  const cancelled = new Promise<never>((_, reject) => {
+    cancelPending = () => reject(new HolarkyAccountError('access_denied', 0));
+  });
+  try {
+    const res = await Promise.race([
+      nativeCall<{ url?: string }>('openAuth', { url }, SIGN_IN_TIMEOUT_MS),
+      cancelled,
+    ]);
+    if (!res.url) throw new Error(t('mobile.account.signInUnfinished'));
+    return res.url;
+  } catch (err) {
+    // iOS reports a closed sign-in sheet as "cancelled".
+    if (err instanceof Error && err.message === 'cancelled') throw new HolarkyAccountError('access_denied', 0);
+    throw err;
+  } finally {
+    cancelPending = null;
+  }
+}
+
 export function signIn(connection?: string): Promise<void> {
   if (!controller) return Promise.resolve();
   return controller.signIn(async (account) => {
-    if (!hasNativeBridge()) throw new Error(t('mobile.account.signInNeedsApp'));
-    const url = await account.beginSignIn(connection ? { connection } : {});
-    const cancelled = new Promise<never>((_, reject) => {
-      cancelPending = () => reject(new HolarkyAccountError('access_denied', 0));
-    });
-    try {
-      const res = await Promise.race([
-        nativeCall<{ url?: string }>('openAuth', { url }, SIGN_IN_TIMEOUT_MS),
-        cancelled,
-      ]);
-      if (!res.url) throw new Error(t('mobile.account.signInUnfinished'));
-      await account.completeSignIn(res.url);
-    } catch (err) {
-      // iOS reports a closed sign-in sheet as "cancelled".
-      if (err instanceof Error && err.message === 'cancelled') throw new HolarkyAccountError('access_denied', 0);
-      throw err;
-    } finally {
-      cancelPending = null;
-    }
+    // Always pass prompt='login' so Auth0 shows the login/provider picker instead of silently
+    // reusing a lingering browser SSO cookie from an earlier provider (e.g. LINUX DO).
+    const url = await account.beginSignIn(connection ? { connection, prompt: 'login' } : { prompt: 'login' });
+    const callbackUrl = await runNativeAuth(url);
+    await account.completeSignIn(callbackUrl);
   });
+}
+
+export function linkIdentity(connection?: string): Promise<void> {
+  if (!controller) return Promise.resolve();
+  return controller.linkIdentity(async (account) => {
+    const url = await account.beginLinkSignIn(connection ? { connection } : {});
+    const callbackUrl = await runNativeAuth(url);
+    await account.completeLinkSignIn(callbackUrl);
+  });
+}
+
+export function unlinkIdentity(identityId: string): Promise<boolean> {
+  return controller ? controller.unlinkIdentity(identityId) : Promise.resolve(false);
 }
 
 export function cancelSignIn(): void {

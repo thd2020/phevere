@@ -75,6 +75,8 @@ export interface AccountState {
   configured: boolean;
   user: HolarkyUser | null;
   signingIn: boolean;
+  linking?: boolean;
+  unlinking?: string | null;
   syncing: boolean;
   lastSyncAt: number | null;
   lastError: string | null;
@@ -108,7 +110,7 @@ export class AccountController {
 
   constructor(opts: AccountControllerOptions) {
     this.opts = opts;
-    this.state = { configured: !!opts.account, user: null, signingIn: false, syncing: false, lastSyncAt: null, lastError: null };
+    this.state = { configured: !!opts.account, user: null, signingIn: false, linking: false, unlinking: null, syncing: false, lastSyncAt: null, lastError: null };
   }
 
   get account(): HolarkyAccount | null {
@@ -141,7 +143,13 @@ export class AccountController {
     const period = this.opts.periodMs ?? 15 * 60 * 1000;
     this.periodTimer = setInterval(() => void this.syncNow(), period);
     (this.periodTimer as { unref?: () => void }).unref?.();
-    if (this.state.user) void this.syncNow();
+    if (this.state.user) {
+      void account
+        .refreshUser()
+        .then((fresh) => this.set({ user: fresh, role: fresh.role ?? this.state.role }))
+        .catch((err) => this.opts.log?.('account profile refresh failed', String(err)))
+        .finally(() => void this.syncNow());
+    }
   }
 
   dispose(): void {
@@ -151,14 +159,17 @@ export class AccountController {
     this.unsubscribers = [];
   }
 
-  /** Runs a platform sign-in (it ends with account.completeSignIn), then syncs. */
+  /** Runs a platform sign-in (it ends with account.completeSignIn), refreshes canonical profile, then syncs. */
   async signIn(run: (account: HolarkyAccount) => Promise<unknown>): Promise<void> {
     const account = this.opts.account;
     if (!account || this.state.signingIn) return;
     this.set({ signingIn: true, lastError: null });
     try {
       await run(account);
-      const user = await account.getUser();
+      // Resolve canonical account id, role and linked sign-in methods immediately so linked
+      // secondary logins (e.g. LINUX DO linked to Google) land on the unified profile before sync.
+      const fresh = await account.refreshUser().catch((): HolarkyUser | null => null);
+      const user = fresh ?? (await account.getUser());
       this.set({ user, role: user?.role });
     } catch (err) {
       this.opts.log?.('account sign-in failed', String(err));
@@ -169,9 +180,47 @@ export class AccountController {
     if (this.state.user) await this.syncNow();
   }
 
-  /** Marks an in-progress sign-in as abandoned (the person closed the browser). */
+  /** Marks an in-progress sign-in or link flow as abandoned (the person closed the browser). */
   cancelSignIn(): void {
-    if (this.state.signingIn) this.set({ signingIn: false });
+    if (this.state.signingIn || this.state.linking) this.set({ signingIn: false, linking: false });
+  }
+
+  /** Runs a secondary browser sign-in (ends with account.completeLinkSignIn), then syncs merged records. */
+  async linkIdentity(run: (account: HolarkyAccount) => Promise<unknown>): Promise<void> {
+    const account = this.opts.account;
+    if (!account || !this.state.user || this.state.linking || this.state.signingIn) return;
+    this.set({ linking: true, lastError: null });
+    let ok = false;
+    try {
+      await run(account);
+      const user = await account.getUser();
+      this.set({ user, role: user?.role });
+      ok = true;
+    } catch (err) {
+      this.opts.log?.('account link failed', String(err));
+      this.set({ lastError: describeError(err, 'settings.account.error.linkFailed') });
+    } finally {
+      this.set({ linking: false });
+    }
+    if (ok && this.state.user) await this.syncNow();
+  }
+
+  /** Unlinks another sign-in method from the current account. */
+  async unlinkIdentity(identityId: string): Promise<boolean> {
+    const account = this.opts.account;
+    if (!account || !this.state.user || this.state.unlinking || this.state.linking) return false;
+    this.set({ unlinking: identityId, lastError: null });
+    try {
+      const user = await account.unlinkIdentity(identityId);
+      this.set({ user, role: user.role });
+      return true;
+    } catch (err) {
+      this.opts.log?.('account unlink failed', String(err));
+      this.set({ lastError: describeError(err, 'settings.account.error.unlinkFailed') });
+      return false;
+    } finally {
+      this.set({ unlinking: null });
+    }
   }
 
   async signOut(): Promise<void> {

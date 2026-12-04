@@ -245,4 +245,12 @@ export default {
   'settings.account.error.withCode': '{message} ({code})',
   'settings.account.error.withDetail': '{message} {detail}',
   'settings.account.superadmin': 'Superadministrador',
+  'settings.account.signInMethods': 'Métodos de inicio de sesión',
+  'settings.account.providerEmail': 'Correo y contraseña',
+  'settings.account.currentMethod': 'Actual',
+  'settings.account.linkAnother': 'Vincular otro acceso',
+  'settings.account.linkLinuxDo': 'Vincular LINUX DO',
+  'settings.account.unlink': 'Desvincular',
+  'settings.account.error.linkFailed': 'No se pudo vincular esa cuenta.',
+  'settings.account.error.unlinkFailed': 'No se pudo desvincular ese método de inicio de sesión.',
 } satisfies Partial<Catalog>;

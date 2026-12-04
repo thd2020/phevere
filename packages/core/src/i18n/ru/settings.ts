@@ -285,4 +285,12 @@ export default {
   'settings.account.error.withCode': '{message} ({code})',
   'settings.account.error.withDetail': '{message} {detail}',
   'settings.account.superadmin': 'Суперадмин',
+  'settings.account.signInMethods': 'Способы входа',
+  'settings.account.providerEmail': 'Эл. почта и пароль',
+  'settings.account.currentMethod': 'Текущий',
+  'settings.account.linkAnother': 'Привязать другой вход',
+  'settings.account.linkLinuxDo': 'Привязать LINUX DO',
+  'settings.account.unlink': 'Отвязать',
+  'settings.account.error.linkFailed': 'Не удалось привязать эту учётную запись.',
+  'settings.account.error.unlinkFailed': 'Не удалось отвязать этот способ входа.',
 } satisfies Partial<Catalog>;

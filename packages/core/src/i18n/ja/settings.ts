@@ -245,4 +245,12 @@ export default {
   'settings.account.error.withCode': '{message}（{code}）',
   'settings.account.error.withDetail': '{message}{detail}',
   'settings.account.superadmin': 'スーパー管理者',
+  'settings.account.signInMethods': 'ログイン方法',
+  'settings.account.providerEmail': 'メールとパスワード',
+  'settings.account.currentMethod': '現在',
+  'settings.account.linkAnother': '別のログインを連携',
+  'settings.account.linkLinuxDo': 'LINUX DO を連携',
+  'settings.account.unlink': '連携を解除',
+  'settings.account.error.linkFailed': 'そのアカウントを連携できませんでした。',
+  'settings.account.error.unlinkFailed': 'そのログイン方法の連携を解除できませんでした。',
 } satisfies Partial<Catalog>;

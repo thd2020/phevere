@@ -12,10 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Sign in with LINUX DO (2026-12-04): the account panel on desktop and phone now offers **Sign in with LINUX DO** (LINUX DO Connect) alongside email/password and Google sign-in, and handles accounts without an email address cleanly. Settings → About also lists LINUX DO under Community, and README files acknowledge LINUX DO.
+- Link multiple sign-in providers (2026-12-04): while signed in, the account panel on desktop and phone now lists your linked sign-in methods and lets you link Google, email/password, and LINUX DO into one unified account (merging saved words, word-book subscriptions, and roles) or unlink any secondary sign-in method.
 
 ### Changed
 
 - Simplified account sync and documentation (2026-12-04): removed paid-tier notices from the app and docs; standard accounts sync saved words and word-book subscriptions while keeping learning progress on each device. Removed stale external links and minimized branding in account screens and docs.
+
+### Fixed
+
+- Switching sign-in providers after signing in once (2026-12-04): browser sign-in on desktop and phone now passes `prompt=login` to Auth0 so signing out and clicking **Sign in** always opens the login chooser (Google, email/password, LINUX DO) instead of silently reusing the browser's previous Auth0 session cookie.
 
 ## [4.3.7] - 2026-12-02
 

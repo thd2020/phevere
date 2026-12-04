@@ -137,8 +137,16 @@ const noopListener: SelectionListener = {
 /** Sync account state from the main process (AccountState in @phevere/core). */
 interface AccountStateView {
   configured: boolean;
-  user: { id: string; email: string; name: string; avatarUrl: string | null } | null;
+  user: {
+    id: string;
+    email: string;
+    name: string;
+    avatarUrl: string | null;
+    identities?: { id: string; provider: string; label: string; linkedAt: number; current?: boolean }[];
+  } | null;
   signingIn: boolean;
+  linking?: boolean;
+  unlinking?: string | null;
   syncing: boolean;
   lastSyncAt: number | null;
   lastError: string | null;
@@ -564,6 +572,8 @@ contextBridge.exposeInMainWorld('wordbookAPI', {
 contextBridge.exposeInMainWorld('accountAPI', {
   getState: () => ipcRenderer.invoke('account-get-state'),
   signIn: (connection?: string) => ipcRenderer.invoke('account-sign-in', connection),
+  link: (connection?: string) => ipcRenderer.invoke('account-link', connection),
+  unlink: (identityId: string) => ipcRenderer.invoke('account-unlink', identityId),
   cancelSignIn: () => ipcRenderer.invoke('account-cancel-sign-in'),
   signOut: () => ipcRenderer.invoke('account-sign-out'),
   syncNow: () => ipcRenderer.invoke('account-sync-now'),
@@ -831,6 +841,8 @@ declare global {
     accountAPI: {
       getState: () => Promise<AccountStateView | null>;
       signIn: (connection?: string) => Promise<void>;
+      link: (connection?: string) => Promise<void>;
+      unlink: (identityId: string) => Promise<boolean>;
       cancelSignIn: () => Promise<void>;
       signOut: () => Promise<void>;
       syncNow: () => Promise<void>;

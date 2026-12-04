@@ -245,4 +245,12 @@ export default {
   'settings.account.error.withCode': '{message} ({code})',
   'settings.account.error.withDetail': '{message} {detail}',
   'settings.account.superadmin': '최고 관리자',
+  'settings.account.signInMethods': '로그인 방법',
+  'settings.account.providerEmail': '이메일 및 비밀번호',
+  'settings.account.currentMethod': '현재',
+  'settings.account.linkAnother': '다른 로그인 연결',
+  'settings.account.linkLinuxDo': 'LINUX DO 연결',
+  'settings.account.unlink': '연결 해제',
+  'settings.account.error.linkFailed': '해당 계정을 연결하지 못했습니다.',
+  'settings.account.error.unlinkFailed': '해당 로그인 방법의 연결을 해제하지 못했습니다.',
 } satisfies Partial<Catalog>;

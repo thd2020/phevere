@@ -2888,9 +2888,21 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
     case 'account-sign-in-linuxdo':
       await accountPlatform.signIn(HOLARKY_ACCOUNT.linuxDoConnection);
       return;
+    case 'account-link':
+      await accountPlatform.linkIdentity();
+      return;
+    case 'account-link-linuxdo':
+      await accountPlatform.linkIdentity(HOLARKY_ACCOUNT.linuxDoConnection);
+      return;
+    case 'account-link-cancel':
     case 'account-cancel':
       accountPlatform.cancelSignIn();
       return;
+    case 'account-unlink': {
+      const sub = target.dataset.sub || '';
+      if (sub) await accountPlatform.unlinkIdentity(sub);
+      return;
+    }
     case 'account-sync':
       await accountPlatform.syncNow();
       return;

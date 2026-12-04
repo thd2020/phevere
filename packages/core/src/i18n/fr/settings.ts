@@ -248,4 +248,12 @@ export default {
   'settings.account.error.withCode': '{message} ({code})',
   'settings.account.error.withDetail': '{message} {detail}',
   'settings.account.superadmin': 'Superadmin',
+  'settings.account.signInMethods': 'Méthodes de connexion',
+  'settings.account.providerEmail': 'E-mail et mot de passe',
+  'settings.account.currentMethod': 'Actuelle',
+  'settings.account.linkAnother': 'Associer une autre connexion',
+  'settings.account.linkLinuxDo': 'Associer LINUX DO',
+  'settings.account.unlink': 'Dissocier',
+  'settings.account.error.linkFailed': "Impossible d'associer ce compte.",
+  'settings.account.error.unlinkFailed': 'Impossible de dissocier cette méthode de connexion.',
 } satisfies Partial<Catalog>;
