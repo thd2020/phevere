@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.8] - 2026-12-04
+
 ### Added
 
-- Sign in with LINUX DO (2026-12-04): the account panel on desktop and phone now offers **Sign in with LINUX DO** (LINUX DO Connect) alongside email/password and Google sign-in, and handles accounts without an email address cleanly. Settings → About also lists LINUX DO under Community.
+- Sign in with LINUX DO (2026-12-04): the account panel on desktop and phone now offers **Sign in with LINUX DO** (LINUX DO Connect) alongside email/password and Google sign-in, and handles accounts without an email address cleanly. Settings → About also lists LINUX DO under Community, and README files acknowledge LINUX DO.
 
 ### Changed
 
@@ -794,7 +796,8 @@ All six downloads were replaced on the existing 2.1.0 release; the git tag is un
 - **Windows x64**, **run elevated** when using UIAutomation across the desktop (see README).
 - Install from the release asset; no separate Node.js install required.
 
-[Unreleased]: https://github.com/thd2020/phevere/compare/v4.3.7...HEAD
+[Unreleased]: https://github.com/thd2020/phevere/compare/v4.3.8...HEAD
+[4.3.8]: https://github.com/thd2020/phevere/compare/v4.3.7...v4.3.8
 [4.3.7]: https://github.com/thd2020/phevere/compare/v4.3.6...v4.3.7
 [4.3.6]: https://github.com/thd2020/phevere/compare/v4.3.5...v4.3.6
 [4.3.5]: https://github.com/thd2020/phevere/compare/v4.3.4...v4.3.5
