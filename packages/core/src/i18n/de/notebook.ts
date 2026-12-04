@@ -353,8 +353,8 @@ export default {
   'notebook.books.error.notBook': 'Keine Phevere-Buchdatei.',
   'notebook.books.error.newer': 'Dieses Buch stammt aus einer neueren Phevere-Version. Aktualisieren Sie die App, um es zu öffnen.',
   'notebook.books.error.incomplete': 'Diese Buchdatei ist unvollständig.',
-  'notebook.books.error.store': 'Dieses Buch stammt aus dem Phevere-Store. Melden Sie sich mit Plus an, um es zu öffnen.',
+  'notebook.books.error.store': 'Dieses geschützte Buch kann in diesem Build nicht überprüft werden.',
   'notebook.books.error.changed': 'Diese Buchdatei wurde nach der Ausgabe verändert.',
-  'notebook.books.error.needsPlus': 'Für dieses Buch ist Plus nötig. Melden Sie sich mit dem Konto an, das Plus hat.',
+  'notebook.books.error.needsPlus': 'Diese Buchdatei ist verschlüsselt und kann ohne ihren Schlüssel nicht geöffnet werden.',
   'notebook.books.error.damaged': 'Diese Buchdatei ist beschädigt.',
 } satisfies Partial<Catalog>;

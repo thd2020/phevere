@@ -5,7 +5,7 @@ declare const __PHEVERE_DEV__: boolean;
 declare const __PHEVERE_VERSION__: string;
 
 interface ImportMetaEnv {
-  /** Holarky API address for this build; empty turns sign-in off (docs/ACCOUNT.md). */
+  /** Sync API address for this build; empty turns sign-in off (docs/ACCOUNT.md). */
   readonly VITE_PHEVERE_ACCOUNT_API?: string;
 }
 

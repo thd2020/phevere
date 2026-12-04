@@ -28,7 +28,7 @@ const root = path.join(__dirname, '..');
 const ALLOW_WORDS = new Set(
   `Phevere GitHub Google DeepL Youdao Wiktionary Wikipedia Wikimedia Commons Wikidata LSPosed Xposed LSPatch Kokoro eSpeak NG
   MyMemory Datamuse Oxford Collins Merriam Webster WordsAPI Kaikki Jisho JMdict CEDICT CC-CEDICT FreeDict Kengdic WordNet GCIDE
-  Etymonline Tatoeba OpenRussian ECDICT NGSL CMUdict PP-OCR PaddleOCR OCR Anki Holarky Plus IPA API TEI JSON TSV CSV PDF PNG URL
+  Etymonline Tatoeba OpenRussian ECDICT NGSL CMUdict PP-OCR PaddleOCR OCR Anki LINUX DO IPA API TEI JSON TSV CSV PDF PNG URL
   Windows macOS Linux Android iOS MB KB GB TOEIC CET Ctrl Shift Alt Cmd Esc Fn Win Option Command Control Enter Tab
   Electron Outfit Source Serif Charis SIL IBM Plex Mono MIT BY SA Apple Microsoft Neural sherpa onnx Free Dictionary`.split(/\s+/),
 );

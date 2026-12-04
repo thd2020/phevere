@@ -2797,6 +2797,7 @@ body.main-window .hx-acct__delete input {
   border: 1px solid var(--pv-outline); background: transparent; font: inherit; font-size: 13px;
 }
 body.main-window .hx-acct__delete input:focus-visible { outline: 2px solid var(--pv-ember); outline-offset: 1px; }
+body.main-window .hx-acct__actions { display: grid; gap: 8px; }
 body.main-window .hx-btn {
   min-height: 32px; padding: 0 14px; border-radius: 999px;
   border: 1px solid var(--pv-line); background: transparent; color: var(--pv-ink);
@@ -2806,6 +2807,7 @@ body.main-window .hx-btn {
 body.main-window .hx-btn:hover { background: var(--pv-paper-2); }
 body.main-window .hx-btn--primary { width: 100%; min-height: 36px; border: 0; background: var(--pv-ember); color: #fff7f3; }
 body.main-window .hx-btn--primary:hover { background: #873400; }
+body.main-window .hx-btn--secondary { width: 100%; min-height: 36px; }
 body.main-window .hx-btn--quiet { border-color: transparent; }
 body.main-window .hx-btn--danger { border: 0; background: var(--pv-error); color: #fff; }
 body.main-window .hx-btn--danger:disabled { opacity: 0.38; cursor: default; }

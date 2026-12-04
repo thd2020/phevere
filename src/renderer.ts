@@ -45,7 +45,6 @@ import '@phevere/core/settings-keys.css';
 import {
   accountButtonHtml,
   accountPanelHtml,
-  plusNoticeHtml,
   HOLARKY_ACCOUNT,
   analyzeNotebook,
   attachNotebookMap,
@@ -852,7 +851,7 @@ async function wireOcrSettingsPanel(): Promise<void> {
   await refresh();
 }
 
-/** Title-bar account button and the popover under it (Holarky sign-in, sync, sign-out, delete). */
+/** Title-bar account button and the popover under it (sign-in, sync, sign-out, delete). */
 function wireAccountMenu(): void {
   const api = (window as any).accountAPI;
   const slot = document.getElementById('accountSlot');
@@ -903,6 +902,7 @@ function wireAccountMenu(): void {
     if (!btn || btn.disabled) return;
     switch (btn.dataset.act) {
       case 'account-sign-in': void api.signIn(); break;
+      case 'account-sign-in-linuxdo': void api.signIn(HOLARKY_ACCOUNT.linuxDoConnection); break;
       case 'account-cancel': void api.cancelSignIn(); break;
       case 'account-sync': void api.syncNow(); break;
       case 'account-sign-out':
@@ -950,7 +950,6 @@ function wireAccountMenu(): void {
   api.onState?.((next: AccountState) => {
     state = next;
     render();
-    setLearnAccountState(next);
   });
   // Keeps "Synced N min ago" current while the popover is open.
   window.setInterval(() => {
@@ -959,7 +958,6 @@ function wireAccountMenu(): void {
   void api.getState().then((next: AccountState | null): void => {
     state = next;
     render();
-    setLearnAccountState(next);
   }).catch((): void => undefined);
 }
 
@@ -2339,16 +2337,6 @@ function loadLearner(): Promise<void> {
   return learnerLoading;
 }
 
-/* The account, for the Plus line in Learn when progress sync is off. */
-let learnNotice = '';
-
-function setLearnAccountState(next: AccountState | null): void {
-  const notice = plusNoticeHtml(next, HOLARKY_ACCOUNT.plusUrl, 'learn');
-  if (notice === learnNotice) return;
-  learnNotice = notice;
-  renderLearn();
-}
-
 /** The Learn tab: today's review of the list chosen in Words (My words, a book or All books), or Progress. */
 function renderLearn(): void {
   const pane = document.getElementById('paneLearn');
@@ -2388,7 +2376,6 @@ function renderLearn(): void {
     },
     page: learnPage,
     history: answerHistory,
-    notice: learnNotice,
   });
   markLoadingSpeakers(pane);
   pane.querySelector<HTMLElement>('.wb-scope.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -3022,7 +3009,7 @@ function wireMainWorkspace(): void {
     );
   }
   document.addEventListener('keydown', onReviewKey);
-  // Links in Words, Learn and the account popover (sources, licences, Get Plus) open in the browser.
+  // Links in Words, Learn and the account popover (sources, licences) open in the browser.
   document.addEventListener('click', (e) => {
     const link = (e.target as HTMLElement | null)?.closest?.('a[target="_blank"]') as HTMLAnchorElement | null;
     if (!link?.href || !link.closest('.main-shell, #accountMenu')) return;

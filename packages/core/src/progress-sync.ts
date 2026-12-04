@@ -1,16 +1,16 @@
 /**
- * Learning-progress sync through the Holarky account ('phevere/progress'), a Plus feature.
+ * Optional learning-progress sync ('phevere/progress'), only used when enabled by the sync server.
  *
- * Saved words and word-book subscriptions sync free (vocab-sync.ts, wordbook-sync.ts) and carry no
- * progress: the server strips review fields from both. Progress travels only as the answer history
- * (answer-history.ts): each answer is an append-only event `ev:<id>` that never changes once
- * stored. After a pull, every word that received answers from another device has its schedule
- * rebuilt by replaying its merged history, so all devices land on the same FSRS state.
+ * Normal user accounts sync saved words and word-book subscriptions (vocab-sync.ts,
+ * wordbook-sync.ts) without review progress: the server strips review fields from both. When
+ * enabled for an account, progress travels as the answer history (answer-history.ts): each answer
+ * is an append-only event `ev:<id>` that never changes once stored. After a pull, every word that
+ * received answers from another device has its schedule rebuilt by replaying its merged history,
+ * so all devices land on the same FSRS state.
  *
- * Without Plus the server answers 402 `plus_required`; the sync reports that instead of failing and
- * the answers stay on the device, marked unsent, to go up once Plus is active. When the server
- * empties the collection after Plus lapsed, it sends `state:purged` as a deletion; everything local
- * is then sent again.
+ * When the server declines progress sync (HTTP 402), answers stay on the device marked unsent.
+ * When the server empties the collection, it sends `state:purged` as a deletion so local history
+ * can be re-sent if progress sync is later enabled.
  */
 import { isPlusRequired, PROGRESS_NAMESPACE, type ProgressRecord, type SyncChange, type SyncResult } from './holarky-account';
 import { getVocabDb } from './runtime';
@@ -30,7 +30,7 @@ export interface ProgressSyncAccount {
 
 export type ProgressSyncResult =
   | { status: 'synced'; pushed: number; received: number; rebuilt: number }
-  /** Plus is not active; `keptUntil` is when the server deletes what it holds (null: nothing kept). */
+  /** Progress sync is not enabled for this account. */
   | { status: 'plus_required'; keptUntil: number | null };
 
 /** The event sent for one answer. Field names follow the server's ProgressEvent. */

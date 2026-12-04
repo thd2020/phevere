@@ -43,7 +43,6 @@ import {
   type AccountState,
   accountButtonHtml,
   accountPanelHtml,
-  plusNoticeHtml,
   HOLARKY_ACCOUNT,
   deleteEmailMatches,
   attachNotebookMap,
@@ -1261,7 +1260,6 @@ function learnViewState(): LearnState {
     },
     page: learnPage,
     history: answerHistory,
-    notice: plusNoticeHtml(accountState, HOLARKY_ACCOUNT.plusUrl, 'learn'),
   };
 }
 
@@ -2854,13 +2852,6 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       undo?.();
       return;
     }
-    case 'account-plus': {
-      // Get Plus: the system browser, not the app's WebView.
-      e.preventDefault();
-      const url = (target as HTMLAnchorElement).href;
-      if (url) openExternal(url);
-      return;
-    }
     case 'tab':
       tab = (['notebook', 'learn', 'settings'] as const).find((id) => id === target.dataset.tab) || 'lookup';
       // A bar tab is not a step: the history starts afresh from it (see notePlace).
@@ -2893,6 +2884,9 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       return;
     case 'account-sign-in':
       await accountPlatform.signIn();
+      return;
+    case 'account-sign-in-linuxdo':
+      await accountPlatform.signIn(HOLARKY_ACCOUNT.linuxDoConnection);
       return;
     case 'account-cancel':
       accountPlatform.cancelSignIn();
@@ -3982,9 +3976,8 @@ export async function startApp(): Promise<void> {
     accountPlatform.initAccount({
       onState: (next) => {
         const before = accountBadgeKey(accountState);
-        const plusBefore = plusNoticeHtml(accountState, HOLARKY_ACCOUNT.plusUrl, 'learn');
         accountState = next;
-        if (accountOpen || (tab === 'learn' && plusBefore !== plusNoticeHtml(next, HOLARKY_ACCOUNT.plusUrl, 'learn'))) paint();
+        if (accountOpen) paint();
         else if (before !== accountBadgeKey(next)) refreshAccountButton();
       },
       onNotebookChanged: () => void showNotebookChange(),

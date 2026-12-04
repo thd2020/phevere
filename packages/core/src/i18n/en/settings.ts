@@ -37,6 +37,7 @@ export default {
   'settings.about.reportProblem': 'Report a problem',
   'settings.about.privacy': 'Privacy policy',
   'settings.about.licence': 'Licence',
+  'settings.about.community': 'Community',
   'settings.about.author': 'Author',
   'settings.about.dataHead': 'Data sources',
   'settings.about.softwareHead': 'Software and fonts',
@@ -266,7 +267,9 @@ export default {
   'settings.wheel.valueUnit': '{value} {unit}',
 
   // Account (the title-bar button and its panel)
+  'settings.account.title': 'Account',
   'settings.account.signIn': 'Sign in',
+  'settings.account.signInLinuxDo': 'Sign in with LINUX DO',
   'settings.account.signOut': 'Sign out',
   /** Accessible name of the account button when signed in. */
   'settings.account.buttonLabel': 'Account: {email}',
@@ -277,20 +280,16 @@ export default {
   'settings.account.synced': 'Synced {time}',
   'settings.account.notSynced': 'Not synced yet',
   'settings.account.syncNow': 'Sync now',
-  'settings.account.deleteWarningPhone': 'Deletes your Holarky account and its synced notebook in every Holarky app. The notebook on this phone stays. Type your email to confirm.',
-  'settings.account.deleteWarningComputer': 'Deletes your Holarky account and its synced notebook in every Holarky app. The notebook on this computer stays. Type your email to confirm.',
-  'settings.account.emailField': 'Account email',
+  'settings.account.deleteWarningPhone': 'Deletes your sync account and its synced notebook from the server. The notebook on this phone stays. Type {target} to confirm.',
+  'settings.account.deleteWarningComputer': 'Deletes your sync account and its synced notebook from the server. The notebook on this computer stays. Type {target} to confirm.',
+  'settings.account.emailField': 'Email or account name',
   /** Button that deletes the account for good. */
   'settings.account.delete': 'Delete account',
   /** Button that starts deleting the account (a confirmation follows). */
   'settings.account.deleteStart': 'Delete account…',
-  'settings.account.plusKeptUntil': 'Synced progress is kept until {date}.',
-  'settings.account.plusLocalOnly': 'Learning progress stays on this device.',
-  'settings.account.plusKeep': 'Keep it with Plus',
-  'settings.account.plusSync': 'Sync it with Plus',
   // Account errors
   'settings.account.error.signIn': 'Sign-in did not finish.',
-  'settings.account.error.emailMismatch': "That email doesn't match this account.",
+  'settings.account.error.emailMismatch': "That doesn't match this account.",
   'settings.account.error.notDeleted': 'The account was not deleted.',
   'settings.account.error.signedOut': 'You were signed out. Sign in again to keep syncing.',
   'settings.account.error.syncFailed': 'Sync failed.',

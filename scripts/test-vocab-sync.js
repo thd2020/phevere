@@ -4,8 +4,7 @@
  * the devices end up identical.
  *
  * Run: node scripts/test-vocab-sync.js
- * Against a running Holarky API (e.g. `npm run dev` in holarky-account), with an access token for a
- * test user who has an empty notebook:
+ * Against a running sync API, with an access token for a test user who has an empty notebook:
  *   PHEVERE_SYNC_TEST_API=http://127.0.0.1:8787 PHEVERE_SYNC_TEST_TOKEN=<token> node scripts/test-vocab-sync.js
  */
 const assert = require('assert');

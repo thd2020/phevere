@@ -134,7 +134,7 @@ const noopListener: SelectionListener = {
   getSelection: () => null,
 };
 
-/** Holarky account state from the main process (AccountState in @phevere/core). */
+/** Sync account state from the main process (AccountState in @phevere/core). */
 interface AccountStateView {
   configured: boolean;
   user: { id: string; email: string; name: string; avatarUrl: string | null } | null;
@@ -142,7 +142,7 @@ interface AccountStateView {
   syncing: boolean;
   lastSyncAt: number | null;
   lastError: string | null;
-  plus: { active: boolean; keptUntil: number | null } | null;
+  role?: 'user' | 'superadmin';
 }
 
 contextBridge.exposeInMainWorld('nativeAPI', {
@@ -563,7 +563,7 @@ contextBridge.exposeInMainWorld('wordbookAPI', {
 
 contextBridge.exposeInMainWorld('accountAPI', {
   getState: () => ipcRenderer.invoke('account-get-state'),
-  signIn: () => ipcRenderer.invoke('account-sign-in'),
+  signIn: (connection?: string) => ipcRenderer.invoke('account-sign-in', connection),
   cancelSignIn: () => ipcRenderer.invoke('account-cancel-sign-in'),
   signOut: () => ipcRenderer.invoke('account-sign-out'),
   syncNow: () => ipcRenderer.invoke('account-sync-now'),
@@ -830,7 +830,7 @@ declare global {
     };
     accountAPI: {
       getState: () => Promise<AccountStateView | null>;
-      signIn: () => Promise<void>;
+      signIn: (connection?: string) => Promise<void>;
       cancelSignIn: () => Promise<void>;
       signOut: () => Promise<void>;
       syncNow: () => Promise<void>;

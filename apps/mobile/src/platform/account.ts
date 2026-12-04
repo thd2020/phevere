@@ -62,11 +62,11 @@ export function getAccountState(): AccountState | null {
   return controller ? controller.getState() : null;
 }
 
-export function signIn(): Promise<void> {
+export function signIn(connection?: string): Promise<void> {
   if (!controller) return Promise.resolve();
   return controller.signIn(async (account) => {
     if (!hasNativeBridge()) throw new Error(t('mobile.account.signInNeedsApp'));
-    const url = await account.beginSignIn();
+    const url = await account.beginSignIn(connection ? { connection } : {});
     const cancelled = new Promise<never>((_, reject) => {
       cancelPending = () => reject(new HolarkyAccountError('access_denied', 0));
     });

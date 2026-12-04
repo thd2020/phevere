@@ -368,8 +368,8 @@ export default {
   'notebook.books.error.notBook': '这不是 Phevere 词书文件。',
   'notebook.books.error.newer': '这本词书由较新版本的 Phevere 制作，请更新后再打开。',
   'notebook.books.error.incomplete': '此词书文件不完整。',
-  'notebook.books.error.store': '这本词书来自 Phevere 商店，请用 Plus 账户登录后打开。',
+  'notebook.books.error.store': '此受保护词书无法在当前版本中验证。',
   'notebook.books.error.changed': '此词书文件在发布后被修改过。',
-  'notebook.books.error.needsPlus': '这本词书需要 Plus。请用已开通 Plus 的账户登录。',
+  'notebook.books.error.needsPlus': '这个词书文件已加密，缺少密钥无法打开。',
   'notebook.books.error.damaged': '此词书文件已损坏。',
 } satisfies Partial<Catalog>;

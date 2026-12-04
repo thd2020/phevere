@@ -448,7 +448,6 @@ export {
   resolveAccountApi,
   httpClientFetch,
   AccountController,
-  progressSyncOff,
   syncProgressForAccount,
   type AccountState,
 } from './account';
@@ -457,8 +456,8 @@ export {
   accountStatusText,
   accountButtonHtml,
   accountPanelHtml,
+  deleteConfirmTarget,
   deleteEmailMatches,
-  plusNoticeHtml,
   type AccountPanelOptions,
 } from './account-view';
 export {

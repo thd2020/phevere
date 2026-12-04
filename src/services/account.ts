@@ -1,9 +1,9 @@
 /**
- * Holarky account on desktop (userData/holarky-account.json).
- * Sign-in opens Holarky's Auth0 sign-in page in the default browser, which returns to a one-shot
- * port on 127.0.0.1 (RFC 8252 loopback redirect). Auth0 does not accept a random port, so the
- * first free of LOOPBACK_PORTS is used; all three are registered. The session is encrypted with
- * safeStorage.
+ * Desktop sync account (userData/holarky-account.json).
+ * Sign-in opens the Auth0 sign-in page (or LINUX DO Connect via Auth0) in the default browser,
+ * which returns to a one-shot port on 127.0.0.1 (RFC 8252 loopback redirect). Auth0 does not
+ * accept a random port, so the first free of LOOPBACK_PORTS is used; all three are registered.
+ * The session is encrypted with safeStorage.
  */
 
 import { app, safeStorage, shell } from 'electron';
@@ -105,7 +105,7 @@ export function initAccount(hooks: { onState: (state: AccountState) => void; onN
         webCrypto: webcrypto as unknown as Crypto,
       })
     : null;
-  if (!apiBase) log.info('account', 'No Holarky API configured; sign-in is off');
+  if (!apiBase) log.info('account', 'No sync API configured; sign-in is off');
   controller = new AccountController({
     account,
     meta: storage,
@@ -120,9 +120,9 @@ export function getAccountState(): AccountState | null {
   return controller ? controller.getState() : null;
 }
 
-export function signIn(): Promise<void> {
+export function signIn(connection?: string): Promise<void> {
   if (!controller) return Promise.resolve();
-  return controller.signIn((account) => loopbackSignIn(account));
+  return controller.signIn((account) => loopbackSignIn(account, connection));
 }
 
 export function cancelSignIn(): void {
@@ -146,7 +146,7 @@ export function disposeAccount(): void {
   controller?.dispose();
 }
 
-async function loopbackSignIn(account: HolarkyAccount): Promise<void> {
+async function loopbackSignIn(account: HolarkyAccount, connection?: string): Promise<void> {
   const { server, port } = await listenOnFreePort();
   const redirectUri = `http://127.0.0.1:${port}/callback`;
   try {
@@ -167,7 +167,7 @@ async function loopbackSignIn(account: HolarkyAccount): Promise<void> {
       });
     });
     callback.catch((): void => undefined); // rejected before we await it when cancelled early
-    await shell.openExternal(await account.beginSignIn({ redirectUri }));
+    await shell.openExternal(await account.beginSignIn(connection ? { redirectUri, connection } : { redirectUri }));
     const { url, res } = await callback;
     try {
       await account.completeSignIn(url);

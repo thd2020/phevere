@@ -1,17 +1,13 @@
-// Vendored from github.com/thd2020/holarky-account, packages/client/src/index.ts at 6525764
-// (branch main). Edit it there and copy it here; do not change this copy on its own.
-
-// Holarky account client. One dependency-free file shared by every Holarky app (browser, Electron,
-// Capacitor-style WebViews). Apps vendor a copy of this file; the source of truth is
-// github.com/thd2020/holarky-account/packages/client/src/index.ts.
+// Account client for optional cross-device sync (browser, Electron, mobile WebViews).
 //
-// Identity is Auth0 (Universal Login); profile and sync are the Holarky API. Sign-in uses OAuth 2.0
-// authorization code + PKCE in the system browser (RFC 8252) or, on the web, the same tab:
+// Identity is Auth0 (Universal Login, including optional social providers such as LINUX DO Connect);
+// profile and sync are handled by the sync API. Sign-in uses OAuth 2.0 authorization code + PKCE
+// in the system browser (RFC 8252) or, on the web, the same tab:
 //   const url = await account.beginSignIn();   // open it
 //   await account.completeSignIn(callbackUrl);  // when the browser comes back with ?code=
-// After that, account.fetch() calls the Holarky API and refreshes tokens as needed.
+// After that, account.fetch() calls the sync API and refreshes tokens as needed.
 
-/** Account role from the Holarky API (`user` or `superadmin`). */
+/** Account role returned by the sync API. */
 export type HolarkyRole = 'user' | 'superadmin';
 
 export interface HolarkyUser {
@@ -52,25 +48,11 @@ export interface SyncResult<T = unknown> {
   more: boolean;
 }
 
-/** What the account has paid for, from GET /v1/entitlements. Times are epoch ms. */
+/** Server-granted collection access from GET /v1/entitlements. Times are epoch ms. */
 export interface HolarkyEntitlements {
   role?: HolarkyRole;
-  /** True for superadmins: unlocks every current and future subscription tier and pack. */
   allTiers?: boolean;
-  plus: {
-    active: boolean;
-    /** When active Plus ends; null when it never expires or is not active. */
-    expiresAt: number | null;
-    /** When Plus lapsed; null while active or if the account never had it. */
-    endedAt: number | null;
-  };
-  /** Word packs the account may use, bought on their own or included in Plus. */
-  packs: { id: string; expiresAt: number | null; purchased: boolean; includedInPlus: boolean }[];
-  /**
-   * Paid collections, e.g. "phevere/progress". Without access, sync returns 402; keptUntil is when
-   * the server deletes the collection unless Plus is renewed first (null when nothing is kept).
-   */
-  collections: Record<string, { access: boolean; keptUntil: number | null }>;
+  collections?: Record<string, { access: boolean; keptUntil: number | null }>;
 }
 
 /** One answered review question, stored once and never changed. Record id: "ev:<unique id>". */
@@ -93,20 +75,20 @@ export interface ProgressEvent {
 /**
  * A record of a progress collection: "ev:<id>" holds a ProgressEvent; "state:<name>" holds small
  * state that newest-wins (16 KB), such as per-device settings. "state:purged" arrives deleted when
- * the server emptied the collection after Plus lapsed; push everything again after seeing it.
+ * the server emptied the collection; push everything again after seeing it.
  */
 export type ProgressRecord = ProgressEvent | Record<string, unknown>;
 
 export const PROGRESS_NAMESPACE = 'phevere/progress';
 
 export interface HolarkyAccountOptions {
-  /** Auth0 tenant host, e.g. "pyridoxeer.us.auth0.com". */
+  /** Auth0 tenant host. */
   domain: string;
   /** The app's Auth0 client id. */
   clientId: string;
-  /** Holarky API identifier in Auth0, e.g. "https://api.holarky.app". */
+  /** Sync API audience identifier in Auth0. */
   audience: string;
-  /** Holarky API origin, e.g. "https://holarky-api.example.workers.dev". */
+  /** Sync API origin. */
   apiBase: string;
   /** Where the browser returns after sign-in. Desktop loopback apps can pass one per sign-in instead. */
   redirectUri?: string;
@@ -132,7 +114,7 @@ export interface HolarkyAccountOptions {
 export class HolarkyAccountError extends Error {
   readonly code: string;
   readonly status: number;
-  /** The API's error body, e.g. { error: 'plus_required', entitlement: 'plus', keptUntil } on 402. */
+  /** The API's error body. */
   readonly details: Record<string, unknown>;
   constructor(code: string, status: number, message?: string, details: Record<string, unknown> = {}) {
     super(message ?? code);
@@ -143,7 +125,7 @@ export class HolarkyAccountError extends Error {
   }
 }
 
-/** True when the API refused a paid collection because Plus is not active (HTTP 402). */
+/** True when the API refused a restricted collection (HTTP 402). */
 export function isPlusRequired(err: unknown): err is HolarkyAccountError {
   return err instanceof HolarkyAccountError && err.code === 'plus_required';
 }
@@ -253,9 +235,10 @@ export class HolarkyAccount {
 
   /**
    * Returns the address to open in a browser. Pass redirectUri for loopback apps; pass
-   * screen: 'signup' to open on the sign-up form, prompt: 'login' to force the sign-in form.
+   * screen: 'signup' to open on the sign-up form, prompt: 'login' to force the sign-in form,
+   * or connection (e.g. 'linuxdo') to jump straight to one Auth0 connection.
    */
-  async beginSignIn(opts: { redirectUri?: string; prompt?: 'login'; screen?: 'signup' } = {}): Promise<string> {
+  async beginSignIn(opts: { redirectUri?: string; prompt?: 'login'; screen?: 'signup'; connection?: string } = {}): Promise<string> {
     let version = this.sessionVersion;
     const redirectUri = opts.redirectUri ?? this.redirectUri;
     if (!redirectUri) throw new Error('HolarkyAccount: redirectUri is required');
@@ -281,6 +264,7 @@ export class HolarkyAccount {
     u.searchParams.set('state', state);
     if (opts.prompt) u.searchParams.set('prompt', opts.prompt);
     if (opts.screen) u.searchParams.set('screen_hint', opts.screen);
+    if (opts.connection) u.searchParams.set('connection', opts.connection);
     if (version !== this.sessionVersion || signInVersion !== this.signInVersion) throw new HolarkyAccountError('sign_in_cancelled', 0);
     return u.toString();
   }
@@ -334,8 +318,7 @@ export class HolarkyAccount {
   }
 
   /**
-   * Signs out on this device and revokes the refresh token (best effort). The browser stays signed
-   * in to Holarky for other apps; to end that too, also open logoutUrl(). Cancels pending sign-in.
+   * Signs out on this device and revokes the refresh token (best effort). Cancels pending sign-in.
    */
   async signOut(): Promise<void> {
     // Invalidate pending work before the first await, not after reading storage.
@@ -502,15 +485,14 @@ export class HolarkyAccount {
     return user;
   }
 
-  /** What the account has paid for: Plus, word packs and access to paid collections. */
+  /** Returns server-granted collection access for this account. */
   async getEntitlements(): Promise<HolarkyEntitlements> {
     return this.json<HolarkyEntitlements>('/v1/entitlements');
   }
 
   /**
-   * Syncs the learning-progress collection (Plus only). Review events are append-only; "state:"
-   * records merge newest-wins. Throws a HolarkyAccountError for which isPlusRequired() is true when
-   * Plus is not active; its details.keptUntil says until when the server keeps the collection.
+   * Syncs the learning-progress collection when enabled for this account. Review events are
+   * append-only; "state:" records merge newest-wins.
    */
   async syncProgress(cursor: number, changes: SyncChange<ProgressRecord>[], namespace = PROGRESS_NAMESPACE): Promise<SyncResult<ProgressRecord>> {
     return this.sync<ProgressRecord>(namespace, cursor, changes);
@@ -561,7 +543,7 @@ function userFromIdToken(idToken: string): HolarkyUser {
   return {
     id: String(c.sub),
     email,
-    name: String(c.name || c.nickname || email.split('@')[0] || 'Holarky player'),
+    name: String(c.name || c.nickname || email.split('@')[0] || 'User'),
     avatarUrl: typeof c.picture === 'string' ? c.picture : null,
     emailVerified: c.email_verified === true,
   };

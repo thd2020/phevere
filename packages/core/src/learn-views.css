@@ -9,21 +9,6 @@
 .lrn-pages { flex: none; }
 .lrn-body { min-width: 0; }
 
-/* Plus: progress sync is off. A quiet line with a text link, in the account panel and, when synced progress is about to go, in Learn. */
-.hx-plus {
-  margin: 0;
-  font: 400 12.5px/1.45 var(--nbv-ui, Outfit, system-ui, sans-serif);
-  color: var(--nbv-soft, #5c534e);
-}
-.lrn .hx-plus { margin: 0 0 12px; }
-.hx-plus .hx-plus__link {
-  color: inherit;
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
-  text-underline-offset: 2px;
-}
-.hx-plus .hx-plus__link:hover { color: var(--nbv-ink, #1c1917); text-decoration-color: currentColor; }
-
 /*
  * Progress: one column of plain panels, each with a short heading, in the order a learner asks
  * (today, words, memory, what is coming, study days, skills, trouble words, lists). A wide page

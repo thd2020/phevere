@@ -368,8 +368,8 @@ export default {
   'notebook.books.error.notBook': '這不是 Phevere 單字書檔案。',
   'notebook.books.error.newer': '這本單字書由較新版的 Phevere 建立，請更新後再開啟。',
   'notebook.books.error.incomplete': '這個單字書檔案不完整。',
-  'notebook.books.error.store': '這本單字書來自 Phevere 商店，請以 Plus 帳號登入後開啟。',
+  'notebook.books.error.store': '此受保護單字書無法在目前版本中驗證。',
   'notebook.books.error.changed': '這個單字書檔案在發行後遭到修改。',
-  'notebook.books.error.needsPlus': '這本單字書需要 Plus。請以擁有它的帳號登入。',
+  'notebook.books.error.needsPlus': '這個單字書檔案已加密，缺少金鑰無法開啟。',
   'notebook.books.error.damaged': '這個單字書檔案已損毀。',
 } satisfies Partial<Catalog>;

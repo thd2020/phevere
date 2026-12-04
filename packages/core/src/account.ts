@@ -1,7 +1,8 @@
 /**
- * Holarky account for phevere: one account across Holarky apps (phevere, knowrld), used here to
- * sync the notebook. Platform code supplies storage and the sign-in transport (a loopback port on
- * desktop, the system browser and an app link on mobile); everything else is shared.
+ * Optional sync account for Phevere: signs in via Auth0 (including LINUX DO Connect) to sync
+ * saved words and word-book subscriptions across devices. Platform code supplies storage and the
+ * sign-in transport (a loopback port on desktop, the system browser and an app link on mobile);
+ * everything else is shared.
  */
 
 import {
@@ -20,24 +21,19 @@ import { syncWordbooks } from './wordbook-sync';
 import { PROGRESS_SYNC_NAMESPACE, syncProgress } from './progress-sync';
 
 /**
- * The Holarky account. Identity is the Holarky Auth0 tenant; profile and sync are the Holarky API.
- * Client ids are public: they identify the app, not a secret (holarky-account/auth0/tenant.json).
+ * Sync account endpoints and public Auth0 client ids (not secrets).
  */
 export const HOLARKY_ACCOUNT = {
   domain: 'pyridoxeer.us.auth0.com',
   audience: 'https://api.holarky.app',
   clientIds: { desktop: 'AciQpYMD0MGdadmLcCOPNlhUt1cCsJjN', mobile: 'HsHtoivEQhzTJjmJPSRNQ5MxkreUhiqO' },
+  /** Auth0 custom OAuth2 connection name for LINUX DO Connect (https://connect.linux.do/). */
+  linuxDoConnection: 'linuxdo',
   /**
-   * The deployed Holarky API, e.g. https://holarky-api.<subdomain>.workers.dev. Empty means sign-in
-   * is off in this build. Desktop overrides it with the PHEVERE_ACCOUNT_API environment variable,
-   * mobile with VITE_PHEVERE_ACCOUNT_API at build time. See docs/ACCOUNT.md.
+   * Deployed sync API origin. Empty turns sign-in off in this build. Desktop overrides it with
+   * PHEVERE_ACCOUNT_API, mobile with VITE_PHEVERE_ACCOUNT_API at build time. See docs/ACCOUNT.md.
    */
   apiBase: 'https://holarky-api.thdfreelancer.workers.dev',
-  /**
-   * Where "Get Plus" leads. A placeholder until checkout exists (Paddle for most buyers, 爱发电 in
-   * China; holarky-account docs/PAYMENTS.md describes both).
-   */
-  plusUrl: 'https://holarky.app/plus',
 };
 
 /** The Holarky API address to use, or null when sign-in is not configured. */
@@ -82,18 +78,8 @@ export interface AccountState {
   syncing: boolean;
   lastSyncAt: number | null;
   lastError: string | null;
-  /**
-   * Learning-progress sync (Plus). Null until the account's entitlements are known. `keptUntil` is
-   * when the server deletes the progress it still holds from a lapsed Plus (null: nothing kept).
-   */
-  plus: { active: boolean; keptUntil: number | null } | null;
-  /** Account role from the profile or entitlements endpoint (`'user'` or `'superadmin'`). */
+  /** Account role from the sync server, when present. */
   role?: HolarkyRole;
-}
-
-/** Signed in, entitlements known, and Plus is not active: progress stays on this device. */
-export function progressSyncOff(state: AccountState | null): boolean {
-  return !!state?.configured && !!state.user && !!state.plus && !state.plus.active;
 }
 
 export interface AccountControllerOptions {
@@ -122,7 +108,7 @@ export class AccountController {
 
   constructor(opts: AccountControllerOptions) {
     this.opts = opts;
-    this.state = { configured: !!opts.account, user: null, signingIn: false, syncing: false, lastSyncAt: null, lastError: null, plus: null };
+    this.state = { configured: !!opts.account, user: null, signingIn: false, syncing: false, lastSyncAt: null, lastError: null };
   }
 
   get account(): HolarkyAccount | null {
@@ -192,12 +178,12 @@ export class AccountController {
     const account = this.opts.account;
     if (!account) return;
     await account.signOut();
-    this.set({ user: null, lastError: null, plus: null, role: undefined });
+    this.set({ user: null, lastError: null, role: undefined });
   }
 
   /**
-   * Deletes the Holarky account everywhere (sign-in, profile, synced notebook) after the person types
-   * its email. The notebook on this device stays. Returns false, with state.lastError set, on failure.
+   * Deletes the sync account everywhere (sign-in, profile, synced notebook) after confirmation.
+   * The notebook on this device stays. Returns false, with state.lastError set, on failure.
    */
   async deleteAccount(confirmEmail: string): Promise<boolean> {
     const account = this.opts.account;
@@ -205,7 +191,7 @@ export class AccountController {
     try {
       await account.deleteAccount(confirmEmail.trim());
       await this.opts.meta.remove(META_LAST_SYNC);
-      this.set({ user: null, lastSyncAt: null, lastError: null, plus: null, role: undefined });
+      this.set({ user: null, lastSyncAt: null, lastError: null, role: undefined });
       return true;
     } catch (err) {
       this.opts.log?.('account deletion failed', String(err));
@@ -227,10 +213,9 @@ export class AccountController {
     }, delayMs);
   }
 
-  private syncProgressIfPlus(account: HolarkyAccount): Promise<number> {
+  private syncProgressIfAllowed(account: HolarkyAccount): Promise<number> {
     return syncProgressForAccount(
       account,
-      (plus) => this.set({ plus }),
       this.opts.log,
       (ent) => {
         if (ent.role) this.set({ role: ent.role });
@@ -245,14 +230,15 @@ export class AccountController {
     this.set({ syncing: true });
     try {
       const result = await syncVocab(account);
-      // Word book subscriptions and progress travel in their own namespace. A server that does
-      // not know it yet must not stop the notebook from syncing.
+      // Word book subscriptions travel in their own namespace. A server that does not know it yet
+      // must not stop the notebook from syncing.
       const books = await syncWordbooks(account).catch((err) => {
         this.opts.log?.('word book sync failed', String(err));
         return { pushed: 0, received: 0 };
       });
-      // Learning progress (the answer history) syncs only while Plus is active.
-      const progress = await this.syncProgressIfPlus(account);
+      // Normal user accounts sync saved words and word-book subscriptions only; learning progress
+      // stays local unless the server explicitly enables progress sync for the account.
+      const progress = await this.syncProgressIfAllowed(account);
       await this.opts.meta.set(META_LAST_SYNC, String(result.at));
       this.set({ lastSyncAt: result.at, lastError: null });
       if (result.received || result.merged || books.received || progress) this.opts.onNotebookChanged?.(result);
@@ -260,7 +246,7 @@ export class AccountController {
       this.opts.log?.('notebook sync failed', String(err));
       const signedOut = err instanceof HolarkyAccountError && err.code === 'signed_out';
       this.set({ lastError: signedOut ? t('settings.account.error.signedOut') : describeError(err, 'settings.account.error.syncFailed') });
-      if (signedOut) this.set({ user: null, plus: null, role: undefined });
+      if (signedOut) this.set({ user: null, role: undefined });
     } finally {
       this.set({ syncing: false });
     }
@@ -270,13 +256,12 @@ export class AccountController {
 export type ProgressSyncCapable = Pick<HolarkyAccount, 'getUser' | 'sync' | 'getEntitlements'>;
 
 /**
- * Checks the entitlements and, with Plus active, syncs the answer history. Updates state.plus and
- * returns how many answers arrived from other devices. A server without entitlements (an older
- * deployment) counts as no Plus; any other failure leaves state.plus as it was.
+ * Checks whether the server enables progress sync for this account and, if so, syncs answer
+ * history. Returns how many answers arrived from other devices. Normal user accounts keep
+ * learning progress local.
  */
 export async function syncProgressForAccount(
   account: ProgressSyncCapable,
-  setPlus: (plus: AccountState['plus']) => void,
   log?: (message: string, detail?: unknown) => void,
   onEntitlements?: (ent: HolarkyEntitlements) => void,
 ): Promise<number> {
@@ -286,19 +271,14 @@ export async function syncProgressForAccount(
     onEntitlements?.(ent);
     const col = ent.collections?.[PROGRESS_SYNC_NAMESPACE];
     access = !!(ent.allTiers || col?.access);
-    setPlus({ active: access, keptUntil: col?.keptUntil ?? null });
   } catch (err) {
-    if ((err as { status?: unknown })?.status === 404) setPlus({ active: false, keptUntil: null });
-    else log?.('entitlements check failed', String(err));
+    if ((err as { status?: unknown })?.status !== 404) log?.('entitlements check failed', String(err));
     return 0;
   }
   if (!access) return 0;
   try {
     const res = await syncProgress(account);
-    if (res.status === 'plus_required') {
-      setPlus({ active: false, keptUntil: res.keptUntil });
-      return 0;
-    }
+    if (res.status !== 'synced') return 0;
     return res.received;
   } catch (err) {
     log?.('progress sync failed', String(err));

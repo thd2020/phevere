@@ -56,6 +56,7 @@ const { EN } = load('i18n/en');
   for (const url of ['/blob/main/CHANGELOG.md', '/blob/main/LICENSE', '/issues/new?body=']) {
     assert.ok(html.includes(`https://github.com/thd2020/phevere${url}`), url);
   }
+  assert.ok(html.includes('href="https://linux.do/"'), 'About links to LINUX DO community');
   // Every link carries the hook the phone uses to open the system browser.
   const anchors = html.match(/<a [^>]*>/g) || [];
   assert.ok(anchors.length > 20);
@@ -104,7 +105,7 @@ const { EN } = load('i18n/en');
     .map((s) => s.trim())
     .filter(Boolean);
   const names = new Set([...about.ABOUT_CREDITS.filter((c) => !c.nameKey).map((c) => c.name), ...about.ABOUT_CREDITS.map((c) => c.licence && c.licence.name), ...about.ABOUT_SERVICES.map((s) => s.name), ',']);
-  const leftover = text.filter((s) => !s.includes('«') && !names.has(s) && !['Phevere', 'GitHub', 'MIT', 'thd2020'].includes(s));
+  const leftover = text.filter((s) => !s.includes('«') && !names.has(s) && !['Phevere', 'GitHub', 'MIT', 'LINUX DO', 'thd2020'].includes(s));
   assert.deepEqual(leftover, [], 'untranslatable text on the About page');
 }
 

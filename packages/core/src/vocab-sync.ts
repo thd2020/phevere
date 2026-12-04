@@ -1,5 +1,5 @@
 /**
- * Notebook sync through the Holarky account ('phevere/vocab').
+ * Notebook sync ('phevere/vocab').
  *
  * Every row is a record { id, updatedAt, deleted, data }. A sync pushes rows and tombstones
  * changed since the last push, then pulls everything newer than the stored cursor. Both sides
@@ -11,8 +11,7 @@
  * this account's own namespace; nothing else ever sees it.
  * Records carry words only. Review progress (due date, interval, ease, FSRS memory state) is never
  * sent, and the server strips it from records an older app sends. A pulled record therefore keeps
- * the progress this device already has for the row. Progress itself syncs as the answer history in
- * 'phevere/progress' for Plus accounts (progress-sync.ts).
+ * the progress this device already has for the row.
  */
 
 import type { SyncChange, SyncResult } from './holarky-account';

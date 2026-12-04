@@ -353,8 +353,8 @@ export default {
   'notebook.books.error.notBook': 'No es un archivo de lista de Phevere.',
   'notebook.books.error.newer': 'Esta lista se creó con una versión más reciente de Phevere; actualiza para abrirla.',
   'notebook.books.error.incomplete': 'Este archivo de lista está incompleto.',
-  'notebook.books.error.store': 'Esta lista procede de la tienda de Phevere; inicia sesión con Plus para abrirla.',
+  'notebook.books.error.store': 'Esta lista protegida no puede verificarse en esta compilación.',
   'notebook.books.error.changed': 'Este archivo de lista se modificó después de emitirse.',
-  'notebook.books.error.needsPlus': 'Esta lista requiere Plus. Inicia sesión con la cuenta que lo tiene.',
+  'notebook.books.error.needsPlus': 'Este archivo está cifrado y no se puede abrir sin su clave.',
   'notebook.books.error.damaged': 'Este archivo de lista está dañado.',
 } satisfies Partial<Catalog>;

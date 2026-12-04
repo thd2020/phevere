@@ -347,8 +347,8 @@ export default {
   'notebook.books.error.notBook': 'Phevereの単語帳ファイルではありません。',
   'notebook.books.error.newer': 'この単語帳は新しいバージョンのPhevereで作成されています。開くにはアップデートしてください。',
   'notebook.books.error.incomplete': 'この単語帳ファイルは不完全です。',
-  'notebook.books.error.store': 'この単語帳はPhevereストアのものです。開くにはPlusでサインインしてください。',
+  'notebook.books.error.store': 'この保護された単語帳はこのビルドでは検証できません。',
   'notebook.books.error.changed': 'この単語帳ファイルは発行後に変更されています。',
-  'notebook.books.error.needsPlus': 'この単語帳にはPlusが必要です。Plusのあるアカウントでサインインしてください。',
+  'notebook.books.error.needsPlus': 'この単語帳ファイルは暗号化されており、鍵がないため開けません。',
   'notebook.books.error.damaged': 'この単語帳ファイルは破損しています。',
 } satisfies Partial<Catalog>;

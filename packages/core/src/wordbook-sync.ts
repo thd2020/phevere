@@ -1,15 +1,13 @@
 /**
- * Word book sync through the Holarky account ('phevere/wordbooks'), beside the notebook's own
- * namespace so older apps that know only 'phevere/vocab' never see these records. It is free.
+ * Word book sync ('phevere/wordbooks'), beside the notebook's own namespace so older apps that
+ * know only 'phevere/vocab' never see these records.
  *
  * Records are `sub:<bookId>`: a subscription and its daily goal. Like vocab-sync, each side keeps
  * the newest updatedAt per id and the server wins a tie. Nothing is ever deleted: unsubscribing is
  * an edit.
  *
- * Progress on book words is learning progress, so it no longer travels here. It is in the answer
- * history, which syncs in 'phevere/progress' for Plus accounts (progress-sync.ts); "Already know
- * it" is an answer there too. `word:<headword>` records that older apps still send are ignored,
- * and the server strips their review fields anyway.
+ * Progress on book words stays local to the device and no longer travels here. `word:<headword>`
+ * records that older apps still send are ignored, and the server strips their review fields anyway.
  *
  * A book the learner made is `book:<id>`: { name, source, words, deleted, createdAt, parts }, the
  * headwords and nothing about progress. The server caps a record at 64 KB of JSON, so a long

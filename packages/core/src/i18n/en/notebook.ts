@@ -466,8 +466,8 @@ export default {
   'notebook.books.error.notBook': 'Not a Phevere book file.',
   'notebook.books.error.newer': 'This book was made by a newer Phevere; update to open it.',
   'notebook.books.error.incomplete': 'This book file is incomplete.',
-  'notebook.books.error.store': 'This book comes from the Phevere store; sign in with Plus to open it.',
+  'notebook.books.error.store': 'This protected book cannot be verified by this build.',
   'notebook.books.error.changed': 'This book file was changed after it was issued.',
-  'notebook.books.error.needsPlus': 'This book needs Plus. Sign in with the account that has it.',
+  'notebook.books.error.needsPlus': 'This book file is encrypted and cannot be opened without its key.',
   'notebook.books.error.damaged': 'This book file is damaged.',
 };

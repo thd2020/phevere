@@ -1327,6 +1327,7 @@ select, .field {
   border: 1px solid var(--md-sys-color-outline); background: transparent;
 }
 .hx-acct__delete input:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 1px; }
+.hx-acct__actions { display: grid; gap: 10px; }
 .hx-btn {
   min-height: 44px; padding: 0 20px; border-radius: 999px;
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -1334,6 +1335,7 @@ select, .field {
   font-weight: 600;
 }
 .hx-btn--primary { width: 100%; min-height: 48px; border: 0; background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
+.hx-btn--secondary { width: 100%; min-height: 48px; }
 .hx-btn--quiet { border-color: transparent; }
 .hx-btn--danger { border: 0; background: var(--md-sys-color-error); color: #fff; }
 .hx-btn--danger:disabled { opacity: 0.38; }

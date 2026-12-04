@@ -17,7 +17,7 @@ const bundle = esbuild.buildSync({
       export * from './src/review-quiz';
       export * from './src/review-schedule';
       export { reviewHtml, MARK_MS } from './src/notebook-review';
-      export { accountPanelHtml } from './src/account-view';
+      export { accountPanelHtml, deleteEmailMatches } from './src/account-view';
       export { configureCore } from './src/runtime';
       export { addVocab, listVocab, getVocab, reviewVocab, updateVocabNote } from './src/vocab-store';
       export { syncVocab } from './src/vocab-sync';
@@ -1037,21 +1037,18 @@ async function main() {
   assert.deepEqual(sched(bookA.get('ember')), sched(bookB.get('ember')), 'book-word schedule rebuilt from the history');
   assert.equal(bookA.get('flint').known, true, 'Already know it arrives as an answer');
 
-  // Without Plus the sync reports it, keeps the answers unsent, and sends them once Plus returns.
+  // When progress sync is not enabled on the server, answers stay local and unsent.
   server.plus = false;
   server.keptUntil = t1 + 60 * DAY;
   await A.c.reviewVocab(saved.id, 3, t1 + 9 * DAY, { kind: 'cloze', correct: true, ms: 5000 });
   assert.deepEqual(await A.c.syncProgress(account), { status: 'plus_required', keptUntil: t1 + 60 * DAY });
-  const plusStates = [];
-  assert.equal(await A.c.syncProgressForAccount(account, (p) => plusStates.push(p)), 0);
-  assert.deepEqual(plusStates.at(-1), { active: false, keptUntil: t1 + 60 * DAY });
+  assert.equal(await A.c.syncProgressForAccount(account), 0);
   assert.equal(A.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 1);
   server.plus = true;
-  assert.equal(await A.c.syncProgressForAccount(account, (p) => plusStates.push(p)), 0);
-  assert.deepEqual(plusStates.at(-1), { active: true, keptUntil: null });
-  assert.equal(A.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 0, 'sent once Plus is back');
+  assert.equal(await A.c.syncProgressForAccount(account), 0);
+  assert.equal(A.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 0, 'sent once enabled');
 
-  // Superadmin unlocks all tiers via allTiers: true even when collections omits the namespace, and surfaces Superadmin badge without Plus upsell.
+  // Superadmin unlocks progress sync via allTiers: true even when collections omits the namespace.
   await A.c.reviewVocab(saved.id, 3, t1 + 10 * DAY, { kind: 'cloze', correct: true, ms: 4000 });
   assert.equal(A.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 1);
   let seenEntitlements = null;
@@ -1061,18 +1058,25 @@ async function main() {
       return {
         role: 'superadmin',
         allTiers: true,
-        plus: { active: true, expiresAt: null, endedAt: null },
-        packs: [],
         collections: {},
       };
     },
   };
-  await A.c.syncProgressForAccount(superAccount, (p) => plusStates.push(p), undefined, (ent) => {
+  await A.c.syncProgressForAccount(superAccount, undefined, (ent) => {
     seenEntitlements = ent;
   });
   assert.equal(seenEntitlements?.role, 'superadmin');
-  assert.deepEqual(plusStates.at(-1), { active: true, keptUntil: null });
   assert.equal(A.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 0, 'allTiers syncs pending progress');
+
+  // Signed-out account panel offers standard sign-in and LINUX DO sign-in, with no Holarky or Plus branding.
+  const signedOutPanel = A.c.accountPanelHtml(
+    { configured: true, user: null, signingIn: false, syncing: false, lastSyncAt: null, lastError: null },
+    { device: 'computer', now: t1 },
+  );
+  assert.match(signedOutPanel, /data-act="account-sign-in"/);
+  assert.match(signedOutPanel, /data-act="account-sign-in-linuxdo"[^>]*>Sign in with LINUX DO</);
+  assert.equal(signedOutPanel.includes('Holarky'), false, 'signed-out panel avoids Holarky branding');
+
   const superPanel = A.c.accountPanelHtml(
     {
       configured: true,
@@ -1081,13 +1085,12 @@ async function main() {
       syncing: false,
       lastSyncAt: t1,
       lastError: null,
-      plus: { active: true, keptUntil: null },
       role: 'superadmin',
     },
-    { now: t1 },
+    { device: 'computer', now: t1 },
   );
   assert.match(superPanel, /class="hx-acct__role">Superadmin<\/span>/);
-  assert.equal(superPanel.includes('hx-plus'), false, 'superadmin account panel shows no Plus upsell');
+  assert.equal(superPanel.includes('hx-plus'), false, 'account panel shows no paid-tier upsell');
   const normalPanel = A.c.accountPanelHtml(
     {
       configured: true,
@@ -1096,12 +1099,27 @@ async function main() {
       syncing: false,
       lastSyncAt: t1,
       lastError: null,
-      plus: { active: false, keptUntil: null },
       role: 'user',
     },
-    { now: t1 },
+    { device: 'computer', now: t1 },
   );
   assert.equal(normalPanel.includes('hx-acct__role'), false, 'regular users do not show superadmin badge');
+  assert.equal(normalPanel.includes('hx-plus'), false, 'regular users see no paid-tier upsell');
+
+  // Email-less LINUX DO users render cleanly and confirm account deletion by account name.
+  const linuxDoState = {
+    configured: true,
+    user: { id: 'oauth2|linuxdo|42', email: '', name: 'ld_alice', avatarUrl: null, emailVerified: false, role: 'user' },
+    signingIn: false,
+    syncing: false,
+    lastSyncAt: t1,
+    lastError: null,
+    role: 'user',
+  };
+  const linuxDoDeletePanel = A.c.accountPanelHtml(linuxDoState, { device: 'computer', deleting: true, now: t1 });
+  assert.match(linuxDoDeletePanel, /placeholder="ld_alice"/);
+  assert.equal(A.c.deleteEmailMatches(linuxDoState, 'LD_ALICE'), true);
+  assert.equal(A.c.deleteEmailMatches(linuxDoState, 'wrong'), false);
 
   // The server emptied the collection after a lapse: state:purged makes the device send everything again.
   const before = store('phevere/progress').size;

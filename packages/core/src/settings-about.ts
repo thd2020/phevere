@@ -16,6 +16,7 @@ import { hasMessage, t, type MessageKey } from './i18n/runtime';
 
 export const REPO_URL = 'https://github.com/thd2020/phevere';
 export const AUTHOR = { name: 'thd2020', url: 'https://github.com/thd2020' };
+export const COMMUNITY = { name: 'LINUX DO', url: 'https://linux.do/' };
 export const PRIVACY_URL = 'https://holarky-api.thdfreelancer.workers.dev/privacy';
 export const APP_LICENCE = { name: 'MIT', url: `${REPO_URL}/blob/main/LICENSE` };
 
@@ -218,6 +219,7 @@ export function aboutSettingsHtml(info: AboutInfo, updates = ''): string {
       ${linkRow(t('settings.about.reportProblem'), aboutIssueUrl(info))}
       ${linkRow(t('settings.about.privacy'), PRIVACY_URL)}
       ${linkRow(t('settings.about.licence'), APP_LICENCE.url, APP_LICENCE.name)}
+      ${linkRow(t('settings.about.community'), COMMUNITY.url, COMMUNITY.name)}
       ${linkRow(t('settings.about.author'), AUTHOR.url, AUTHOR.name)}
     </div>
     <header class="sv-head"><h3 class="sv-head__title">${esc(t('settings.about.dataHead'))}</h3></header>

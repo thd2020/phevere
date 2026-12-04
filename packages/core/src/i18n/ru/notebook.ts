@@ -471,8 +471,8 @@ export default {
   'notebook.books.error.notBook': 'Это не файл набора Phevere.',
   'notebook.books.error.newer': 'Набор создан более новой версией Phevere. Обновите приложение, чтобы открыть его.',
   'notebook.books.error.incomplete': 'Файл набора неполный.',
-  'notebook.books.error.store': 'Этот набор из магазина Phevere. Чтобы открыть его, войдите с подпиской Plus.',
+  'notebook.books.error.store': 'Этот защищённый набор нельзя проверить в данной сборке.',
   'notebook.books.error.changed': 'Файл набора изменён после выдачи.',
-  'notebook.books.error.needsPlus': 'Для этого набора нужна подписка Plus. Войдите в учётную запись, где она есть.',
+  'notebook.books.error.needsPlus': 'Этот файл зашифрован и не может быть открыт без ключа.',
   'notebook.books.error.damaged': 'Файл набора повреждён.',
 } satisfies Partial<Catalog>;

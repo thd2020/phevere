@@ -40,9 +40,7 @@ The JSON is wrapped in a small binary header so the app can tell a book file fro
 | 12 | n | Payload |
 | 12 + n | 72 | When signed: an 8-byte key id and a 64-byte Ed25519 signature of everything before it |
 
-A book you export yourself is compressed with deflate and nothing else, which keeps My words with 600 words under 80 KB. That stops the file from being read or edited as text, but it is not secret: anyone who knows deflate can open it.
-
-Books Phevere sells will be encrypted with AES-256-GCM (a 12-byte IV, then the ciphertext of the compressed JSON) and signed with Ed25519. The key comes from the account, so only a signed-in reader who owns the book can open it, and the signature means a changed file is refused. The reading side is built and tested: a signed file opens when the app trusts the key, a file changed by one byte is refused, and an encrypted file with no key says it needs Plus. The issuing side lives on the Holarky account server and does not exist yet.
+A book you export yourself is compressed with deflate and nothing else, which keeps My words with 600 words under 80 KB. That stops the file from being read or edited as plain text, though anyone who knows deflate can inspect it. The container header also reserves optional AES-256-GCM encryption and Ed25519 signature flags for protected files.
 
 ## Importing
 

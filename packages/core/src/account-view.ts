@@ -1,14 +1,13 @@
 /**
  * Account entry shared by the desktop title bar and the phone app bar: the trigger button
- * (Holarky mark when signed out, the user's initial when signed in) and the panel it opens.
+ * (sync icon when signed out, the user's initial when signed in) and the panel it opens.
  * Both return HTML strings; buttons carry `data-act` so each shell wires them its own way.
  */
-import { HOLARKY_ACCOUNT, progressSyncOff, type AccountState } from './account';
+import type { AccountState } from './account';
 import { formatDate, formatRelativeTime, t, tHtml } from './i18n/runtime';
 
 /**
- * The Holarky mark (the Stride h) as the brand's small icon, `brand/svg/holarky-icon-small.svg`
- * in thd2020/holarky-account, without its paper square. Below 32 px the brand fills the twin leg.
+ * Small account icon used in the title bar and sign-in panel.
  * `id` keeps the mask unique when the mark appears more than once in a page.
  */
 export function holarkyMarkSvg(id: string, size = 24): string {
@@ -65,7 +64,7 @@ export function accountButtonHtml(state: AccountState | null, open = false): str
   if (!state?.configured) return '';
   const user = state.user;
   const sync = state.lastError ? 'error' : state.syncing ? 'syncing' : '';
-  const label = user ? t('settings.account.buttonLabel', { email: user.email }) : t('settings.account.signIn');
+  const label = user ? t('settings.account.buttonLabel', { email: user.email || user.name }) : t('settings.account.signIn');
   const face = user
     ? `<span class="hx-avatar" aria-hidden="true">${esc(initial(state))}</span>`
     : holarkyMarkSvg('btn', 22);
@@ -73,13 +72,16 @@ export function accountButtonHtml(state: AccountState | null, open = false): str
 }
 
 export interface AccountPanelOptions {
-  /** The email confirmation step of Delete account is showing. */
+  /** The confirmation step of Delete account is showing. */
   deleting?: boolean;
   /** The device the notebook stays on, for the line about the local notebook. */
   device: 'phone' | 'computer';
   now?: number;
-  /** Where Get Plus leads; HOLARKY_ACCOUNT.plusUrl by default. */
-  plusUrl?: string;
+}
+
+/** What the user must type to confirm account deletion (email, or display name when email-less). */
+export function deleteConfirmTarget(state: AccountState | null): string {
+  return String(state?.user?.email || state?.user?.name || '').trim();
 }
 
 /** Popover (desktop) or bottom sheet (phone) content. */
@@ -93,29 +95,34 @@ export function accountPanelHtml(state: AccountState | null, opts: AccountPanelO
   if (!user) {
     const actions = state.signingIn
       ? `<button type="button" class="hx-btn hx-btn--quiet" data-act="account-cancel">${tHtml('common.cancel')}</button>`
-      : `<button type="button" class="hx-btn hx-btn--primary" data-act="account-sign-in">${tHtml('settings.account.signIn')}</button>`;
+      : `<div class="hx-acct__actions">
+          <button type="button" class="hx-btn hx-btn--primary" data-act="account-sign-in">${tHtml('settings.account.signIn')}</button>
+          <button type="button" class="hx-btn hx-btn--secondary" data-act="account-sign-in-linuxdo">${tHtml('settings.account.signInLinuxDo')}</button>
+        </div>`;
     return `<div class="hx-acct">
-      <div class="hx-acct__brand">${holarkyMarkSvg('panel', 30)}<strong>Holarky</strong></div>
+      <div class="hx-acct__brand">${holarkyMarkSvg('panel', 30)}<strong>${tHtml('settings.account.title')}</strong></div>
       ${actions}
       ${statusHtml}
     </div>`;
   }
   const role = state.role ?? user.role;
   const roleBadge = role === 'superadmin' ? `<span class="hx-acct__role">${tHtml('settings.account.superadmin')}</span>` : '';
+  const subLine = user.email ? `<span>${esc(user.email)}</span>` : '';
   const head = `<div class="hx-acct__who">
       <span class="hx-avatar hx-avatar--lg" aria-hidden="true">${esc(initial(state))}</span>
-      <div class="hx-acct__id"><div class="hx-acct__name"><strong>${esc(user.name || user.email)}</strong>${roleBadge}</div><span>${esc(user.email)}</span></div>
+      <div class="hx-acct__id"><div class="hx-acct__name"><strong>${esc(user.name || user.email)}</strong>${roleBadge}</div>${subLine}</div>
     </div>
     <div class="hx-acct__sync">
       ${statusHtml || '<span></span>'}
       <button type="button" class="hx-icon-btn${state.syncing ? ' is-spinning' : ''}" data-act="account-sync" aria-label="${tHtml('settings.account.syncNow')}" title="${tHtml('settings.account.syncNow')}" ${state.syncing ? 'disabled' : ''}>${SYNC_ICON}</button>
     </div>`;
   if (opts.deleting) {
+    const target = deleteConfirmTarget(state);
     return `<div class="hx-acct">
       ${head}
       <div class="hx-acct__delete">
-        <p>${tHtml(opts.device === 'phone' ? 'settings.account.deleteWarningPhone' : 'settings.account.deleteWarningComputer')}</p>
-        <input id="account-delete-email" type="email" autocomplete="off" spellcheck="false" aria-label="${tHtml('settings.account.emailField')}" placeholder="${esc(user.email)}" />
+        <p>${tHtml(opts.device === 'phone' ? 'settings.account.deleteWarningPhone' : 'settings.account.deleteWarningComputer', { target })}</p>
+        <input id="account-delete-email" type="${user.email ? 'email' : 'text'}" autocomplete="off" spellcheck="false" aria-label="${tHtml('settings.account.emailField')}" placeholder="${esc(target)}" />
         <div class="hx-acct__row">
           <button type="button" class="hx-btn hx-btn--danger" data-act="account-delete-confirm" disabled>${tHtml('settings.account.delete')}</button>
           <button type="button" class="hx-btn hx-btn--quiet" data-act="account-delete-cancel">${tHtml('common.cancel')}</button>
@@ -125,7 +132,6 @@ export function accountPanelHtml(state: AccountState | null, opts: AccountPanelO
   }
   return `<div class="hx-acct">
     ${head}
-    ${plusNoticeHtml(state, opts.plusUrl ?? HOLARKY_ACCOUNT.plusUrl)}
     <div class="hx-acct__row">
       <button type="button" class="hx-btn" data-act="account-sign-out">${tHtml('settings.account.signOut')}</button>
       <button type="button" class="hx-btn hx-btn--quiet hx-btn--danger-text" data-act="account-delete-start">${tHtml('settings.account.deleteStart')}</button>
@@ -133,26 +139,8 @@ export function accountPanelHtml(state: AccountState | null, opts: AccountPanelO
   </div>`;
 }
 
-/**
- * The Plus state of learning-progress sync: one quiet line with a text link, no button.
- *
- * The account panel shows it whenever sync is off, since that is where sync lives. Learn shows it
- * only when the reader meets the limit for real: progress they synced before is about to be
- * dropped. Empty unless signed in with Plus known to be inactive.
- */
-export function plusNoticeHtml(state: AccountState | null, plusUrl: string, where: 'account' | 'learn' = 'account'): string {
-  if (!progressSyncOff(state)) return '';
-  const kept = state!.plus!.keptUntil;
-  if (where === 'learn' && !kept) return '';
-  const line = kept
-    ? t('settings.account.plusKeptUntil', { date: formatDate(kept, { month: 'short', day: 'numeric', year: 'numeric' }) })
-    : t('settings.account.plusLocalOnly');
-  const link = t(kept ? 'settings.account.plusKeep' : 'settings.account.plusSync');
-  return `<p class="hx-plus" role="note">${esc(line)} <a class="hx-plus__link" href="${esc(plusUrl)}" target="_blank" rel="noopener noreferrer" data-act="account-plus">${esc(link)}</a></p>`;
-}
-
-/** Enables Delete account once the typed email matches the signed-in one. */
+/** Enables Delete account once the typed value matches the signed-in email or account name. */
 export function deleteEmailMatches(state: AccountState | null, typed: string): boolean {
-  const want = String(state?.user?.email || '').trim().toLowerCase();
+  const want = deleteConfirmTarget(state).toLowerCase();
   return !!want && typed.trim().toLowerCase() === want;
 }

@@ -11,10 +11,8 @@
  *   12+n    8+64  when signed: key id (8 bytes) and an Ed25519 signature of bytes 0 to 12+n
  *
  * The payload is the book as JSON (`BookPayload`), deflated when compressed. When encrypted it
- * is a 12-byte IV followed by AES-GCM ciphertext of the (compressed) JSON; the key belongs to
- * the account and comes from the server, so only a signed-in reader with the book can open it.
- * Books Phevere sells are encrypted and signed by the Holarky server; a reader's own books are
- * only compressed. See docs/BOOK_FORMAT.md.
+ * is a 12-byte IV followed by AES-GCM ciphertext of the (compressed) JSON. A reader's own exported
+ * books are compressed without encryption or signatures. See docs/BOOK_FORMAT.md.
  */
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate';
 import { t } from './i18n/runtime';
@@ -78,9 +76,9 @@ export class BookLockedError extends Error {
 }
 
 export interface BookOpenOptions {
-  /** The AES-256 key for an encrypted book, by key id; undefined when the account has none. */
+  /** The AES-256 key for an encrypted book, by key id; undefined when unavailable. */
   bookKey?: (keyId: string) => Promise<Uint8Array | undefined>;
-  /** Ed25519 public keys of the Holarky server, by key id. */
+  /** Ed25519 public keys for signed books, by key id. */
   publicKeys?: Record<string, Uint8Array>;
 }
 

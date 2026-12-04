@@ -347,8 +347,8 @@ export default {
   'notebook.books.error.notBook': 'Phevere 단어장 파일이 아닙니다.',
   'notebook.books.error.newer': '더 새로운 Phevere에서 만든 단어장입니다. 열려면 업데이트하세요.',
   'notebook.books.error.incomplete': '이 단어장 파일은 불완전합니다.',
-  'notebook.books.error.store': 'Phevere 스토어의 단어장입니다. 열려면 Plus 계정으로 로그인하세요.',
+  'notebook.books.error.store': '이 보호된 단어장은 현재 빌드에서 확인할 수 없습니다.',
   'notebook.books.error.changed': '이 단어장 파일은 발행된 뒤에 변경되었습니다.',
-  'notebook.books.error.needsPlus': '이 단어장에는 Plus가 필요합니다. Plus가 있는 계정으로 로그인하세요.',
+  'notebook.books.error.needsPlus': '이 단어장 파일은 암호화되어 있어 키 없이는 열 수 없습니다.',
   'notebook.books.error.damaged': '이 단어장 파일이 손상되었습니다.',
 } satisfies Partial<Catalog>;
