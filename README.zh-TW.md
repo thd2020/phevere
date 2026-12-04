@@ -98,7 +98,7 @@ npm start
 
 ## 授權條款
 
-[MIT](LICENSE)。Phevere 名稱及其標誌不在此授權範圍內，詳見 [TRADEMARKS.md](TRADEMARKS.md)。來自維基詞典和維基百科的字典內容採用 CC BY-SA 4.0 授權。應用程式內附的 eSpeak NG 採用 GPL-3.0-or-later 授權（[條款](apps/mobile/ANDROID.md)），詞義頻率表取自 Princeton WordNet 3.1，依循 WordNet 授權。**設定 → 關於**列出了所有資料來源及其授權條款。
+[MIT](LICENSE)。來自維基詞典和維基百科的字典內容採用 CC BY-SA 4.0 授權。應用程式內附的 eSpeak NG 採用 GPL-3.0-or-later 授權（[條款](apps/mobile/ANDROID.md)），詞義頻率表取自 Princeton WordNet 3.1，依循 WordNet 授權。**設定 → 關於**列出了所有資料來源及其授權條款。
 
 ## 致謝
 

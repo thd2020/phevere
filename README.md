@@ -98,7 +98,7 @@ You need Node.js 18 or later, plus a C++ toolchain for the native module: Visual
 
 ## License
 
-[MIT](LICENSE). The name Phevere and its logo are not covered; see [TRADEMARKS.md](TRADEMARKS.md). Dictionary text from Wiktionary and Wikipedia is under CC BY-SA 4.0. The apps bundle eSpeak NG under GPL-3.0-or-later ([terms](apps/mobile/ANDROID.md)), and the sense-frequency table is derived from Princeton WordNet 3.1 under the WordNet licence. **Settings → About** lists every data source and its licence.
+[MIT](LICENSE). Dictionary text from Wiktionary and Wikipedia is under CC BY-SA 4.0. The apps bundle eSpeak NG under GPL-3.0-or-later ([terms](apps/mobile/ANDROID.md)), and the sense-frequency table is derived from Princeton WordNet 3.1 under the WordNet licence. **Settings → About** lists every data source and its licence.
 
 ## Acknowledgements
 

@@ -98,7 +98,7 @@ Necesitas Node.js 18 o posterior y un compilador de C++ para el módulo nativo: 
 
 ## Licencia
 
-[MIT](LICENSE). El nombre Phevere y su logotipo no están incluidos; consulta [TRADEMARKS.md](TRADEMARKS.md). El texto de diccionario de Wiktionary y Wikipedia está bajo CC BY-SA 4.0. Las aplicaciones incluyen eSpeak NG bajo GPL-3.0-or-later ([condiciones](apps/mobile/ANDROID.md)), y la tabla de frecuencia de acepciones procede de Princeton WordNet 3.1 bajo la licencia de WordNet. En **Ajustes → Acerca de** encontrarás todas las fuentes de datos y sus licencias.
+[MIT](LICENSE). El texto de diccionario de Wiktionary y Wikipedia está bajo CC BY-SA 4.0. Las aplicaciones incluyen eSpeak NG bajo GPL-3.0-or-later ([condiciones](apps/mobile/ANDROID.md)), y la tabla de frecuencia de acepciones procede de Princeton WordNet 3.1 bajo la licencia de WordNet. En **Ajustes → Acerca de** encontrarás todas las fuentes de datos y sus licencias.
 
 ## Agradecimientos
 
