@@ -11,6 +11,7 @@
 [![Release](https://img.shields.io/github/v/release/thd2020/phevere?display_name=tag)](https://github.com/thd2020/phevere/releases/latest)
 [![CI](https://github.com/thd2020/phevere/actions/workflows/ci.yml/badge.svg)](https://github.com/thd2020/phevere/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/github/license/thd2020/phevere)](LICENSE)
+[![Community: LINUX DO](https://img.shields.io/badge/community-LINUX%20DO-ffb003)](https://linux.do/)
 
 [Descargar](https://github.com/thd2020/phevere/releases/latest) · [Novedades](CHANGELOG.md) · [Documentación](docs)
 
