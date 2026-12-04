@@ -1,8 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- Phevere icon: the Holarky family letter p (thd2020/holarky-account, brand/svg/phevere-icon.svg),
-       a 12-degree lowercase p with a plum stem and a hollow mint bowl, centred on a paper tile.
-       Source for every icon; run scripts/prepare-installer-assets.js and
-       scripts/make-mobile-icons.js after editing. -->
+  <!-- Phevere icon: a 12-degree lowercase p with a plum stem and a hollow mint bowl,
+       centred on a paper tile. Source for every icon; run scripts/prepare-installer-assets.js
+       and scripts/make-mobile-icons.js after editing. -->
   <defs>
     <linearGradient id="pvTile" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#F2EFE9"/><stop offset="1" stop-color="#F2EFE9"/>

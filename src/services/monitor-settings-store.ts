@@ -47,7 +47,7 @@ export const monitorDefaults: MonitorSettings = {
   grabShortcut: 'CommandOrControl+Alt+Shift+G',
   readWindowShortcut: 'CommandOrControl+Alt+Shift+W',
   clipboardOcrShortcut: 'CommandOrControl+Alt+Shift+I',
-  /** Not Ctrl+Shift+P: VS Code, byndery and other editors open their command list with it. */
+  /** Not Ctrl+Shift+P: VS Code and other editors open their command list with it. */
   mediaShortcut: 'CommandOrControl+Alt+Shift+P',
   clipboardHistoryShortcut: 'CommandOrControl+Alt+Shift+V',
   rememberSources: true,

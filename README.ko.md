@@ -97,6 +97,10 @@ Node.js 18 이상과 네이티브 모듈을 위한 C++ 툴체인이 필요합니
 
 ## 라이선스
 
-[MIT](LICENSE). Phevere, Holarky, knowrld라는 이름과 로고는 포함되지 않습니다. [TRADEMARKS.md](TRADEMARKS.md)를 참고하세요. 위키낱말사전과 위키백과의 사전 텍스트는 CC BY-SA 4.0으로 제공됩니다. 앱에는 GPL-3.0-or-later인 eSpeak NG가 함께 들어 있으며([조건](apps/mobile/ANDROID.md)), 의미 빈도표는 WordNet 라이선스에 따라 Princeton WordNet 3.1에서 만들었습니다. 모든 데이터 출처와 라이선스는 **설정 → 정보**에 나와 있습니다.
+[MIT](LICENSE). Phevere 이름과 로고는 포함되지 않습니다. [TRADEMARKS.md](TRADEMARKS.md)를 참고하세요. 위키낱말사전과 위키백과의 사전 텍스트는 CC BY-SA 4.0으로 제공됩니다. 앱에는 GPL-3.0-or-later인 eSpeak NG가 함께 들어 있으며([조건](apps/mobile/ANDROID.md)), 의미 빈도표는 WordNet 라이선스에 따라 Princeton WordNet 3.1에서 만들었습니다. 모든 데이터 출처와 라이선스는 **설정 → 정보**에 나와 있습니다.
+
+## 감사의 말
+
+기술 토론과 피드백을 나눠 주는 [LINUX DO](https://linux.do/) 커뮤니티에 감사드립니다.
 
 Phevere가 도움이 되었다면 GitHub에서 [별표를 눌러](https://github.com/thd2020/phevere) 주세요. 더 많은 사람이 찾을 수 있게 됩니다.

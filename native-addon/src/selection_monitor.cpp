@@ -931,7 +931,7 @@ void UIAutomationSelectionMonitor::runCaptureChain(int x, int y, uint64_t gen) {
                                     std::cout << "[UIA] step5 skip: own process (no Ctrl+C)" << std::endl;
                                 }
                             } else {
-                                // xterm.js terminals (VS Code, Cursor, byndery, Tabby, Hyper)
+                                // xterm.js terminals (VS Code, Cursor, Tabby, Hyper)
                                 // live in ordinary Chromium windows; their focused
                                 // element gives them away.
                                 if (!terminal && focusedAgain && isXtermElement(focusedAgain, uia)) terminal = true;

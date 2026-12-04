@@ -97,6 +97,10 @@ Node.js 18 以降と、ネイティブモジュール用の C++ ツールチェ�
 
 ## ライセンス
 
-[MIT](LICENSE)。Phevere、Holarky、knowrld の名称とロゴは対象外です。[TRADEMARKS.md](TRADEMARKS.md) をご覧ください。Wiktionary と Wikipedia の辞書テキストは CC BY-SA 4.0 で提供されています。アプリには GPL-3.0-or-later の eSpeak NG が同梱されており（[条件](apps/mobile/ANDROID.md)）、語義の頻度表は WordNet ライセンスのもとで Princeton WordNet 3.1 から作成しています。すべてのデータソースとそのライセンスは **設定 → 情報**に一覧があります。
+[MIT](LICENSE)。Phevere の名称とロゴは対象外です。[TRADEMARKS.md](TRADEMARKS.md) をご覧ください。Wiktionary と Wikipedia の辞書テキストは CC BY-SA 4.0 で提供されています。アプリには GPL-3.0-or-later の eSpeak NG が同梱されており（[条件](apps/mobile/ANDROID.md)）、語義の頻度表は WordNet ライセンスのもとで Princeton WordNet 3.1 から作成しています。すべてのデータソースとそのライセンスは **設定 → 情報**に一覧があります。
+
+## 謝辞
+
+技術的な議論とフィードバックの場を提供してくれた [LINUX DO](https://linux.do/) コミュニティに感謝します。
 
 Phevere が役に立ったら、GitHub で[スターを付けて](https://github.com/thd2020/phevere)いただけると、ほかの人にも見つけてもらいやすくなります。

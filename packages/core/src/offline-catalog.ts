@@ -213,7 +213,7 @@ export const OFFLINE_CATALOG: OfflineCatalogItem[] = [
       format: 'gcide',
       archive: 'tar.gz',
       platforms: BOTH,
-      homepage: 'https://www.gnu.org/software/gcide/',
+      homepage: 'https://gcide.gnu.org.ua/',
       licenseUrl: 'https://www.gnu.org/licenses/gpl-3.0.html',
       edition: '0.53',
       date: '2021-04-27',
