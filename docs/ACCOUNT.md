@@ -1,9 +1,5 @@
 # Account and notebook sync
 
-Recent changes (2026-12-04): added direct sign-in with LINUX DO Connect alongside email/password and Google, forced `prompt=login` on browser sign-in so signing out lets you pick another provider instead of reusing the last Auth0 browser cookie, added linking and unlinking multiple sign-in providers (Google, email/password, LINUX DO) under one account, and trimmed all paid-tier notices from the app and docs. Normal accounts sync saved words and word-book subscriptions only; learning progress stays on each device.
-
-Recent changes (2026-10-30): the account moved out of Settings. On the desktop it is a button in the main window's title bar, left of the gear, that opens a popover; on the phone it is a button at the end of the app bar that opens a bottom sheet. The button shows the account icon when signed out and the user's initial when signed in.
-
 Phevere supports optional sign-in to sync your notebook between every desktop and phone signed in to the same account. Lookups never wait on the account or the network; without an account Phevere works completely offline and locally.
 
 Identity runs on Auth0 (OAuth 2.0 authorization code with PKCE): people can sign in with email and password, Google, or [LINUX DO Connect](https://connect.linux.do/). Profiles and notebook records are stored by the sync API at `https://holarky-api.thdfreelancer.workers.dev`.
