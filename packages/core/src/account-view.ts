@@ -45,8 +45,14 @@ function syncedText(at: number, now: number): string {
   return t('settings.account.synced', { time: formatDate(at) });
 }
 
+/** Opaque LINUX DO privacy-relay addresses are 70+ character hashes not meant for display or typing. */
+function displayEmail(email: string | null | undefined): string {
+  const s = String(email || '').trim();
+  return /@privaterelay\.linux\.do$/i.test(s) ? '' : s;
+}
+
 function initial(state: AccountState): string {
-  const name = state.user?.name || state.user?.email || '';
+  const name = state.user?.name || displayEmail(state.user?.email) || '';
   return (name.trim()[0] || '?').toUpperCase();
 }
 
@@ -65,11 +71,11 @@ export function accountButtonHtml(state: AccountState | null, open = false): str
   if (!state?.configured) return '';
   const user = state.user;
   const sync = state.lastError ? 'error' : state.syncing ? 'syncing' : '';
-  const label = user ? t('settings.account.buttonLabel', { email: user.email || user.name }) : t('settings.account.signIn');
+  const label = user ? t('settings.account.buttonLabel', { email: displayEmail(user.email) || user.name }) : t('settings.account.signIn');
   const face = user
     ? `<span class="hx-avatar" aria-hidden="true">${esc(initial(state))}</span>`
     : holarkyMarkSvg('btn', 22);
-  return `<button type="button" class="hx-account-btn" data-act="account-open" data-sync="${sync}" aria-haspopup="dialog" aria-expanded="${open}" aria-label="${esc(label)}" title="${esc(user ? user.name || user.email : t('settings.account.signIn'))}">${face}</button>`;
+  return `<button type="button" class="hx-account-btn" data-act="account-open" data-sync="${sync}" aria-haspopup="dialog" aria-expanded="${open}" aria-label="${esc(label)}" title="${esc(user ? user.name || displayEmail(user.email) : t('settings.account.signIn'))}">${face}</button>`;
 }
 
 export interface AccountPanelOptions {
@@ -80,9 +86,9 @@ export interface AccountPanelOptions {
   now?: number;
 }
 
-/** What the user must type to confirm account deletion (email, or display name when email-less). */
+/** What the user must type to confirm account deletion (real email, or display name when email-less/relay). */
 export function deleteConfirmTarget(state: AccountState | null): string {
-  return String(state?.user?.email || state?.user?.name || '').trim();
+  return String(displayEmail(state?.user?.email) || state?.user?.name || '').trim();
 }
 
 function providerName(provider: string): string {
@@ -98,7 +104,10 @@ function identitiesSectionHtml(state: AccountState, identities: HolarkyIdentity[
   const rows = list
     .map((ident) => {
       const name = providerName(ident.provider);
-      const label = ident.label && ident.label.toLowerCase() !== name.toLowerCase() ? `<span class="hx-acct__ident-label">${esc(ident.label)}</span>` : '';
+      const rawLabel = displayEmail(ident.label);
+      const label = rawLabel && rawLabel.toLowerCase() !== name.toLowerCase()
+        ? `<span class="hx-acct__ident-label" title="${esc(rawLabel)}">${esc(rawLabel)}</span>`
+        : '';
       const canUnlink = list.length > 1 && !ident.current;
       const busy = state.unlinking === ident.id;
       const trailing = canUnlink
@@ -146,10 +155,11 @@ export function accountPanelHtml(state: AccountState | null, opts: AccountPanelO
   }
   const role = state.role ?? user.role;
   const roleBadge = role === 'superadmin' ? `<span class="hx-acct__role">${tHtml('settings.account.superadmin')}</span>` : '';
-  const subLine = user.email ? `<span>${esc(user.email)}</span>` : '';
+  const email = displayEmail(user.email);
+  const subLine = email ? `<span class="hx-acct__email" title="${esc(email)}">${esc(email)}</span>` : '';
   const head = `<div class="hx-acct__who">
       <span class="hx-avatar hx-avatar--lg" aria-hidden="true">${esc(initial(state))}</span>
-      <div class="hx-acct__id"><div class="hx-acct__name"><strong>${esc(user.name || user.email)}</strong>${roleBadge}</div>${subLine}</div>
+      <div class="hx-acct__id"><div class="hx-acct__name"><strong title="${esc(user.name || email)}">${esc(user.name || email)}</strong>${roleBadge}</div>${subLine}</div>
     </div>
     <div class="hx-acct__sync">
       ${statusHtml || '<span></span>'}
@@ -161,7 +171,7 @@ export function accountPanelHtml(state: AccountState | null, opts: AccountPanelO
       ${head}
       <div class="hx-acct__delete">
         <p>${tHtml(opts.device === 'phone' ? 'settings.account.deleteWarningPhone' : 'settings.account.deleteWarningComputer', { target })}</p>
-        <input id="account-delete-email" type="${user.email ? 'email' : 'text'}" autocomplete="off" spellcheck="false" aria-label="${tHtml('settings.account.emailField')}" placeholder="${esc(target)}" />
+        <input id="account-delete-email" type="${email ? 'email' : 'text'}" autocomplete="off" spellcheck="false" aria-label="${tHtml('settings.account.emailField')}" placeholder="${esc(target)}" />
         <div class="hx-acct__row">
           <button type="button" class="hx-btn hx-btn--danger" data-act="account-delete-confirm" disabled>${tHtml('settings.account.delete')}</button>
           <button type="button" class="hx-btn hx-btn--quiet" data-act="account-delete-cancel">${tHtml('common.cancel')}</button>

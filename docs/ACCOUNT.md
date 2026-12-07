@@ -58,7 +58,7 @@ Each notebook row is sent as a record `{ id, updatedAt, deleted, data }` to the 
 - **The same word saved on two devices** gets two ids. After each pull, rows with the same lemma (ignoring case) fold into the row with the smallest id: text fields keep the newest non-empty value, sources and tags are combined, and the local review progress comes from the most-reviewed row. The other rows become tombstones. Every device folds the same way.
 - **When:** after sign-in, at startup, 5 seconds after a notebook edit, every 15 minutes, when the phone app comes back to the foreground, and on Sync now.
 - **Sync state** (cursor, last push time, which account it belongs to) is in the `sync_state` table. Signing in with a different account starts over and adds this device's notebook to that account. Signing out keeps the notebook on the device.
-- **Delete account** (in the account panel) asks you to type your account email (or account name when signed in through an email-less provider such as LINUX DO), then removes the account everywhere: the Auth0 sign-in, the profile and the synced notebook. The notebook on the device stays.
+- **Delete account** (in the account panel) asks you to type your account email (or account name when signed in through an email-less provider or one that only returns an opaque `@privaterelay.linux.do` relay address), then removes the account everywhere: every linked Auth0 sign-in, the profile and the synced notebook. The notebook on the device stays.
 
 ## Testing locally
 

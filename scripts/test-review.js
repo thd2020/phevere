@@ -1154,6 +1154,41 @@ async function main() {
   assert.equal(linkedPanel.includes('account-link-linuxdo'), false, 'Link LINUX DO button hides once LINUX DO is linked');
   assert.match(superPanel, /data-act="account-link-linuxdo"/, 'Link LINUX DO button shows when LINUX DO is not linked');
 
+  // Opaque @privaterelay.linux.do addresses are omitted from header, identity list, and delete confirmation.
+  const relayState = {
+    configured: true,
+    user: {
+      id: 'oauth2|linuxdo|77',
+      email: '2lsqbmzgw0wxnfge12021xchvn1kr1t2nbnxgiepojhf0jd972@privaterelay.linux.do',
+      name: 'Pyridoxeer',
+      avatarUrl: null,
+      emailVerified: false,
+      role: 'superadmin',
+      identities: [
+        {
+          id: 'oauth2|linuxdo|77',
+          provider: 'linuxdo',
+          label: '2lsqbmzgw0wxnfge12021xchvn1kr1t2nbnxgiepojhf0jd972@privaterelay.linux.do',
+          linkedAt: t1,
+          current: true,
+        },
+      ],
+    },
+    signingIn: false,
+    linking: false,
+    unlinking: null,
+    syncing: false,
+    lastSyncAt: t1,
+    lastError: null,
+    role: 'superadmin',
+  };
+  const relayPanel = A.c.accountPanelHtml(relayState, { device: 'computer', now: t1 });
+  assert.equal(relayPanel.includes('privaterelay.linux.do'), false, 'opaque linux.do relay email is never shown in panel');
+  assert.match(relayPanel, /Pyridoxeer/);
+  const relayDelete = A.c.accountPanelHtml(relayState, { device: 'computer', deleting: true, now: t1 });
+  assert.match(relayDelete, /placeholder="Pyridoxeer"/);
+  assert.equal(A.c.deleteEmailMatches(relayState, 'Pyridoxeer'), true);
+
   // The server emptied the collection after a lapse: state:purged makes the device send everything again.
   const before = store('phevere/progress').size;
   store('phevere/progress').clear();

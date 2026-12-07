@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Account panel layout and LINUX DO relay emails (2026-12-07): constrained the account popover and mobile sheet grid tracks (`minmax(0, 1fr)`) and truncated long account names, emails, and linked-method labels with ellipses so long identifiers never overflow the panel; omitted opaque `@privaterelay.linux.do` hashes from display and delete confirmation so LINUX DO accounts show and confirm by their username.
+
 ## [4.3.8] - 2026-12-04
 
 ### Added
