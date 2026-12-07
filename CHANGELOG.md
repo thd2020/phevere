@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.9] - 2026-12-07
+
 ### Fixed
 
 - Account panel layout and LINUX DO relay emails (2026-12-07): constrained the account popover and mobile sheet grid tracks (`minmax(0, 1fr)`) and truncated long account names, emails, and linked-method labels with ellipses so long identifiers never overflow the panel; omitted opaque `@privaterelay.linux.do` hashes from display and delete confirmation so LINUX DO accounts show and confirm by their username.
+- Switching sign-in providers and linking multiple accounts: includes the `prompt=login` sign-in chooser fix and multi-provider account linking as a versioned update so installed `4.3.8` apps auto-update cleanly.
 
 ## [4.3.8] - 2026-12-04
 
@@ -805,7 +808,8 @@ All six downloads were replaced on the existing 2.1.0 release; the git tag is un
 - **Windows x64**, **run elevated** when using UIAutomation across the desktop (see README).
 - Install from the release asset; no separate Node.js install required.
 
-[Unreleased]: https://github.com/thd2020/phevere/compare/v4.3.8...HEAD
+[Unreleased]: https://github.com/thd2020/phevere/compare/v4.3.9...HEAD
+[4.3.9]: https://github.com/thd2020/phevere/compare/v4.3.8...v4.3.9
 [4.3.8]: https://github.com/thd2020/phevere/compare/v4.3.7...v4.3.8
 [4.3.7]: https://github.com/thd2020/phevere/compare/v4.3.6...v4.3.7
 [4.3.6]: https://github.com/thd2020/phevere/compare/v4.3.5...v4.3.6
