@@ -379,20 +379,169 @@ export function tidyPronunciations(list: Pronunciation[] | undefined, lang?: str
   return [...shown, ...audioOnly];
 }
 
-/** Recorded clip URLs, US then UK then other — for the toolbar speaker, not IPA chips. */
-export function recordedPronunciationUrls(list?: Pronunciation[]): string[] {
-  const urls: string[] = [];
+/** Pure-JS UTF-8 MD5 hex digest (RFC 1321), usable on both desktop and mobile without Node crypto. */
+const MD5_K: number[] = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0);
+const MD5_S: number[] = [
+  7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+  5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+  6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+];
+
+function utf8Bytes(str: string): number[] {
+  const bytes: number[] = [];
+  for (let i = 0; i < str.length; i++) {
+    let cp = str.charCodeAt(i);
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = ((cp - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+        i += 1;
+      }
+    }
+    if (cp < 0x80) bytes.push(cp);
+    else if (cp < 0x800) bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    else if (cp < 0x10000) bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    else bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+  }
+  return bytes;
+}
+
+function md5Hex(input: string): string {
+  const bytes = utf8Bytes(input);
+  const len = bytes.length;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  const bitLow = (len * 8) >>> 0;
+  const bitHigh = Math.floor(len / 0x20000000) >>> 0;
+  for (let i = 0; i < 4; i++) bytes.push((bitLow >>> (i * 8)) & 0xff);
+  for (let i = 0; i < 4; i++) bytes.push((bitHigh >>> (i * 8)) & 0xff);
+
+  let a0 = 0x67452301;
+  let b0 = 0xefcdab89;
+  let c0 = 0x98badcfe;
+  let d0 = 0x10325476;
+  const M = new Int32Array(16);
+  for (let off = 0; off < bytes.length; off += 64) {
+    for (let j = 0; j < 16; j++) {
+      const k = off + j * 4;
+      M[j] = bytes[k] | (bytes[k + 1] << 8) | (bytes[k + 2] << 16) | (bytes[k + 3] << 24);
+    }
+    let A = a0;
+    let B = b0;
+    let C = c0;
+    let D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F: number;
+      let g: number;
+      if (i < 16) {
+        F = (B & C) | (~B & D);
+        g = i;
+      } else if (i < 32) {
+        F = (D & B) | (~D & C);
+        g = (5 * i + 1) & 15;
+      } else if (i < 48) {
+        F = B ^ C ^ D;
+        g = (3 * i + 5) & 15;
+      } else {
+        F = C ^ (B | ~D);
+        g = (7 * i) & 15;
+      }
+      const sum = (F + A + MD5_K[i] + M[g]) | 0;
+      A = D;
+      D = C;
+      C = B;
+      const s = MD5_S[i];
+      B = (B + ((sum << s) | (sum >>> (32 - s)))) | 0;
+    }
+    a0 = (a0 + A) | 0;
+    b0 = (b0 + B) | 0;
+    c0 = (c0 + C) | 0;
+    d0 = (d0 + D) | 0;
+  }
+  const toHex = (n: number) => {
+    let out = '';
+    for (let i = 0; i < 4; i++) out += ((n >>> (i * 8)) & 0xff).toString(16).padStart(2, '0');
+    return out;
+  };
+  return toHex(a0) + toHex(b0) + toHex(c0) + toHex(d0);
+}
+
+/**
+ * Resolves a Wikimedia Commons `Special:FilePath/<File>` (or `Special:Redirect/file/<File>`) URL
+ * directly to `https://upload.wikimedia.org/wikipedia/commons/<a>/<ab>/<File>` so clients skip the
+ * extra 302 redirect round trip. Returns null for non-matching URLs.
+ */
+export function commonsDirectUploadUrl(url: string): string | null {
+  const norm = normalizePronunciationAudioUrl(url);
+  if (!norm) return null;
+  const m = norm.match(/^https?:\/\/commons\.wikimedia\.org\/wiki\/(?:Special:FilePath|Special:Redirect\/file)\/([^?#]+)/i);
+  if (!m) return null;
+  let raw = m[1];
+  try {
+    raw = decodeURIComponent(raw);
+  } catch {
+    /* keep raw */
+  }
+  const trimmed = raw.replace(/^(?:File|Image):/i, '').trim().replace(/ /g, '_');
+  if (!trimmed) return null;
+  // Commons titles always capitalize the first character under $wgCapitalLinks.
+  const canonical = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  const hash = md5Hex(canonical);
+  return `https://upload.wikimedia.org/wikipedia/commons/${hash[0]}/${hash.slice(0, 2)}/${encodeURIComponent(canonical)}`;
+}
+
+/** Prefer fast/reliable audio hosts ahead of slow/blocked ones when accents are equal. */
+function audioHostRank(url: string): number {
+  const m = url.match(/^https?:\/\/([^/?#]+)/i);
+  const host = m ? m[1].toLowerCase() : '';
+  if (host === 'api.dictionaryapi.dev') return 0;
+  if (host === 'upload.wikimedia.org') return 1;
+  if (host === 'commons.wikimedia.org') return 2;
+  if (host === 'gstatic.com' || host.endsWith('.gstatic.com')) return 4;
+  return 3;
+}
+
+function collectOrderedUrls(items: Pronunciation[]): string[] {
+  const ranked: Array<{ url: string; rank: number; idx: number }> = [];
   const seen = new Set<string>();
-  const push = (p: Pronunciation) => {
+  items.forEach((p, idx) => {
     const u = p.audioUrl ? normalizePronunciationAudioUrl(p.audioUrl) : '';
     if (!u || seen.has(u)) return;
     seen.add(u);
-    urls.push(u);
-  };
-  for (const p of list || []) if (p.accent === 'us') push(p);
-  for (const p of list || []) if (p.accent === 'uk') push(p);
-  for (const p of list || []) if (p.accent !== 'us' && p.accent !== 'uk') push(p);
-  return urls;
+    ranked.push({ url: u, rank: audioHostRank(u), idx });
+  });
+  ranked.sort((a, b) => a.rank - b.rank || a.idx - b.idx);
+  return ranked.map((r) => r.url);
+}
+
+/** Recorded clip URLs, US then UK then other (fastest/most reliable host first within each accent). */
+export function recordedPronunciationUrls(list?: Pronunciation[]): string[] {
+  const all = list || [];
+  const us = collectOrderedUrls(all.filter((p) => p.accent === 'us'));
+  const uk = collectOrderedUrls(all.filter((p) => p.accent === 'uk'));
+  const other = collectOrderedUrls(all.filter((p) => p.accent !== 'us' && p.accent !== 'uk'));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const u of [...us, ...uk, ...other]) {
+    if (seen.has(u)) continue;
+    seen.add(u);
+    out.push(u);
+  }
+  return out;
+}
+
+/**
+ * Recorded clip URLs matching a specific IPA chip accent ('us' or 'uk'), fastest host first.
+ * Never mixes US clips into a UK chip or vice versa; unlabelled/'other' falls back to all clips.
+ */
+export function recordedPronunciationUrlsForAccent(list?: Pronunciation[], accent?: AccentTag | string): string[] {
+  const all = list || [];
+  const target = String(accent || '').toLowerCase();
+  if (target === 'us') return collectOrderedUrls(all.filter((p) => p.accent === 'us'));
+  if (target === 'uk') return collectOrderedUrls(all.filter((p) => p.accent === 'uk'));
+  const other = collectOrderedUrls(all.filter((p) => p.accent !== 'us' && p.accent !== 'uk'));
+  return other.length ? other : recordedPronunciationUrls(all);
 }
 
 export function formatPronunciationLine(list?: Pronunciation[]): string {

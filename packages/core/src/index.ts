@@ -2,7 +2,7 @@ export { DictionaryError, BaseService, withTimeout, withBudget, withTimeoutFallb
 export type { CoreRequestInit } from './base';
 export type { HttpClient, HttpRequestInit, HttpTextResponse, HttpBytesResponse } from './http';
 export { bytesToBase64 } from './http';
-export { budgetMs, rtoMs, inFlight, trackHttp, MAX_PER_HOST, onNetChange, noteNetworkChange, noteOffline, connectionSilent, hostSilent } from './net';
+export { budgetMs, rtoMs, inFlight, trackHttp, MAX_PER_HOST, WIKIMEDIA_USER_AGENT, isWikimediaHost, onNetChange, noteNetworkChange, noteOffline, connectionSilent, hostSilent } from './net';
 export { configureCore, getHttp, getSha256Hex, getLookupOffline, getVocabDb, getNewId, getLookupCache, isCoreConfigured } from './runtime';
 export type { CoreRuntime, LookupOffline, OfflineHit, VocabDb, Sha256Hex, LookupCacheStore } from './runtime';
 export { wrapConsole } from './log';
@@ -19,7 +19,20 @@ export {
   type EntryLanguage,
   entryLanguages,
 } from './dictionary';
-export { wikiSenseSections, alignSenseNotes, labelTemplateNotes, isGrammarLabel, type SenseNotes, type WikiPosSection } from './sense-notes';
+export {
+  wikiSenseSections,
+  alignSenseNotes,
+  labelTemplateNotes,
+  isGrammarLabel,
+  headNotes,
+  headGrammar,
+  extractInlineSenseNotes,
+  kaikkiSenseNotes,
+  extractKaikkiSense,
+  extractKaikkiHeadNotes,
+  type SenseNotes,
+  type WikiPosSection,
+} from './sense-notes';
 export { WikipediaService, wikipediaService, type WikipediaResult, type WikipediaSearchResult } from './wikipedia';
 export {
   fetchSenseImages,
@@ -31,15 +44,27 @@ export {
   predictPictureSenses,
   registerWiktionaryWikitextSource,
   clearSenseImageCache,
+  buildCommonsSearchUrl,
+  buildOpenverseSearchUrl,
+  extractGlossQueries,
   type SenseImage,
 } from './sense-images';
-export { loadPicture, pictureSrc, hydratePictures, clearPictureLoads } from './picture-load';
+export {
+  loadPicture,
+  pictureSrc,
+  hydratePictures,
+  clearPictureLoads,
+  registerPictureBytesFetcher,
+  type PictureBytesFetcher,
+  type PictureBytesResult,
+} from './picture-load';
 export {
   addVocab,
   fillEmptyDefinitions,
   refreshFromLookup,
   listEmptyDefinitions,
   listEmptyReadings,
+  listCorruptedVocab,
   getVocab,
   findByLemma,
   listVocab,
@@ -48,6 +73,8 @@ export {
   reviewVocab,
   ensureVocabReady,
   setVocabContextIfEmpty,
+  notifyVocabChanged,
+  type VocabChangeReason,
   type VocabEntry,
   type VocabAddInput,
 } from './vocab-store';
@@ -122,6 +149,7 @@ export {
   reviewQueue,
   reviewHtml,
   fillWordImages,
+  pumpWordImages,
   type WordImageFetcher,
   attachNotebookMap,
   attachFamilies,
@@ -136,7 +164,18 @@ export {
   type CardLayout,
 } from './notebook-views';
 export { analyzeMorphemes, morphBreakdown, morphEntry, morphForms, wordOrigin, type Morph, type MorphEntry, type MorphEtymon, type MorphKind } from './morphology';
-export { vocabPayloadFromResult, savedDefinition, examplesFromResult, synonymsFromResult, antonymsFromResult, familyFromResult, canAddToWordBook, lookupSettled, savedSenses } from './vocab-payload';
+export {
+  vocabPayloadFromResult,
+  savedDefinition,
+  examplesFromResult,
+  synonymsFromResult,
+  antonymsFromResult,
+  familyFromResult,
+  canAddToWordBook,
+  lookupSettled,
+  savedSenses,
+  isCorruptedVocabDefinition,
+} from './vocab-payload';
 
 export {
   type ContextOrigin,
@@ -175,6 +214,7 @@ export {
   stripGlossText,
   stripSisterProjects,
   isGrammaticalFormOfGloss,
+  isStubOrCrossRefGloss,
   sameLookupFold,
   splitSurfaceAndLemma,
   saveLemma,
@@ -195,13 +235,18 @@ export {
 
 export {
   type SenseFrequencyData,
+  type SenseOrderOptions,
+  type WordNetGrammarBaseline,
   orderSensesByFrequency,
   alignToWordNet,
   frequencyBand,
+  senseStatusTier,
+  wordnetGrammarFor,
   primeSenseFrequency,
   warmSenseFrequency,
   senseFrequencyReady,
 } from './sense-frequency';
+export { datamusePosOrder } from './form-of';
 
 export { buildEtymology, extractLanguageSection, scanTemplates, templateToLink, type EtymologyLink } from './etymology';
 export {
@@ -212,6 +257,8 @@ export {
   tidyPronunciations,
   formatPronunciationLine,
   recordedPronunciationUrls,
+  recordedPronunciationUrlsForAccent,
+  commonsDirectUploadUrl,
   cleanIpa,
   derivationalStems,
   normalizePronunciationAudioUrl,
@@ -327,9 +374,11 @@ export {
   unsubscribeWordbook,
   setWordbookGoal,
   listBookProgress,
+  listCorruptedBookWords,
   reviewBookWord,
   setBookWordKnown,
   rebuildWordSchedule,
+  type RebuildScheduleOptions,
   cacheBookWordMeaning,
   saveBookWord,
   bookWordKey,
@@ -347,7 +396,17 @@ export {
   type BookWordMeaning,
 } from './wordbook-store';
 export { syncWordbooks, WORDBOOK_SYNC_NAMESPACE, type WordbookSyncResult } from './wordbook-sync';
-export { syncProgress, answerToEvent, eventToAnswer, PROGRESS_SYNC_NAMESPACE, type ProgressSyncResult, type ProgressSyncAccount } from './progress-sync';
+export {
+  syncProgress,
+  answerToEvent,
+  eventToAnswer,
+  getSyncedReviewGoal,
+  setSyncedReviewGoal,
+  REVIEW_GOAL_RECORD_ID,
+  PROGRESS_SYNC_NAMESPACE,
+  type ProgressSyncResult,
+  type ProgressSyncAccount,
+} from './progress-sync';
 export {
   WORDBOOKS,
   wordbookMeta,
@@ -360,6 +419,8 @@ export {
   scopeEntries,
   learnScopeEntries,
   bookProgress,
+  startedTodayFromHistory,
+  mineStartedTodayFromHistory,
   learnListsLeft,
   scopeReviewQueue,
   startScopeReview,
@@ -370,6 +431,7 @@ export {
   registerUserBooks,
   sourceGroups,
   isUserBookId,
+  type ScopeReviewOptions,
   type BookMeta,
   type SourceGroup,
   type WordbookMeta,

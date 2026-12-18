@@ -1,8 +1,10 @@
 import {
   accentToBcp47,
+  commonsDirectUploadUrl,
   ipaToEspeakPhonemes,
   ipaToKokoroPhonemes,
   recordedPronunciationUrls,
+  recordedPronunciationUrlsForAccent,
   type DictionaryResult,
   type Pronunciation,
 } from '@phevere/core';
@@ -11,13 +13,24 @@ import type { MobilePrefs } from './prefs';
 
 let clip: HTMLAudioElement | null = null;
 
+/** Convert Commons Special:FilePath URLs directly to upload.wikimedia.org to skip the 302 round trip. */
+function directUrl(url: string): string {
+  return (typeof commonsDirectUploadUrl === 'function' ? commonsDirectUploadUrl(url) : null) || url;
+}
+
+/** Direct upload.wikimedia.org candidate first, falling back to the original URL if 404. */
+function urlCandidates(url: string): string[] {
+  const direct = directUrl(url);
+  return direct && direct !== url ? [direct, url] : [url];
+}
+
 export function recordedUrls(result: DictionaryResult | null): string[] {
   return recordedPronunciationUrls(result?.pronunciations);
 }
 
 /** Download a result's recorded clips ahead of a press; the phone keeps them in its cache. */
 export function prefetchRecorded(result: DictionaryResult | null): void {
-  const urls = recordedUrls(result).slice(0, 4);
+  const urls = recordedUrls(result).slice(0, 4).map(directUrl);
   if (!urls.length || !hasNativeBridge()) return;
   void nativeCall('prefetchAudio', { urls }).catch(() => undefined);
 }
@@ -27,7 +40,10 @@ export async function recordedReady(result: DictionaryResult | null): Promise<bo
   const url = recordedUrls(result)[0];
   if (!url || !hasNativeBridge()) return true;
   try {
-    return !!(await nativeCall<{ cached?: boolean }>('clipCached', { url })).cached;
+    for (const target of urlCandidates(url)) {
+      if ((await nativeCall<{ cached?: boolean }>('clipCached', { url: target })).cached) return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -62,7 +78,7 @@ export function playClip(url: string, prefs: MobilePrefs): Promise<void> {
 }
 
 /** onStart fires once the clip is playing; native reports only the end, so it fires then. */
-async function playUrl(url: string, prefs: MobilePrefs, onStart?: () => void): Promise<void> {
+async function playSingleUrl(url: string, prefs: MobilePrefs, onStart?: () => void): Promise<void> {
   if (!prefs.audioEnabled || !url) return;
   if (hasNativeBridge()) {
     await nativeCall('playUrl', { url, rate: rate(prefs), volume: volume(prefs) });
@@ -79,6 +95,29 @@ async function playUrl(url: string, prefs: MobilePrefs, onStart?: () => void): P
   await ended;
 }
 
+/** Plays a URL using direct upload.wikimedia.org first, falling back to the original URL on failure. */
+async function playUrl(
+  url: string,
+  prefs: MobilePrefs,
+  onStart?: () => void,
+  alive: () => boolean = () => true,
+): Promise<void> {
+  if (!prefs.audioEnabled || !url) return;
+  const candidates = urlCandidates(url);
+  let lastErr: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    if (i > 0 && !alive()) return;
+    try {
+      await playSingleUrl(candidates[i], prefs, onStart);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!alive()) return;
+    }
+  }
+  throw lastErr || new Error('Could not play recording');
+}
+
 /**
  * The word's recording, or the synthetic voice when it has none or none plays. `alive` turns
  * false once a newer press has come; a clip that newer press stopped then ends this one quietly,
@@ -93,18 +132,22 @@ export async function playRecorded(
   if (!prefs.audioEnabled) return;
   const urls = recordedUrls(result);
   if (!urls.length) {
+    if (!alive()) return;
     onStart?.();
     await speakText(result?.word || '', prefs);
     return;
   }
   for (const url of urls) {
     try {
-      await playUrl(url, prefs, onStart);
+      await playUrl(url, prefs, onStart, alive);
+      if (!alive()) return;
       return;
     } catch {
       if (!alive()) return;
     }
   }
+  if (!alive()) return;
+  stopAudio();
   if (!alive()) return;
   onStart?.();
   await speakText(result?.word || '', prefs);
@@ -130,12 +173,41 @@ export async function speakText(text: string, prefs: MobilePrefs, lang?: string)
 }
 
 /**
- * Chip speaker: the chip's own IPA, as on desktop. With a neural voice Kokoro reads it (its
- * phonemes and the US or UK speaker), otherwise eSpeak reads [[phonemes]]. The headword button
- * is the one that plays the recorded human clip.
+ * Chip speaker: plays a matching-accent human recording first (`p.audioUrl` or matching entry in
+ * `pronunciations`) before falling back to synthetic IPA (Kokoro neural or eSpeak phonemes).
  */
-export async function speakIpa(p: Pronunciation, prefs: MobilePrefs, word?: string): Promise<void> {
-  if (!prefs.audioEnabled) return;
+export async function speakIpa(
+  p: Pronunciation,
+  prefs: MobilePrefs,
+  word?: string,
+  pronunciations?: Pronunciation[],
+  alive: () => boolean = () => true,
+): Promise<void> {
+  if (!prefs.audioEnabled || !alive()) return;
+  const clipUrls: string[] = [];
+  const seen = new Set<string>();
+  const addClip = (raw?: string) => {
+    const u = String(raw || '').trim();
+    if (!u || !/^https?:\/\//i.test(u) || seen.has(u)) return;
+    seen.add(u);
+    clipUrls.push(u);
+  };
+  addClip(p.audioUrl);
+  if (pronunciations?.length && typeof recordedPronunciationUrlsForAccent === 'function') {
+    for (const u of recordedPronunciationUrlsForAccent(pronunciations, p.accent)) addClip(u);
+  }
+  for (const url of clipUrls) {
+    if (!alive()) return;
+    try {
+      await playUrl(url, prefs, undefined, alive);
+      return;
+    } catch {
+      if (!alive()) return;
+      stopAudio();
+      /* try next clip or fall back to synthetic IPA */
+    }
+  }
+  if (!alive()) return;
   const lang = accentToBcp47(p.accent);
   const phonemes = ipaToEspeakPhonemes(p.ipa);
   if (hasNativeBridge() && phonemes) {

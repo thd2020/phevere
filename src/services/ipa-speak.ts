@@ -52,10 +52,46 @@ const audioFailUntil = new Map<string, number>();
 const audioInflight = new Map<string, Promise<PronunciationAudioResult>>();
 const FAIL_TTL_NOT_FOUND = 30 * 60 * 1000;
 const FAIL_TTL_TIMEOUT = 45 * 1000;
-const AUDIO_FETCH_MS = 4000;
+const AUDIO_FETCH_MS = 2500;
+const RACE_BATCH_SIZE = 3;
+
+function firstOk<T extends { ok: boolean }>(tasks: Array<Promise<T>>, fallback: T): Promise<T> {
+  if (!tasks.length) return Promise.resolve(fallback);
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    let remaining = tasks.length;
+    let lastMiss: T = fallback;
+    for (const p of tasks) {
+      p.then(
+        (res) => {
+          if (settled) return;
+          if (res.ok) {
+            settled = true;
+            resolve(res);
+            return;
+          }
+          lastMiss = res;
+          remaining -= 1;
+          if (remaining === 0) {
+            settled = true;
+            resolve(lastMiss);
+          }
+        },
+        () => {
+          if (settled) return;
+          remaining -= 1;
+          if (remaining === 0) {
+            settled = true;
+            resolve(lastMiss);
+          }
+        },
+      );
+    }
+  });
+}
 
 export type PronunciationAudioResult =
-  | { ok: true; playUrl: string; cached: boolean }
+  | { ok: true; playUrl: string; cached: boolean; url?: string }
   | { ok: false; error: string };
 let spawnChild: ChildProcess | null = null;
 let sapiHost: ChildProcess | null = null;
@@ -497,7 +533,7 @@ async function resolveCommonsDirectUrl(fileName: string): Promise<string> {
   const api = `https://commons.wikimedia.org/w/api.php?action=query&format=json&redirects=1&prop=imageinfo&iiprop=url&titles=${encodeURIComponent(title)}`;
   try {
     const res = await getHttp().requestText(api, {
-      timeoutMs: 4000,
+      timeoutMs: AUDIO_FETCH_MS,
       headers: { 'User-Agent': WIKIMEDIA_UA },
     });
     if (!res.ok) return '';
@@ -708,11 +744,18 @@ export async function fetchPronunciationAudio(url: string): Promise<Pronunciatio
 
     try {
       const targets = commonsFetchTargets(trimmed);
-      let got: Awaited<ReturnType<typeof tryFetch>> = { ok: false as const, error: 'No audio URL' };
-      for (const target of targets) {
-        if (failUntil(target)) continue;
-        got = await tryFetch(target);
-        if (got.ok) break;
+      const liveTargets = targets.filter((t) => !failUntil(t));
+      type FetchResult = Awaited<ReturnType<typeof tryFetch>>;
+      let got: FetchResult = { ok: false as const, error: 'No audio URL' };
+      if (liveTargets.length === 1) {
+        got = await tryFetch(liveTargets[0]);
+      } else if (liveTargets.length > 1) {
+        got = await firstOk<FetchResult>(
+          liveTargets.map((target) =>
+            tryFetch(target).catch((err) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) })),
+          ),
+          got,
+        );
       }
       if (!got.ok) {
         const fileName = fileNameFromCommonsUrl(trimmed);
@@ -781,6 +824,55 @@ function hostOf(url: string): string {
   } catch {
     return '';
   }
+}
+
+/**
+ * Races candidate pronunciation clip URLs in parallel (up to 3 at a time), returning the first
+ * healthy audio hit while preferring already-cached clips immediately in priority order.
+ */
+export async function fetchFirstPronunciationAudio(urls: string[]): Promise<PronunciationAudioResult> {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of Array.isArray(urls) ? urls : []) {
+    const u = canonicalAudioUrl(raw);
+    if (!u || seen.has(u) || !isAllowedAudioUrl(u)) continue;
+    seen.add(u);
+    candidates.push(u);
+  }
+  if (!candidates.length) return { ok: false as const, error: 'No audio URL' };
+
+  // Prefer memory or disk cache hits immediately in priority order before opening any network request.
+  for (const u of candidates) {
+    const mem = audioCache.get(u);
+    if (mem) return { ok: true as const, url: u, playUrl: mem, cached: true };
+    const disk = diskPlayUrl(u);
+    if (disk) {
+      rememberAudio(u, disk);
+      return { ok: true as const, url: u, playUrl: disk, cached: true };
+    }
+  }
+
+  const live = candidates.filter((u) => !failUntil(u));
+  if (!live.length) return { ok: false as const, error: 'Known missing clip' };
+
+  let lastMiss: PronunciationAudioResult = { ok: false as const, error: 'No audio URL' };
+  const fetchTagged = (u: string): Promise<PronunciationAudioResult> =>
+    fetchPronunciationAudio(u)
+      .then((r) => (r.ok ? { ...r, url: u } : r))
+      .catch((err) => ({
+        ok: false as const,
+        error: err instanceof Error ? err.message : String(err),
+      }));
+  for (let i = 0; i < live.length; i += RACE_BATCH_SIZE) {
+    const batch = live.slice(i, i + RACE_BATCH_SIZE);
+    const res: PronunciationAudioResult =
+      batch.length === 1
+        ? await fetchTagged(batch[0])
+        : await firstOk<PronunciationAudioResult>(batch.map(fetchTagged), lastMiss);
+    if (res.ok) return res;
+    lastMiss = res;
+  }
+  return lastMiss;
 }
 
 export function prefetchPronunciationUrls(urls: string[]): void {

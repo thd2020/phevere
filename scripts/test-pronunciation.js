@@ -6,6 +6,7 @@
  * Run: node scripts/test-pronunciation.js
  */
 const assert = require('assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const ts = require('typescript');
@@ -56,6 +57,54 @@ const { extractIpaFromWikitext, formatPronunciationLine } = core('pronunciation.
   assert.deepStrictEqual(shown([{ ipa: 'aˈmor', accent: 'other' }, { ipa: 'aˈmoɾ', accent: 'other' }], 'es'), ['other aˈmor', 'other aˈmoɾ']);
 }
 
+// Smart host priority ordering, accent-specific lookup, pure-JS MD5 Commons direct URL resolution, and capped recording wait.
+{
+  const { commonsDirectUploadUrl, recordedPronunciationUrls, recordedPronunciationUrlsForAccent } = core('pronunciation.ts');
+  const { RECORDING_WAIT_MS, recordingWaitMs } = core('pronounce-once.ts');
+
+  const md5 = (s) => crypto.createHash('md5').update(s, 'utf8').digest('hex');
+  for (const [raw, canonical] of [
+    ['https://commons.wikimedia.org/wiki/Special:FilePath/En-us-apple.ogg', 'En-us-apple.ogg'],
+    ['https://commons.wikimedia.org/wiki/Special:FilePath/en-uk-harbour.ogg', 'En-uk-harbour.ogg'],
+    ['https://commons.wikimedia.org/wiki/Special:Redirect/file/File:Fr-%C3%AAtre.ogg', 'Fr-être.ogg'],
+    ['https://commons.wikimedia.org/wiki/Special:FilePath/De-%C3%84pfel.ogg?download=1', 'De-Äpfel.ogg'],
+  ]) {
+    const h = md5(canonical);
+    const expected = `https://upload.wikimedia.org/wikipedia/commons/${h[0]}/${h.slice(0, 2)}/${encodeURIComponent(canonical)}`;
+    assert.strictEqual(commonsDirectUploadUrl(raw), expected, `direct upload URL for ${canonical}`);
+  }
+  assert.strictEqual(commonsDirectUploadUrl('https://api.dictionaryapi.dev/media/pronunciations/en/cat-us.mp3'), null);
+  assert.strictEqual(commonsDirectUploadUrl('https://upload.wikimedia.org/wikipedia/commons/a/ab/Test.ogg'), null);
+
+  const mixed = [
+    { ipa: 'ˈæpəl', accent: 'us', audioUrl: 'https://ssl.gstatic.com/dictionary/static/sounds/20200429/apple--_us_1.mp3' },
+    { ipa: 'ˈæpəl', accent: 'us', audioUrl: 'https://commons.wikimedia.org/wiki/Special:FilePath/En-us-apple.ogg' },
+    { ipa: 'ˈæpəl', accent: 'us', audioUrl: 'https://api.dictionaryapi.dev/media/pronunciations/en/apple-us.mp3' },
+    { ipa: 'ˈæpəl', accent: 'uk', audioUrl: 'https://ssl.gstatic.com/dictionary/static/sounds/20200429/apple--_gb_1.mp3' },
+    { ipa: 'ˈæpəl', accent: 'uk', audioUrl: 'https://upload.wikimedia.org/wikipedia/commons/1/12/En-uk-apple.ogg' },
+  ];
+  assert.deepStrictEqual(recordedPronunciationUrls(mixed), [
+    'https://api.dictionaryapi.dev/media/pronunciations/en/apple-us.mp3',
+    'https://commons.wikimedia.org/wiki/Special:FilePath/En-us-apple.ogg',
+    'https://ssl.gstatic.com/dictionary/static/sounds/20200429/apple--_us_1.mp3',
+    'https://upload.wikimedia.org/wikipedia/commons/1/12/En-uk-apple.ogg',
+    'https://ssl.gstatic.com/dictionary/static/sounds/20200429/apple--_gb_1.mp3',
+  ], 'US then UK, with fast reliable hosts ranked ahead of gstatic');
+  assert.deepStrictEqual(recordedPronunciationUrlsForAccent(mixed, 'uk'), [
+    'https://upload.wikimedia.org/wikipedia/commons/1/12/En-uk-apple.ogg',
+    'https://ssl.gstatic.com/dictionary/static/sounds/20200429/apple--_gb_1.mp3',
+  ], 'UK chip gets only UK recordings, fastest host first');
+  assert.deepStrictEqual(recordedPronunciationUrlsForAccent(mixed, 'us'), [
+    'https://api.dictionaryapi.dev/media/pronunciations/en/apple-us.mp3',
+    'https://commons.wikimedia.org/wiki/Special:FilePath/En-us-apple.ogg',
+    'https://ssl.gstatic.com/dictionary/static/sounds/20200429/apple--_us_1.mp3',
+  ], 'US chip gets only US recordings, fastest host first');
+  assert.deepStrictEqual(recordedPronunciationUrlsForAccent([{ ipa: 'x', accent: 'us', audioUrl: 'https://api.dictionaryapi.dev/a.mp3' }], 'uk'), [], 'UK chip never plays US recording');
+
+  assert.strictEqual(RECORDING_WAIT_MS, 2200, 'RECORDING_WAIT_MS lowered to 2200ms');
+  assert.ok(recordingWaitMs() >= 2200 && recordingWaitMs() <= 4000, `recordingWaitMs capped at 4000ms (${recordingWaitMs()})`);
+}
+
 // Datamuse writes ARPAbet with a trailing space, as its tags come.
 assert.strictEqual(arpabetToIpa('HH AA1 L AH0 N '), 'ˈhɑlən');
 assert.strictEqual(arpabetToIpa('OW0 P EH1 R AH0 N '), 'oʊˈpɛɹən');
@@ -70,8 +119,8 @@ assert.strictEqual(arpabetToIpa('OW0 P EH1 R AH0 N '), 'oʊˈpɛɹən');
   const runtime = core('runtime.ts');
   const { DictionaryService } = core('dictionary.ts');
   const routes = [
-    [/api\.datamuse\.com\/words\?sp=holon&md=dr/, () => fixture('datamuse-holon.json')],
-    [/api\.datamuse\.com\/words\?sp=operon&md=dr/, () => fixture('datamuse-operon.json')],
+    [/api\.datamuse\.com\/words\?sp=holon&md=d[a-z]*r/, () => fixture('datamuse-holon.json')],
+    [/api\.datamuse\.com\/words\?sp=operon&md=d[a-z]*r/, () => fixture('datamuse-operon.json')],
     [/wiktionary\.org\/api\/rest_v1\/page\/definition\/holon$/, () => fixture('wiktionary-def-holon.json')],
     [/wiktionary\.org\/w\/api\.php\?action=parse&page=holon&/, () => fixture('wiktionary-wikitext-holon.json')],
   ];
@@ -116,7 +165,7 @@ assert.strictEqual(arpabetToIpa('OW0 P EH1 R AH0 N '), 'oʊˈpɛɹən');
 
   const holon = await settle('holon');
   assert.ok(holon.definitions.some((d) => /quasiparticle/.test(d.meaning)), 'holon: senses from the fixtures');
-  assert.ok(seen.some((u) => u.includes('datamuse.com/words?sp=holon&md=dr')), 'Datamuse asked for the pronunciation');
+  assert.ok(seen.some((u) => /datamuse\.com\/words\?sp=holon&md=d[a-z]*r/.test(u)), 'Datamuse asked for the pronunciation');
   assert.deepStrictEqual(
     JSON.parse(JSON.stringify(holon.pronunciations)),
     [{ ipa: 'ˈhɑlən', accent: 'us', source: 'Datamuse' }],

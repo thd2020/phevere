@@ -3,6 +3,8 @@ import * as https from 'https';
 import fetch, { RequestInit } from 'node-fetch';
 import {
   DictionaryError,
+  WIKIMEDIA_USER_AGENT,
+  isWikimediaHost,
   withTimeout,
   type HttpClient,
   type HttpRequestInit,
@@ -12,6 +14,17 @@ import {
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const FALLBACK_WIKI_UA = 'Phevere/4.3.9 (https://github.com/thd2020/phevere)';
+
+function isWikiUrl(url: string): boolean {
+  if (typeof isWikimediaHost === 'function') return isWikimediaHost(url);
+  const m = String(url || '').match(/^[a-z]+:\/\/([^/?#]+)/i);
+  return !!m && /(^|\.)(wikipedia|wiktionary|wikidata|wikimedia|wikibooks|wikiquote|wikisource|wikiversity|wikivoyage|wikinews|mediawiki)\.org$/i.test(m[1]);
+}
+
+function wikiUserAgent(): string {
+  return WIKIMEDIA_USER_AGENT || FALLBACK_WIKI_UA;
+}
 
 /**
  * Connections are kept open between requests. Electron 28 runs Node 18, whose default agent
@@ -34,6 +47,7 @@ interface HttpResponseLike {
 }
 
 let electronNetBroken = false;
+let electronNetHealthy = false;
 let watchedApp: object | null = null;
 const utilityCrashTimes: number[] = [];
 const UTILITY_CRASH_WINDOW_MS = 30_000;
@@ -74,6 +88,7 @@ function installElectronNetHealthWatch(appObj: ElectronAppLike | undefined): voi
 
 export function _resetElectronNetHealthForTest(): void {
   electronNetBroken = false;
+  electronNetHealthy = false;
   watchedApp = null;
   utilityCrashTimes.length = 0;
 }
@@ -125,18 +140,30 @@ async function nodeFetch(
 
 async function rawFetch(url: string, options?: HttpRequestInit): Promise<HttpResponseLike> {
   const timeoutMs = options?.timeoutMs ?? 9000;
+  const wiki = isWikiUrl(url);
+  const wikiUa = wikiUserAgent();
   const headers: Record<string, string> = {
-    'User-Agent': DEFAULT_UA,
+    'User-Agent': wiki ? wikiUa : DEFAULT_UA,
+    ...(wiki ? { 'Api-User-Agent': wikiUa } : {}),
     ...(options?.headers || {}),
   };
+  if (wiki) {
+    for (const k of Object.keys(headers)) {
+      if (k.toLowerCase() === 'user-agent' && /Mozilla\/5\.0/i.test(headers[k])) {
+        delete headers[k];
+        headers['User-Agent'] = wikiUa;
+      }
+    }
+  }
   const netFetch = electronFetch();
   if (netFetch) {
+    const started = Date.now();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let electronErr: unknown = null;
     let failedInElectron = false;
     try {
-      return await withTimeout(
+      const res = await withTimeout(
         netFetch(url, {
           method: options?.method || 'GET',
           body: options?.body,
@@ -146,6 +173,8 @@ async function rawFetch(url: string, options?: HttpRequestInit): Promise<HttpRes
         timeoutMs + 500,
         `fetch ${url.slice(0, 64)}`,
       );
+      electronNetHealthy = true;
+      return res;
     } catch (error) {
       failedInElectron = true;
       electronErr = error;
@@ -153,16 +182,23 @@ async function rawFetch(url: string, options?: HttpRequestInit): Promise<HttpRes
       clearTimeout(timer);
     }
     if (failedInElectron) {
+      const elapsed = Date.now() - started;
+      const errMsg = electronErr instanceof Error ? electronErr.message : 'Unknown error';
+      const timedOut = controller.signal.aborted || /abort|timed out|timeout|network timeout/i.test(errMsg);
+      // Do not double the timeout on a blocked/slow remote host when Electron's network stack is healthy.
+      if (timedOut && electronNetHealthy) {
+        if (electronErr instanceof DictionaryError) throw electronErr;
+        throw new DictionaryError(`Request failed: ${errMsg}`, 'TIMEOUT', true);
+      }
+      const fallbackBudget = timedOut ? Math.min(timeoutMs, 2000) : Math.max(1500, timeoutMs - elapsed);
       try {
-        const res = await nodeFetch(url, options, timeoutMs, headers);
+        const res = await nodeFetch(url, options, fallbackBudget, headers);
         // Chromium's network utility process is wedged while OS networking works.
         electronNetBroken = true;
         return res;
       } catch {
         if (electronErr instanceof DictionaryError) throw electronErr;
-        const msg = electronErr instanceof Error ? electronErr.message : 'Unknown error';
-        const aborted = controller.signal.aborted || /abort|timed out|timeout|network timeout/i.test(msg);
-        throw new DictionaryError(`Request failed: ${msg}`, aborted ? 'TIMEOUT' : 'NETWORK_ERROR', true);
+        throw new DictionaryError(`Request failed: ${errMsg}`, timedOut ? 'TIMEOUT' : 'NETWORK_ERROR', true);
       }
     }
   }

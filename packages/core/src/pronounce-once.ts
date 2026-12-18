@@ -25,16 +25,16 @@ export interface RecordingSource {
  * synthetic voice speaks instead. It stretches on a slow connection with the dictionaries' round
  * trips (`budgetMs`).
  */
-export const RECORDING_WAIT_MS = 8000;
+export const RECORDING_WAIT_MS = 2200;
 
 /** The dictionaries are still out for this result, so a recording may yet arrive. */
 export function recordingPending(r: RecordingSource | null | undefined): boolean {
   return !!(r?.metadata as { pendingPronunciation?: boolean } | undefined)?.pendingPronunciation;
 }
 
-/** The wait for a recording, stretched for the dictionaries' hosts on a slow connection. */
+/** The wait for a recording, stretched modestly on a slow connection and capped at 4 s so words without clips never stall. */
 export function recordingWaitMs(): number {
-  return budgetMs(RECORDING_WAIT_MS, ['api.dictionaryapi.dev', 'en.wiktionary.org'], 2);
+  return Math.min(4000, budgetMs(RECORDING_WAIT_MS, ['api.dictionaryapi.dev', 'en.wiktionary.org'], 1));
 }
 
 /**

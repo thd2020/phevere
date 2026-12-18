@@ -17,19 +17,27 @@ import java.net.URL;
 import java.security.MessageDigest;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Bundled offline speech and recorded pronunciation clips. No system TTS dependency. */
 final class Speak {
   private static Speak inst;
   private final OfflineSpeech offline;
   private final ExecutorService synthesis = Executors.newSingleThreadExecutor();
-  private final ExecutorService prefetcher = Executors.newSingleThreadExecutor();
+  /** Dedicated executor for user-initiated clip downloads so background prefetch never blocks playUrl. */
+  private final ExecutorService playExecutor = Executors.newSingleThreadExecutor();
+  private final ExecutorService prefetcher = Executors.newFixedThreadPool(2);
   private final Context context;
   private final Handler main = new Handler(Looper.getMainLooper());
   private File speechFile;
   interface Completion { void finish(String error); }
   private Completion pendingDone;
-  private volatile int gen;
+  /**
+   * Monotonic playback sequence incremented on every stop(), playUrl(), speak(), and speakIpa().
+   * Every async step verifies seq == playSeq.get() before synthesizing or starting MediaPlayer,
+   * preventing races or mechanical+human voice overlap across BridgeRouter's thread pool.
+   */
+  private final AtomicLong playSeq = new AtomicLong(0);
   private MediaPlayer player;
   /**
    * When the current player started making sound (uptime milliseconds), or 0 before it starts. A
@@ -63,22 +71,24 @@ final class Speak {
   }
 
   void speak(String text, String lang, float rate, boolean phonemes, Completion done) {
+    final long seq = playSeq.incrementAndGet();
     interrupt();
     pendingDone = done;
-    final int token = ++gen;
     if (text == null || text.trim().isEmpty()) { fireDone(); return; }
+    final int fileTag = (int) (seq & 0x7fffffff);
     synthesis.execute(() -> {
-      if (token != gen) return;
+      if (seq != playSeq.get()) return;
       try {
-        File wave = offline.synthesize(text, lang, clampRate(rate), token, phonemes);
+        File wave = offline.synthesize(text, lang, clampRate(rate), fileTag, phonemes);
+        if (seq != playSeq.get()) { wave.delete(); return; }
         main.post(() -> {
-          if (token != gen) { wave.delete(); return; }
+          if (seq != playSeq.get()) { wave.delete(); return; }
           speechFile = wave;
-          startPlayer(wave.getAbsolutePath(), 1f, token);
+          startPlayer(wave.getAbsolutePath(), 1f, seq);
         });
       } catch (Exception | LinkageError error) {
         main.post(() -> {
-          if (token == gen) finish("Could not play pronunciation.");
+          if (seq == playSeq.get()) finish("Could not play pronunciation.");
         });
       }
     });
@@ -90,29 +100,32 @@ final class Speak {
    * sounds like its own pronunciation.
    */
   void speakIpa(String kokoro, int speaker, String espeak, String lang, float rate, Completion done) {
+    final long seq = playSeq.incrementAndGet();
     interrupt();
     pendingDone = done;
-    final int token = ++gen;
+    final int fileTag = (int) (seq & 0x7fffffff);
     synthesis.execute(() -> {
-      if (token != gen) return;
+      if (seq != playSeq.get()) return;
       File wave;
       try {
-        wave = offline.synthesizeKokoroIpa(kokoro, speaker, clampRate(rate), token);
+        wave = offline.synthesizeKokoroIpa(kokoro, speaker, clampRate(rate), fileTag);
       } catch (Exception | LinkageError neuralError) {
+        if (seq != playSeq.get()) return;
         try {
-          wave = offline.synthesize(espeak, lang, clampRate(rate), token, true);
+          wave = offline.synthesize(espeak, lang, clampRate(rate), fileTag, true);
         } catch (Exception | LinkageError error) {
           main.post(() -> {
-            if (token == gen) finish("Could not play pronunciation.");
+            if (seq == playSeq.get()) finish("Could not play pronunciation.");
           });
           return;
         }
       }
       final File ready = wave;
+      if (seq != playSeq.get()) { ready.delete(); return; }
       main.post(() -> {
-        if (token != gen) { ready.delete(); return; }
+        if (seq != playSeq.get()) { ready.delete(); return; }
         speechFile = ready;
-        startPlayer(ready.getAbsolutePath(), 1f, token);
+        startPlayer(ready.getAbsolutePath(), 1f, seq);
       });
     });
   }
@@ -144,12 +157,13 @@ final class Speak {
     File dest = clipFile(url);
     if (dest == null) return null;
     if (dest.isFile() && dest.length() > 0) return dest;
-    File tmp = new File(dest.getPath() + ".part");
+    File tmp = new File(dest.getPath() + "." + Thread.currentThread().getId() + "." + System.nanoTime() + ".part");
     HttpURLConnection conn = null;
     try {
       conn = (HttpURLConnection) new URL(url).openConnection();
-      conn.setConnectTimeout(8000);
-      conn.setReadTimeout(12000);
+      conn.setConnectTimeout(3500);
+      conn.setReadTimeout(5000);
+      conn.setInstanceFollowRedirects(true);
       conn.setRequestProperty("User-Agent", "Phevere/4 (https://github.com/thd2020/phevere)");
       if (conn.getResponseCode() != 200) return null;
       try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
@@ -157,7 +171,9 @@ final class Speak {
         int n;
         while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
       }
-      if (tmp.length() == 0 || !tmp.renameTo(dest)) { tmp.delete(); return null; }
+      if (tmp.length() == 0) { tmp.delete(); return null; }
+      if (dest.isFile() && dest.length() > 0) { tmp.delete(); return dest; }
+      if (!tmp.renameTo(dest)) { tmp.delete(); return dest.isFile() && dest.length() > 0 ? dest : null; }
       return dest;
     } catch (Exception e) {
       tmp.delete();
@@ -167,7 +183,7 @@ final class Speak {
     }
   }
 
-  /** Fetch clips ahead of a press (after a lookup), one at a time, off the main thread. */
+  /** Fetch clips ahead of a press (after a lookup) on the background prefetcher pool. */
   void prefetch(java.util.List<String> urls) {
     for (String url : urls) {
       if (url == null || !url.startsWith("http")) continue;
@@ -176,29 +192,37 @@ final class Speak {
   }
 
   void playUrl(String url, float rate, Completion done) {
+    final long seq = playSeq.incrementAndGet();
     interrupt();
     pendingDone = done;
-    final int token = ++gen;
     if (url == null || url.isEmpty()) {
       finish("No recording available.");
       return;
     }
     File cached = clipFile(url);
     if (cached != null && cached.isFile() && cached.length() > 0) {
-      startPlayer(cached.getAbsolutePath(), rate, token);
+      startPlayer(cached.getAbsolutePath(), rate, seq);
       return;
     }
-    // Not cached yet: download first (it is played from the file and kept), or stream if that fails.
-    prefetcher.execute(() -> {
+    // Not cached yet: download on dedicated playExecutor so prefetch never blocks playback.
+    // Reject immediately if download fails rather than passing a dead URL into a 20 s MediaPlayer timeout.
+    playExecutor.execute(() -> {
+      if (seq != playSeq.get()) return;
       File file = fetchClip(url);
+      if (seq != playSeq.get()) return;
       main.post(() -> {
-        if (token != gen) return;
-        startPlayer(file != null ? file.getAbsolutePath() : url, rate, token);
+        if (seq != playSeq.get()) return;
+        if (file == null || !file.isFile() || file.length() == 0) {
+          finish("Could not download pronunciation recording.");
+          return;
+        }
+        startPlayer(file.getAbsolutePath(), rate, seq);
       });
     });
   }
 
-  private void startPlayer(String url, float rate, int token) {
+  private void startPlayer(String path, float rate, long seq) {
+    if (seq != playSeq.get()) return;
     try {
       startedAt = 0;
       player = new MediaPlayer();
@@ -206,9 +230,12 @@ final class Speak {
           .setUsage(AudioAttributes.USAGE_MEDIA)
           .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
           .build());
-      player.setDataSource(url);
+      player.setDataSource(path);
       player.setOnPreparedListener(mp -> {
-        if (token != gen) return;
+        if (seq != playSeq.get()) {
+          try { mp.release(); } catch (Exception ignored) {}
+          return;
+        }
         try {
           if (Build.VERSION.SDK_INT >= 23) {
             mp.setPlaybackParams(mp.getPlaybackParams().setSpeed(clampRate(rate)));
@@ -222,10 +249,10 @@ final class Speak {
         catch (Exception e) { stopMedia(); finish("Could not start pronunciation recording."); }
       });
       player.setOnCompletionListener(mp -> {
-        if (token == gen) { stopMedia(); fireDone(); }
+        if (seq == playSeq.get()) { stopMedia(); fireDone(); }
       });
       player.setOnErrorListener((mp, what, extra) -> {
-        if (token != gen) return true;
+        if (seq != playSeq.get()) return true;
         boolean heard = heard();
         stopMedia();
         if (heard) fireDone();
@@ -235,14 +262,12 @@ final class Speak {
       player.prepareAsync();
       final MediaPlayer preparing = player;
       main.postDelayed(() -> {
-        if (token != gen || player != preparing || pendingDone == null || player.isPlaying()) return;
-        // Still loading after 20 s: an error, so the page can try the next clip. A clip that
-        // started and then stalled has been heard: it ends there.
+        if (seq != playSeq.get() || player != preparing || pendingDone == null || player.isPlaying()) return;
         boolean heard = heard();
         stopMedia();
         if (heard) fireDone();
         else finish("Pronunciation recording timed out.");
-      }, 20000);
+      }, 8000);
     } catch (Exception e) {
       stopMedia();
       finish("Could not load pronunciation recording.");
@@ -254,8 +279,14 @@ final class Speak {
   }
 
   void stop() {
-    interrupt();
-    gen++;
+    final long seq = playSeq.incrementAndGet();
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      interrupt();
+    } else {
+      main.post(() -> {
+        if (seq == playSeq.get()) interrupt();
+      });
+    }
   }
 
   private void interrupt() {

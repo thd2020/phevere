@@ -334,8 +334,9 @@ export interface SpeakRequest {
   lang?: string;
 }
 
-/** WAV bytes for a request, following the phone's rules. */
-export async function synthesize(req: SpeakRequest): Promise<Uint8Array> {
+/** WAV bytes for a request, following the phone's rules. Pass `signal` to cancel queued synthesis. */
+export async function synthesize(req: SpeakRequest, signal?: AbortSignal): Promise<Uint8Array> {
+  if (signal?.aborted) throw cancelledError();
   const prefs = getAudioPrefs();
   const speed = prefs.speed;
   const ipa = String(req.ipa || '').trim();
@@ -351,20 +352,23 @@ export async function synthesize(req: SpeakRequest): Promise<Uint8Array> {
           { engine: 'kokoro-ipa', text: kokoro, speaker: gb ? 20 : 0, speed, model: { dir: installDir(variant), file: variant.model } },
           30000,
           'ipa',
+          signal,
         );
       } catch (err) {
+        if (isCancelled(err)) throw err;
         log.warn('speech', 'neural IPA voice failed; using eSpeak', { err: String(err) });
       }
     }
+    if (signal?.aborted) throw cancelledError();
     const phonemes = ipaToEspeakPhonemes(ipa);
     if (!phonemes) throw new Error('Cannot speak this IPA');
-    return runWorker({ engine: 'espeak', text: `[[${phonemes}]]`, voice: gb ? 'en-gb' : 'en-us', speed }, 15000);
+    return runWorker({ engine: 'espeak', text: `[[${phonemes}]]`, voice: gb ? 'en-gb' : 'en-us', speed }, 15000, 'main', signal);
   }
   // NFKC folds styled letters to plain ones (mathematical italic 𝜓 to ψ, full-width Ａ to A), which
   // the voices know by name; eSpeak would otherwise spell out the code point.
   const text = String(req.text || '').normalize('NFKC').trim().slice(0, 500);
   if (!text) throw new Error('Nothing to speak');
-  return synthesizeText(text, req.lang);
+  return synthesizeText(text, req.lang, signal);
 }
 
 /**
@@ -403,12 +407,18 @@ function synthesizeText(
 /**
  * Loads the neural voice in the worker before anyone presses a speaker. The first load
  * and run take about 4 s on a desktop CPU, which otherwise lands on top of the first
- * sentence. Called when a translation is shown; it runs once per worker and voice.
+ * sentence or fallback word. Safe to call on startup, first lookup, or review entry;
+ * runs once per worker and installed neural voice (`compact`/`full`).
  */
 const warmedWorkers = new WeakMap<UtilityProcess, string>();
 export function warmSpeech(): void {
-  const variant = VARIANTS.find((v) => v.id === getAudioPrefs().voice);
-  if (!variant || !isInstalled(variant.id) || !neuralSupported()) return;
+  let variant: Variant | undefined;
+  try {
+    variant = VARIANTS.find((v) => v.id === getAudioPrefs().voice);
+    if (!variant || !isInstalled(variant.id) || !neuralSupported()) return;
+  } catch {
+    return;
+  }
   let w: UtilityProcess;
   try {
     w = ensureWorker('main');
@@ -417,7 +427,9 @@ export function warmSpeech(): void {
   }
   if (warmedWorkers.get(w) === variant.id) return;
   warmedWorkers.set(w, variant.id);
+  const voiceId = variant.id;
   runWorker({ engine: 'kokoro-warm', model: { dir: installDir(variant), file: variant.model } }, 60000).catch((err) => {
+    if (warmedWorkers.get(w) === voiceId) warmedWorkers.delete(w);
     log.warn('speech', 'neural voice warm-up failed', { err: String(err) });
   });
 }
