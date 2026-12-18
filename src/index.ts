@@ -1,5 +1,5 @@
 import './platform/configure-core';
-import { app, BrowserWindow, ipcMain, screen, globalShortcut, shell, Tray, Menu, nativeImage, dialog, nativeTheme, Notification } from 'electron';
+import { app, BrowserWindow, ipcMain, screen, globalShortcut, shell, Tray, Menu, nativeImage, dialog, nativeTheme, Notification, session, powerMonitor } from 'electron';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -35,7 +35,7 @@ import { isAcceleratorPhysicallyHeld, isPrimaryMouseDown, primaryMousePressedSin
 import { getForegroundWindowBoundsDip } from './services/foreground-window';
 import { getNowPlaying, formatNowPlayingQuery } from './services/media-session';
 import { probeTrayHost, watchTrayHost, linuxSessionInfo } from './services/linux-tray-host';
-import { speakIpa, cancelIpaSpeak, fetchPronunciationAudio, prefetchPronunciationUrls, installPronunciationAudioProtocol } from './services/ipa-speak';
+import { speakIpa, cancelIpaSpeak, fetchPronunciationAudio, fetchFirstPronunciationAudio, prefetchPronunciationUrls, installPronunciationAudioProtocol } from './services/ipa-speak';
 import {
   getAudioPrefs,
   setAudioPrefs,
@@ -54,6 +54,8 @@ import {
   type VoiceId,
 } from './services/speech';
 import {
+  WIKIMEDIA_USER_AGENT,
+  getHttp,
   fetchSenseImages,
   prefetchSenseImages,
   recordedPronunciationUrls,
@@ -75,6 +77,9 @@ import {
   subscribeWordbook,
   unsubscribeWordbook,
   vocabPayloadFromResult,
+  lookupSettled,
+  getSyncedReviewGoal,
+  setSyncedReviewGoal,
   examplesFromResult,
   synonymsFromResult,
   antonymsFromResult,
@@ -408,19 +413,76 @@ function hoverYieldsToSelection(point?: { x: number; y: number } | null): boolea
   return hoverLookup.isHeldBySelection();
 }
 
+type DesktopNotifyTarget =
+  | { type: 'settings'; section: string }
+  | { type: 'clipboard-ocr' }
+  | { type: 'main' };
+
+let lastBalloonTarget: DesktopNotifyTarget | null = null;
+let lastBalloonClearTimer: ReturnType<typeof setTimeout> | null = null;
+const activeNotifications = new Set<Notification>();
+
+function defaultNotifyTarget(kind: NotificationKind | null): DesktopNotifyTarget {
+  if (kind === 'updates') return { type: 'settings', section: 'about' };
+  if (kind === 'clipboardImage') return { type: 'clipboard-ocr' };
+  if (kind === 'hoverToggle') return { type: 'settings', section: 'capture' };
+  return { type: 'main' };
+}
+
+function handleDesktopNotificationClick(target?: DesktopNotifyTarget | null): void {
+  const resolved = target || { type: 'main' };
+  try {
+    if (resolved.type === 'settings') {
+      createSettingsWindow(resolved.section);
+      return;
+    }
+    if (resolved.type === 'clipboard-ocr') {
+      if (hasClipboardImage()) void ocrClipboardImage();
+      else createSettingsWindow('capture');
+      return;
+    }
+    showOrRestoreMainWindow();
+  } catch (err) {
+    log.warn('main', 'Notification click redirect failed', { err: String(err) });
+  }
+}
+
 /** Windows tray balloon; macOS / Linux Notification (displayBalloon is Win32-only). */
 /** A null kind always shows: it answers a shortcut that could not do its job. */
-function notifyUser(content: string, kind: NotificationKind | null, title = 'Phevere'): void {
+function notifyUser(
+  content: string,
+  kind: NotificationKind | null,
+  title = 'Phevere',
+  target?: DesktopNotifyTarget,
+): void {
   if (kind && !loadNotificationPrefs()[kind]) return;
+  const resolvedTarget = target ?? defaultNotifyTarget(kind);
   try {
     if (process.platform === 'win32') {
       if (tray && !tray.isDestroyed()) {
+        lastBalloonTarget = resolvedTarget;
+        if (lastBalloonClearTimer) clearTimeout(lastBalloonClearTimer);
+        lastBalloonClearTimer = setTimeout(() => {
+          lastBalloonTarget = null;
+          lastBalloonClearTimer = null;
+        }, 60_000);
+        lastBalloonClearTimer.unref?.();
         tray.displayBalloon?.({ title, content });
       }
       return;
     }
     if (Notification.isSupported()) {
-      new Notification({ title, body: content }).show();
+      const n = new Notification({ title, body: content });
+      activeNotifications.add(n);
+      const cleanup = () => activeNotifications.delete(n);
+      n.on('click', () => {
+        cleanup();
+        handleDesktopNotificationClick(resolvedTarget);
+      });
+      n.on('close', cleanup);
+      n.on('failed', cleanup);
+      setTimeout(cleanup, 60_000).unref?.();
+      n.show();
     }
   } catch {
     /* optional */
@@ -868,7 +930,7 @@ async function runQuickReplace(): Promise<void> {
     if (!text) return;
     const hit = await dictionaryService.translateText(text, quickPrefs.to, quickPrefs.from, loadTranslationPrefs().provider);
     if (!hit?.text) {
-      notifyUser(t('main.notify.translateFailed'), null);
+      notifyUser(t('main.notify.translateFailed'), null, 'Phevere', { type: 'settings', section: 'sources' });
       return;
     }
     clipboardService.pauseFor(2000);
@@ -1237,6 +1299,9 @@ function showOrRestoreMainWindow(): void {
   } catch {
     /* ignore */
   }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
   if (!mainWindow.isVisible()) {
     mainWindow.show();
   }
@@ -1447,6 +1512,14 @@ async function quitPhevere(): Promise<void> {
     /* ignore */
   }
 
+  // Flush pending review/progress sync before closing SQLite so other devices see finished turns.
+  await bounded(accountService.flushSync(2500).catch((): undefined => undefined), 2800);
+  try {
+    accountService.disposeAccount();
+  } catch {
+    /* ignore */
+  }
+
   // UIA join() used to block the main thread 10s+ (Promise.race never fired) and ghost the tray.
   await Promise.allSettled([
     bounded(stopSelectionMonitoring().catch((): undefined => undefined), 800),
@@ -1561,6 +1634,24 @@ function createTray(): void {
     if (ignoreNextClick) return;
     showOrRestoreMainWindow();
   });
+  tray.on('balloon-click', () => {
+    const target = lastBalloonTarget;
+    lastBalloonTarget = null;
+    if (lastBalloonClearTimer) {
+      clearTimeout(lastBalloonClearTimer);
+      lastBalloonClearTimer = null;
+    }
+    handleDesktopNotificationClick(target);
+  });
+  tray.on('balloon-closed', () => {
+    if (!lastBalloonTarget) return;
+    if (lastBalloonClearTimer) clearTimeout(lastBalloonClearTimer);
+    lastBalloonClearTimer = setTimeout(() => {
+      lastBalloonTarget = null;
+      lastBalloonClearTimer = null;
+    }, 2000);
+    lastBalloonClearTimer.unref?.();
+  });
   if (process.platform !== 'darwin') {
     tray.setContextMenu(buildTrayContextMenu());
   }
@@ -1613,12 +1704,12 @@ async function initTray(): Promise<void> {
       const xembedHidden = session.sessionType === 'wayland' || /gnome/i.test(session.desktop);
       if (!xembedHidden) return;
       try {
-        if (Notification.isSupported()) {
-          new Notification({
-            title: 'Phevere',
-            body: t(/gnome/i.test(session.desktop) ? 'main.notify.noTray.gnome' : 'main.notify.noTray'),
-          }).show();
-        }
+        notifyUser(
+          t(/gnome/i.test(session.desktop) ? 'main.notify.noTray.gnome' : 'main.notify.noTray'),
+          null,
+          'Phevere',
+          { type: 'main' },
+        );
       } catch {
         /* optional */
       }
@@ -1627,7 +1718,7 @@ async function initTray(): Promise<void> {
 }
 
 // Open custom wiki window in standalone web window (not inside dictionary popup)
-ipcMain.on('open-wiki', (_e, term: string) => {
+ipcMain.on('open-wiki', (_e, term: string, language?: string) => {
   try {
     if (!term || typeof term !== 'string' || term.trim().length === 0) {
       log.warn('main', 'Invalid Wikipedia term', { term: String(term) });
@@ -1635,8 +1726,9 @@ ipcMain.on('open-wiki', (_e, term: string) => {
     }
 
     const cleanTerm = term.trim();
-    const url = `https://en.wikipedia.org/wiki/${encodeURIComponent(cleanTerm)}`;
-    log.info('main', 'Open Wikipedia', { term: cleanTerm });
+    const lang = typeof language === 'string' && /^[a-z]{2,3}$/i.test(language.trim()) ? language.trim().toLowerCase() : 'en';
+    const url = `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(cleanTerm.replace(/ /g, '_'))}`;
+    log.info('main', 'Open Wikipedia', { term: cleanTerm, lang });
     createWebWindow(url);
   } catch (error) {
     log.error('main', 'Error opening Wikipedia', { err: String(error) });
@@ -2749,7 +2841,7 @@ async function ocrClipboardImage(): Promise<void> {
   if (ocrScanInFlight) return;
   if (!hasClipboardImage()) {
     log.info('main', 'No clipboard image to OCR');
-    notifyUser(clipboardOcrHint(), null);
+    notifyUser(clipboardOcrHint(), null, 'Phevere', { type: 'settings', section: 'capture' });
     return;
   }
   ocrScanInFlight = true;
@@ -2765,7 +2857,7 @@ async function ocrClipboardImage(): Promise<void> {
     if (!img) {
       closeWorkProgress();
       log.info('main', 'No clipboard image to OCR');
-      notifyUser(clipboardOcrHint(), null);
+      notifyUser(clipboardOcrHint(), null, 'Phevere', { type: 'settings', section: 'capture' });
       return;
     }
     const seq = getClipboardSequenceNumber();
@@ -3422,13 +3514,22 @@ ipcMain.handle('speech-cancel-download', (_event, id: VoiceId) => {
   cancelVoiceDownload(id);
   return { voices: listVoices(), selected: getAudioPrefs().voice };
 });
-ipcMain.handle('speech-synthesize', async (_event, req: SpeakRequest) => {
+const singleSpeechAborts = new Map<number, AbortController>();
+ipcMain.handle('speech-synthesize', async (event, req: SpeakRequest) => {
+  const owner = trackSpeechOwner(event.sender);
+  const prev = singleSpeechAborts.get(owner);
+  if (prev) prev.abort();
+  const ctl = new AbortController();
+  singleSpeechAborts.set(owner, ctl);
   try {
-    const wav = await synthesize(req || {});
+    const wav = await synthesize(req || {}, ctl.signal);
     return { ok: true as const, dataUrl: `data:audio/wav;base64,${Buffer.from(wav).toString('base64')}` };
   } catch (error) {
+    if (isCancelled(error)) return { ok: false as const, cancelled: true, error: 'cancelled' };
     log.warn('main', 'speech-synthesize failed', { err: String(error) });
     return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    if (singleSpeechAborts.get(owner) === ctl) singleSpeechAborts.delete(owner);
   }
 });
 // Long text: the renderer pulls sentence chunks one at a time (see startSpeechStream).
@@ -3437,7 +3538,14 @@ function trackSpeechOwner(sender: Electron.WebContents): number {
   const id = sender.id;
   if (!speechOwners.has(sender)) {
     speechOwners.add(sender);
-    sender.once('destroyed', () => stopSpeech(id));
+    sender.once('destroyed', () => {
+      const ctl = singleSpeechAborts.get(id);
+      if (ctl) {
+        ctl.abort();
+        singleSpeechAborts.delete(id);
+      }
+      stopSpeech(id);
+    });
   }
   return id;
 }
@@ -3459,6 +3567,11 @@ ipcMain.handle('speech-stream-chunk', async (_event, req: { id: number; index: n
   }
 });
 ipcMain.handle('speech-stop', (event) => {
+  const ctl = singleSpeechAborts.get(event.sender.id);
+  if (ctl) {
+    ctl.abort();
+    singleSpeechAborts.delete(event.sender.id);
+  }
   stopSpeech(event.sender.id);
   return { ok: true as const };
 });
@@ -3489,14 +3602,19 @@ ipcMain.handle('fetch-pronunciation-audio', async (_event, url: string) => {
   return fetchPronunciationAudio(String(url || ''));
 });
 
+ipcMain.handle('fetch-first-pronunciation-audio', async (_event, urls: string[]) => {
+  return fetchFirstPronunciationAudio(Array.isArray(urls) ? urls.map(String) : []);
+});
+
 /**
  * A word's recorded clips for Learn and the word lists. A press before the word's lookup has its
  * pronunciation data waits for it (`awaitRecordings`) instead of settling for the synthetic voice.
  */
 ipcMain.handle('dictionary-recordings', async (_event, word: string) => {
+  warmSpeech();
   const translationProvider = parseTranslationProvider(loadTranslationPrefs().provider);
   const urls = await awaitRecordings((onUpdate) =>
-    dictionaryService.lookup(String(word || ''), 'auto', undefined, { translationProvider, onUpdate }),
+    dictionaryService.lookup(String(word || ''), 'auto', undefined, { translationProvider, skipEtymology: true, onUpdate }),
   );
   prefetchPronunciationUrls(urls);
   return urls;
@@ -3504,8 +3622,8 @@ ipcMain.handle('dictionary-recordings', async (_event, word: string) => {
 
 ipcMain.handle('dictionary-lookup', async (event, text: string, targetLanguage: string = 'auto', enabledSources?: string[], lookupOpts?: { translationProvider?: string; sourceLanguage?: string }) => {
   const t0 = Date.now();
-  // A phrase opens the Translation tab, whose speakers use the neural voice when one is chosen.
-  if (/\S\s+\S|[㐀-鿿]{2}/.test(String(text || ''))) warmSpeech();
+  // Warm the neural voice worker early so any spoken fallback starts immediately.
+  warmSpeech();
   const translationProvider = parseTranslationProvider(
     lookupOpts?.translationProvider ?? loadTranslationPrefs().provider,
   );
@@ -3998,6 +4116,12 @@ ipcMain.handle('vocab-review', async (_e, id: string, grade: 1 | 2 | 3 | 4, deta
   return vocabStore.reviewVocab(id, grade, Date.now(), answerDetailsFrom(details));
 });
 ipcMain.handle('vocab-history', async () => listAnswerHistory());
+ipcMain.handle('review-goal-get', async () => getSyncedReviewGoal());
+ipcMain.handle('review-goal-set', async (_e, goal: number) => {
+  const n = Math.max(1, Math.min(200, Math.round(Number(goal) || 10)));
+  await setSyncedReviewGoal(n);
+  return { goal: n };
+});
 ipcMain.on('vocab-refresh', (_e, lemma: string) => refreshVocabEntry(String(lemma || '')));
 // A destructive step asks first, in the system's own dialog like the import questions.
 ipcMain.handle('vocab-confirm', async (e, ask: { message?: unknown; detail?: unknown; confirm?: unknown }) => {
@@ -4042,9 +4166,41 @@ ipcMain.handle('wordbook-known', async (_e, lemma: string, known: boolean, bookI
 /** Looks a book word up for its quiz and caches the meaning; null when offline. */
 async function lookupBookWord(lemma: string): Promise<vocabStore.VocabAddInput | null> {
   try {
-    const result = await dictionaryService.lookup(lemma, 'auto');
-    const payload = vocabPayloadFromResult(result, lemma);
-    await cacheBookWordMeaning(lemma, { definition: payload.definition, reading: payload.reading, partOfSpeech: payload.partOfSpeech });
+    let settleResolve: ((r: any) => void) | null = null;
+    const settledPromise = new Promise<any>((resolve) => {
+      settleResolve = resolve;
+    });
+    let latest: any = null;
+    const result = await dictionaryService.lookup(lemma, 'auto', undefined, {
+      skipEtymology: true,
+      onUpdate: (updated) => {
+        latest = updated;
+        if (lookupSettled(updated)) {
+          settleResolve?.(updated);
+          settleResolve = null;
+          const p = vocabPayloadFromResult(updated, lemma);
+          void cacheBookWordMeaning(
+            lemma,
+            { definition: p.definition, reading: p.reading, partOfSpeech: p.partOfSpeech },
+            { replace: true },
+          ).catch((): undefined => undefined);
+        }
+      },
+    });
+    let best = latest && lookupSettled(latest) ? latest : result;
+    if (!lookupSettled(best)) {
+      const waited = await Promise.race([
+        settledPromise,
+        new Promise<null>((r) => setTimeout(() => r(null), 2500)),
+      ]);
+      if (waited) best = waited;
+    }
+    const payload = vocabPayloadFromResult(best, lemma);
+    await cacheBookWordMeaning(
+      lemma,
+      { definition: payload.definition, reading: payload.reading, partOfSpeech: payload.partOfSpeech },
+      { replace: lookupSettled(best) },
+    );
     return payload;
   } catch (error) {
     log.warn('main', 'wordbook lookup failed', { lemma, err: String(error) });
@@ -4279,6 +4435,35 @@ ipcMain.handle('wikipedia-search', async (event, term: string, language: string 
   }
 });
 
+ipcMain.handle('wikipedia-fetch-article-html', async (_event, title: string, language: string = 'en') => {
+  try {
+    const safeLang = /^[a-z]{2,12}(?:-[a-z0-9]{2,10})*$/i.test(String(language || '')) ? String(language).toLowerCase() : 'en';
+    return await wikipediaService.fetchArticleHtml(title, safeLang);
+  } catch (error) {
+    log.error('main', 'Wikipedia article HTML failed', { err: String(error) });
+    throw error;
+  }
+});
+
+ipcMain.handle('dictionary-fetch-image-bytes', async (_event, url: string, timeoutMs = 15_000) => {
+  const raw = String(url || '').trim();
+  if (!/^https:\/\//i.test(raw)) return { ok: false as const };
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || /^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(':')) {
+      return { ok: false as const };
+    }
+    const res = await getHttp().requestBytes(raw, { timeoutMs: Math.min(30_000, Math.max(3_000, Number(timeoutMs) || 15_000)) });
+    if (!res.ok || !res.bytes?.byteLength || res.bytes.byteLength > 5_000_000) return { ok: false as const };
+    const contentType = (res.contentType || 'image/jpeg').split(';')[0].trim();
+    if (!/^image\//i.test(contentType)) return { ok: false as const };
+    return { ok: true as const, bytes: res.bytes, contentType };
+  } catch {
+    return { ok: false as const };
+  }
+});
+
 ipcMain.handle('wikipedia-get-random', async (event, language: string = 'en') => {
   try {
     return await wikipediaService.getRandomArticle(language);
@@ -4469,6 +4654,7 @@ app.on('ready', () => {
   applyDockIcon();
   installDarwinAppMenu();
   log.info('main', 'App ready');
+  installWikimediaUserAgentHeaders();
   installPronunciationAudioProtocol();
   monitorSettings = loadMonitorSettings();
   createMainWindow();
@@ -4484,11 +4670,30 @@ app.on('ready', () => {
     onState: (state) => broadcastToWindows('account-state', state),
     onNotebookChanged: () => broadcastToWindows('vocab-updated', { id: '', lemma: '' }),
   });
+  let lastResumeSyncAt = 0;
+  const syncOnForeground = () => {
+    const now = Date.now();
+    if (now - lastResumeSyncAt < 20_000) return;
+    lastResumeSyncAt = now;
+    void accountService.syncNow().catch((): void => undefined);
+  };
+  app.on('browser-window-focus', (_e, win) => {
+    if (win && win === mainWindow) syncOnForeground();
+  });
+  try {
+    powerMonitor.on('resume', () => {
+      lastResumeSyncAt = 0;
+      syncOnForeground();
+    });
+  } catch {
+    /* optional */
+  }
   void getLocalDb()
     .then(async () => {
       log.info('main', 'Local SQLite (vocab + offline dict) ready');
       startVocabEnricher();
       await syncOfflinePacks();
+      warmSpeech();
     })
     .catch((err) => log.warn('main', 'Local DB init failed', { err: String(err) }));
   // Warm RapidOCR models in the background so Ctrl+Shift+O is responsive.
@@ -4564,9 +4769,11 @@ ipcMain.on('open-full-lookup', (_event, term: string, lang?: string) => {
 });
 
 // New popup functionality handlers
-ipcMain.on('search-wikipedia', (event, term: string) => {
-  // Route to in-app web window or later embed panel; keep simple redirect working
-  const url = `https://en.wikipedia.org/wiki/${encodeURIComponent(term)}`;
+ipcMain.on('search-wikipedia', (_event, term: string, language?: string) => {
+  const cleanTerm = String(term || '').trim();
+  if (!cleanTerm) return;
+  const lang = typeof language === 'string' && /^[a-z]{2,3}$/i.test(language.trim()) ? language.trim().toLowerCase() : 'en';
+  const url = `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(cleanTerm.replace(/ /g, '_'))}`;
   createWebWindow(url);
 });
 
@@ -4757,6 +4964,35 @@ app.on('quit', () => {
   log.info('main', 'Quit');
 });
 
+const WIKIMEDIA_URL_FILTER = {
+  urls: [
+    'https://*.wikipedia.org/*',
+    'https://*.wikimedia.org/*',
+    'https://*.wiktionary.org/*',
+    'https://*.wikidata.org/*',
+  ],
+};
+
+function installWikimediaUserAgentHeaders(): void {
+  const apply = (ses: Electron.Session) => {
+    try {
+      ses.webRequest.onBeforeSendHeaders(WIKIMEDIA_URL_FILTER, (details, callback) => {
+        const headers = { ...details.requestHeaders };
+        for (const k of Object.keys(headers)) {
+          if (k.toLowerCase() === 'user-agent' || k.toLowerCase() === 'api-user-agent') delete headers[k];
+        }
+        headers['User-Agent'] = WIKIMEDIA_USER_AGENT;
+        headers['Api-User-Agent'] = WIKIMEDIA_USER_AGENT;
+        callback({ requestHeaders: headers });
+      });
+    } catch (err) {
+      log.warn('main', 'Could not install Wikimedia UA filter', { err: String(err) });
+    }
+  };
+  apply(session.defaultSession);
+  apply(session.fromPartition('persist:wikipedia'));
+}
+
 // Function to open a URL in a new window
 const openWebWindows: { [url: string]: BrowserWindow | null } = {};
 
@@ -4764,6 +5000,8 @@ function createWebWindow(url: string): void {
   // Do not de-duplicate by URL; users may search/open different targets rapidly
   // Use a per-URL map only to focus existing if identical URL is requested twice in a row
   if (openWebWindows[url] && !openWebWindows[url].isDestroyed()) {
+    if (openWebWindows[url].isMinimized()) openWebWindows[url].restore();
+    openWebWindows[url].show();
     openWebWindows[url].focus();
     return;
   }
@@ -4772,10 +5010,10 @@ function createWebWindow(url: string): void {
     width: 1024,
     height: 768,
     show: false,
-    parent: mainWindow || undefined,
     webPreferences: {
       // Hover lookup only (web-window-preload.ts); the page gets no API.
       preload: WEB_WINDOW_PRELOAD_WEBPACK_ENTRY,
+      partition: /wikipedia\.org|wikimedia\.org|wiktionary\.org/i.test(url) ? 'persist:wikipedia' : undefined,
       nodeIntegration: false,
       contextIsolation: true,
     },
@@ -4785,9 +5023,19 @@ function createWebWindow(url: string): void {
 
   openWebWindows[url] = webWindow;
 
-  webWindow.once('ready-to-show', () => {
-    if (webWindow && !webWindow.isDestroyed()) webWindow.show();
+  let shown = false;
+  const reveal = () => {
+    if (shown || !webWindow || webWindow.isDestroyed()) return;
+    shown = true;
+    webWindow.show();
+  };
+  webWindow.once('ready-to-show', reveal);
+  webWindow.webContents.on('did-fail-load', (_ev, code, desc, validatedURL, isMainFrame) => {
+    if (!isMainFrame || code === -3) return;
+    log.warn('main', 'Web window load failed', { code, desc, url: validatedURL });
+    reveal();
   });
+  setTimeout(reveal, 2500).unref?.();
 
   webWindow.on('focus', () => {
     if (webWindow && !webWindow.isDestroyed()) webWindow.moveTop();

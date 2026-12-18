@@ -61,6 +61,8 @@ import {
   traceNotebookFamilies,
   fetchWordImage,
   fillWordImages,
+  registerPictureBytesFetcher,
+  mineStartedTodayFromHistory,
   type WordImageFetcher,
   formatVocabLangPair,
   mapHtml,
@@ -647,7 +649,15 @@ function wireLearnSettings(): void {
     try {
       const api = wordbookApi();
       const vocab = (window as any).vocabAPI;
-      const [state, mine, history] = await Promise.all([api?.state?.(), vocab?.list?.(5000), vocab?.history?.()]);
+      const [state, mine, history, syncedGoal] = await Promise.all([
+        api?.state?.(),
+        vocab?.list?.(100_000),
+        vocab?.history?.(),
+        vocab?.getReviewGoal?.().catch((): null => null),
+      ]);
+      if (syncedGoal && Number.isFinite(syncedGoal.goal) && syncedGoal.goal > 0) {
+        writePref(NB_GOAL_KEY, String(syncedGoal.goal));
+      }
       const made: Array<{ bookId: string; title: string }> = state?.userBooks || [];
       const subs: Array<{ bookId: string; dailyNew: number }> = state?.subs || [];
       const loaded = new Map<string, string[]>();
@@ -675,6 +685,7 @@ function wireLearnSettings(): void {
       books = books.map((b) => (b.id === book ? { ...b, goal } : b));
     } else {
       writePref(NB_GOAL_KEY, String(goal));
+      await (window as any).vocabAPI?.setReviewGoal?.(goal).catch((): undefined => undefined);
     }
   };
   host.addEventListener('change', (ev) => {
@@ -1625,6 +1636,18 @@ function wireLiveResizeClass(): void {
 }
 
 function initializeMainWindow() {
+  if ((window as any).dictionaryAPI?.fetchImageBytes) {
+    registerPictureBytesFetcher((url, timeoutMs) => (window as any).dictionaryAPI.fetchImageBytes(url, timeoutMs));
+  }
+  const audioApi = window.electronAPI as any;
+  if (audioApi?.getAudioPrefs) {
+    void audioApi.getAudioPrefs().then((p: any) => {
+      if (p) lemmaAudioPrefs = p;
+    }).catch((): undefined => undefined);
+    audioApi.onAudioPrefsChanged?.((p: any) => {
+      if (p) lemmaAudioPrefs = p;
+    });
+  }
   initializeMainWindowControls();
   wireAccountMenu();
   wireMainWindowImageIngest();
@@ -1636,7 +1659,7 @@ function initializeMainWindow() {
   const vocabApi = (window as any).vocabAPI;
   if (vocabApi?.onUpdated) {
     vocabApi.onUpdated(() => {
-      void loadVocabNotebook();
+      void loadVocabNotebook(true);
     });
   }
   void attachSelectionChangeListenerOnly();
@@ -2129,7 +2152,7 @@ function syncVocabAzAvailability(entries: any[]): void {
   });
 }
 
-async function loadVocabNotebook(): Promise<void> {
+async function loadVocabNotebook(fromUpdate = false): Promise<void> {
   const list = document.getElementById('vocabList');
   if (!list) return;
   const api = (window as any).vocabAPI;
@@ -2138,8 +2161,20 @@ async function loadVocabNotebook(): Promise<void> {
     return;
   }
   try {
-    const entries = await api.list(5000);
+    const [entries, syncedGoal] = await Promise.all([
+      api.list(100_000),
+      api.getReviewGoal?.().catch((): null => null),
+    ]);
     vocabNotebookCache = entries || [];
+    if (syncedGoal && Number.isFinite(syncedGoal.goal) && syncedGoal.goal > 0 && syncedGoal.goal !== nbGoal) {
+      nbGoal = syncedGoal.goal;
+      writePref(NB_GOAL_KEY, String(nbGoal));
+    }
+    if (fromUpdate) {
+      if (nbReview && !nbReview.started) nbReview = null;
+      learner = null;
+      answerHistory = null;
+    }
     await refreshWords();
     renderVocabNotebook(filterVocabEntries(vocabNotebookCache));
     renderLearn();
@@ -2177,15 +2212,17 @@ function wordImageFetcher(): WordImageFetcher | null {
   // The card's picture shows as soon as the first source finds it, and a card that scrolls away
   // stops its search in the main process too.
   if (api?.senseImages) {
-    return (lemma, lang, gloss, pos, onPicture, signal, again) => {
-      const g = String(gloss || '').trim();
-      const sense = g ? { meaning: g, partOfSpeech: pos || '' } : { meaning: '' };
-      const onUpdate = onPicture ? (list: any[]) => onPicture((Array.isArray(list) && list[0]) || null) : undefined;
+    return (lemma, lang, gloss, pos, onPicture, signal, again, senses) => {
+      const list = (senses?.length ? senses : [gloss || '']).map((m, i) => ({
+        meaning: String(m || '').trim(),
+        partOfSpeech: i === 0 ? pos || '' : '',
+      }));
+      const onUpdate = onPicture ? (r: any[]) => onPicture((Array.isArray(r) && r.find(Boolean)) || null) : undefined;
       const onCancel = signal ? (cancel: () => void) => signal.addEventListener('abort', cancel, { once: true }) : undefined;
-      return api.senseImages(lemma, [sense], { max: 1, lang, again, wordPicture: true }, onUpdate, onCancel).then((r: any[]) => (Array.isArray(r) && r[0]) || null);
+      return api.senseImages(lemma, list, { max: 1, lang, again, wordPicture: true }, onUpdate, onCancel).then((r: any[]) => (Array.isArray(r) && r.find(Boolean)) || null);
     };
   }
-  return (lemma, lang, gloss, pos, onPicture, signal, again) => fetchWordImage(lemma, { lang, gloss, pos, onUpdate: onPicture, signal, again });
+  return (lemma, lang, gloss, pos, onPicture, signal, again, senses) => fetchWordImage(lemma, { lang, gloss, pos, senses, onUpdate: onPicture, signal, again });
 }
 
 function renderVocabNotebook(entries: any[]): void {
@@ -2338,11 +2375,28 @@ function loadLearner(): Promise<void> {
   learnerLoading = Promise.resolve(api?.history ? api.history() : [])
     .catch((): AnswerRecord[] => [])
     .then((rows: AnswerRecord[]) => {
+      const list = rows || [];
+      answerHistory = list;
       const now = Date.now();
-      learner = { model: learnerModel(rows || [], now), pace: studyPace(rows || [], now) };
+      learner = { model: learnerModel(list, now), pace: studyPace(list, now) };
       learnerLoading = null;
     });
   return learnerLoading;
+}
+
+const reviewRecordingsPrefetched = new Set<string>();
+function prefetchReviewRecordings(): void {
+  if (!nbReview || !window.dictionaryAPI?.recordings) return;
+  const pool: any[] = wbCtx && wbScope !== 'mine' ? scopeEntries(wbScope, wbCtx) : vocabNotebookCache;
+  const byId = new Map(pool.map((e: any) => [e.id, e]));
+  for (let i = nbReview.index; i < Math.min(nbReview.queue.length, nbReview.index + 4); i++) {
+    const lemma = String(byId.get(nbReview.queue[i])?.lemma || '').trim();
+    const key = lemma.toLowerCase();
+    if (!key || sentenceLike(lemma) || reviewRecordingsPrefetched.has(key)) continue;
+    reviewRecordingsPrefetched.add(key);
+    if (reviewRecordingsPrefetched.size > 200) reviewRecordingsPrefetched.clear();
+    void window.dictionaryAPI.recordings(lemma).catch((): undefined => undefined);
+  }
 }
 
 /** The Learn tab: today's review of the list chosen in Words (My words, a book or All books), or Progress. */
@@ -2351,13 +2405,14 @@ function renderLearn(): void {
   if (!pane || pane.hidden) return;
   const scope = wbCtx ? wbScope : 'mine';
   const pace = learner?.pace ?? null;
+  const mineStarted = answerHistory ? mineStartedTodayFromHistory(answerHistory, vocabNotebookCache) : startedToday().length;
   if (!nbReview && (scope !== 'mine' || vocabNotebookCache.length)) {
     nbReview = wbCtx
-      ? startScopeReview(scope, wbCtx, { mineGoal: nbGoal, mineStartedToday: startedToday().length, pace })
-      : startReview(vocabNotebookCache, nbGoal, Date.now(), startedToday().length, pace);
+      ? startScopeReview(scope, wbCtx, { mineGoal: nbGoal, mineStartedToday: mineStarted, pace, history: answerHistory })
+      : startReview(vocabNotebookCache, nbGoal, Date.now(), mineStarted, pace);
   }
-  if (!learner) {
-    // Today's plan waits for nothing; once the learner is known, a session not yet started plans again.
+  if (!learner || !answerHistory) {
+    // Today's plan waits for nothing; once the learner and synced history are loaded, a session not yet started plans again.
     void loadLearner().then(() => {
       if (nbReview && !nbReview.started) nbReview = null;
       if (mainTab === 'learn') renderLearn();
@@ -2399,6 +2454,7 @@ function renderLearn(): void {
   focusReview(body);
   void prefetchMeanings();
   void prefetchExamples();
+  prefetchReviewRecordings();
 }
 
 /** Repaints whichever of Words and Learn is showing. */
@@ -2644,6 +2700,7 @@ function wireNotebookActions(root: HTMLElement): void {
         } else {
           nbGoal = goal;
           writePref(NB_GOAL_KEY, String(goal));
+          await (window as any).vocabAPI?.setReviewGoal?.(goal).catch((): undefined => undefined);
         }
         if (!nbReview?.started) nbReview = null;
         rerenderActive();
@@ -3953,6 +4010,16 @@ const sayLemma = singleVoice({
     } catch {
       urls = [];
     }
+    if (typeof api?.fetchFirstPronunciationAudio === 'function' && urls.length) {
+      try {
+        const got = await api.fetchFirstPronunciationAudio(urls);
+        const src = got && got.ok ? got.playUrl || got.dataUrl : '';
+        if (src) return [src];
+      } catch {
+        /* fall back to synthetic */
+      }
+      return [];
+    }
     for (const u of urls) {
       try {
         const got = await api?.fetchPronunciationAudio?.(u);
@@ -3975,12 +4042,13 @@ const sayLemma = singleVoice({
     // A newer press (or the next question) came while the voice was being made: it stays silent.
     if (!alive()) return;
     if (speech?.ok && speech.dataUrl) await playLemmaSrc(speech.dataUrl, false);
-    else if (!(await speakInWindow(lemma, lang, alive)) && alive()) showNotification(t('desktop.audio.playFailed'));
+    else if (!speech?.cancelled && !(await speakInWindow(lemma, lang, alive)) && alive()) showNotification(t('desktop.audio.playFailed'));
   },
   stop: () => {
     try {
       lemmaAudio?.pause();
       window.speechSynthesis?.cancel();
+      void (window.electronAPI as any)?.stopSpeech?.();
     } catch {
       /* ignore */
     }
@@ -4073,13 +4141,14 @@ function setSpeakerLoading(btn: HTMLElement | undefined, on: boolean): void {
   markLoadingSpeakers();
 }
 
+let lemmaPlaySeq = 0;
+
 async function playLemmaPronunciation(lemma: string, btn?: HTMLElement): Promise<void> {
+  const mySeq = ++lemmaPlaySeq;
   try {
-    const api = window.electronAPI as any;
-    // The press counts from now: anything still loading or playing for an earlier one stops, even
-    // while the audio settings are read.
+    // Stop anything currently playing immediately without awaiting an IPC call first, so rapid
+    // clicks cannot race past sayLemma.cancel() and mix two voices.
     sayLemma.cancel();
-    lemmaAudioPrefs = (await api?.getAudioPrefs?.()) || { enabled: true, speed: 1, volume: 1 };
     if (lemmaAudioPrefs.enabled === false) return;
     btn?.classList.add('is-speaking');
     lemmaLang = btn?.dataset.lang || '';
@@ -4087,7 +4156,7 @@ async function playLemmaPronunciation(lemma: string, btn?: HTMLElement): Promise
       // While the word's recording is still being found the button shows it is loading.
       await sayLemma(lemma, { onLoading: (on) => setSpeakerLoading(btn, on) });
     } finally {
-      setSpeakerLoading(btn, false);
+      if (mySeq === lemmaPlaySeq) setSpeakerLoading(btn, false);
       setTimeout(() => btn?.classList.remove('is-speaking'), 500);
     }
   } finally {

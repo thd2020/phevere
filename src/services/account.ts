@@ -151,6 +151,10 @@ export function syncNow(): Promise<void> {
   return controller ? controller.syncNow() : Promise.resolve();
 }
 
+export function flushSync(timeoutMs = 3000): Promise<void> {
+  return controller ? controller.flushSync(timeoutMs) : Promise.resolve();
+}
+
 export function disposeAccount(): void {
   controller?.dispose();
 }

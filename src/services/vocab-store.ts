@@ -4,6 +4,7 @@ export {
   refreshFromLookup,
   listEmptyDefinitions,
   listEmptyReadings,
+  listCorruptedVocab,
   getVocab,
   findByLemma,
   listVocab,

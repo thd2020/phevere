@@ -220,6 +220,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ): Promise<{ ok: true; playUrl: string; cached?: boolean } | { ok: false; error: string }> => {
     return ipcRenderer.invoke('fetch-pronunciation-audio', url);
   },
+  fetchFirstPronunciationAudio: (
+    urls: string[],
+  ): Promise<{ ok: true; url: string; playUrl: string; cached?: boolean } | { ok: false; error: string }> => {
+    return ipcRenderer.invoke('fetch-first-pronunciation-audio', urls);
+  },
   onShowClipboardHistory: (callback: () => void) => {
     ipcRenderer.on('show-clipboard-history', () => callback());
   },
@@ -493,6 +498,12 @@ contextBridge.exposeInMainWorld('dictionaryAPI', {
   prefetchSenseImages: (lemma: string, lang?: string): void => {
     ipcRenderer.send('dictionary-sense-images-prefetch', lemma, lang);
   },
+  fetchImageBytes: (
+    url: string,
+    timeoutMs?: number,
+  ): Promise<{ ok: true; bytes: Uint8Array; contentType: string } | { ok: false }> => {
+    return ipcRenderer.invoke('dictionary-fetch-image-bytes', url, timeoutMs);
+  },
 });
 
 // Expose popup control API
@@ -512,6 +523,8 @@ contextBridge.exposeInMainWorld('popupAPI', {
 contextBridge.exposeInMainWorld('wikipediaAPI', {
   search: (term: string, language?: string, limit?: number): Promise<WikipediaSearchResult> => 
     ipcRenderer.invoke('wikipedia-search', term, language, limit),
+  fetchArticleHtml: (title: string, language?: string): Promise<string> =>
+    ipcRenderer.invoke('wikipedia-fetch-article-html', title, language),
   getRandom: (language?: string): Promise<WikipediaResult | null> => 
     ipcRenderer.invoke('wikipedia-get-random', language),
   getCategories: (pageId: number, language?: string): Promise<string[]> => 
@@ -543,6 +556,8 @@ contextBridge.exposeInMainWorld('vocabAPI', {
   updateNote: (id: string, note: string) => ipcRenderer.invoke('vocab-update-note', id, note),
   review: (id: string, grade: 1 | 2 | 3 | 4, details?: Record<string, unknown>) => ipcRenderer.invoke('vocab-review', id, grade, details),
   history: () => ipcRenderer.invoke('vocab-history'),
+  getReviewGoal: (): Promise<{ goal: number; updatedAt: number } | null> => ipcRenderer.invoke('review-goal-get'),
+  setReviewGoal: (goal: number): Promise<{ goal: number }> => ipcRenderer.invoke('review-goal-set', goal),
   /** Look a saved word up again in the background so its row matches the lookup. */
   refresh: (lemma: string) => ipcRenderer.send('vocab-refresh', lemma),
   /** A native confirmation: resolves true when the confirm button is chosen. */
@@ -691,6 +706,9 @@ declare global {
       fetchPronunciationAudio?: (
         url: string,
       ) => Promise<{ ok: true; playUrl: string; cached?: boolean } | { ok: false; error: string }>;
+      fetchFirstPronunciationAudio?: (
+        urls: string[],
+      ) => Promise<{ ok: true; url: string; playUrl: string; cached?: boolean } | { ok: false; error: string }>;
       onShowClipboardHistory: (callback: () => void) => void;
       onMainWindowResizing?: (callback: (resizing: boolean) => void) => void;
       testTextSelection: () => Promise<{ success: boolean; text: string }>;
@@ -793,6 +811,7 @@ declare global {
         onCancel?: (cancel: () => void) => void,
       ) => Promise<Array<SenseImage | null>>;
       prefetchSenseImages?: (lemma: string, lang?: string) => void;
+      fetchImageBytes?: (url: string, timeoutMs?: number) => Promise<{ ok: true; bytes: Uint8Array; contentType: string } | { ok: false }>;
       setOxfordCredentials?: (appId: string, appKey: string) => Promise<{ success: boolean }>;
       setYoudaoCredentials?: (appKey: string, appSecret: string) => Promise<{ success: boolean }>;
       setWordsApiCredentials?: (rapidApiKey: string, rapidApiHost?: string) => Promise<{ success: boolean }>;
@@ -805,6 +824,7 @@ declare global {
     };
     wikipediaAPI: {
       search: (term: string, language?: string, limit?: number) => Promise<WikipediaSearchResult>;
+      fetchArticleHtml?: (title: string, language?: string) => Promise<string>;
       getRandom: (language?: string) => Promise<WikipediaResult | null>;
       getCategories: (pageId: number, language?: string) => Promise<string[]>;
       getRelated: (pageId: number, language?: string, limit?: number) => Promise<WikipediaResult[]>;
@@ -835,6 +855,8 @@ declare global {
       updateNote: (id: string, note: string) => Promise<any>;
       review: (id: string, grade: 1 | 2 | 3 | 4, details?: Record<string, unknown>) => Promise<any>;
       history: () => Promise<any[]>;
+      getReviewGoal?: () => Promise<{ goal: number; updatedAt: number } | null>;
+      setReviewGoal?: (goal: number) => Promise<{ goal: number }>;
       refresh?: (lemma: string) => void;
       onUpdated: (callback: (payload: { id: string; lemma: string }) => void) => void;
     };
