@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.10] - 2026-12-18
+
+### Changed
+
+- Broader semantic sense ordering across the whole dictionary (2026-12-18): expanded the offline WordNet 3.1 ordering table to cover 24,930 polysemous words and 59,120 single-part-of-speech words with UK/US spelling fallback, four-tier demotion for obsolete, archaic, rare, and regional senses, and Datamuse part-of-speech and gloss ranking so everyday meanings lead on both common and advanced words.
+- Universal grammar and usage tags across all words (2026-12-18): combined Wiktionary headword and template labels, Kaikki structured tags, inline gloss notes, offline pack tags, and an offline WordNet 3.1 verb-transitivity and adjective-syntax baseline so countable/uncountable, transitive/intransitive, and usage labels appear uniformly on complex and rare words as well as common ones.
+
+### Fixed
+
+- Wikipedia articles failing to open (2026-12-18): switched all Wikimedia requests and reader sessions to a policy-compliant Phevere User-Agent (eliminating HTTP 429 blocks), batched Wikipedia search requests, avoided caching rate-limited misses, added an isolated HTML fallback when the desktop reader fails to load, and stopped background dictionary updates from resetting the open article or phone scroll position.
+- In-app notification redirection on desktop, Android, and iOS (2026-12-18): clicking or tapping a notification now restores the window and opens the matching screen directly (Updates, Scan, Lookup, Saved word, or Settings) instead of leaving the app on whatever screen was open last.
+- Obsolete or garbled definitions appearing in Learn (2026-12-18): filtered legacy Webster 1913 cross-reference stubs (such as `"A. & n. from Squint, v."`) out of saved words, word books, and quizzes, stopped offline lookups from locking out modern online definitions, and added a one-time automatic background repair for previously saved corrupted rows.
+- Cross-device learning progress sync drift (2026-12-18): synced the My words daily goal across devices, derived today's started count from synced answer history, replayed answer history when words arrive out of order without crossing homographs, queued follow-up syncs edited mid-sync, flushed pending progress on quit and phone backgrounding, synced on window focus and wake, and invalidated stale unstarted review sessions after remote updates.
+- Missing images on flashcards and definitions (2026-12-18): added multi-tier Wikipedia concept, Commons bitmap, and Openverse fallbacks so both definitions and flashcards get at least one image even for abstract words, fixed closed card piles skipping image loading, and added a main-process image-bytes fallback for desktop.
+- Slow audio loading and overlapping human and synthetic voices (2026-12-18): decoupled audio readiness from slow non-audio sources, raced candidate recording URLs in parallel, tightened recording wait limits, warmed the neural voice early, prefetched upcoming review recordings, played matching human clips on IPA chips first, and added unified cancellation tokens across desktop and mobile so two voices never play back-to-back.
+- Missing language tags on single-language non-English words (2026-12-18): preserved resolved language tags on French, Spanish, German, and other non-English entries even when only one language exists on Wiktionary, fixed `î` detection so French words are no longer misclassified as Romanian, and ranked fallback language sections by definition coverage.
+
 ## [4.3.9] - 2026-12-07
 
 ### Fixed
@@ -808,7 +825,8 @@ All six downloads were replaced on the existing 2.1.0 release; the git tag is un
 - **Windows x64**, **run elevated** when using UIAutomation across the desktop (see README).
 - Install from the release asset; no separate Node.js install required.
 
-[Unreleased]: https://github.com/thd2020/phevere/compare/v4.3.9...HEAD
+[Unreleased]: https://github.com/thd2020/phevere/compare/v4.3.10...HEAD
+[4.3.10]: https://github.com/thd2020/phevere/compare/v4.3.9...v4.3.10
 [4.3.9]: https://github.com/thd2020/phevere/compare/v4.3.8...v4.3.9
 [4.3.8]: https://github.com/thd2020/phevere/compare/v4.3.7...v4.3.8
 [4.3.7]: https://github.com/thd2020/phevere/compare/v4.3.6...v4.3.7
