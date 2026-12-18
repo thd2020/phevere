@@ -59,10 +59,6 @@ public class OverlayService extends Service implements NativeBridge.Target, Brid
 
   @Override
   public int onStartCommand(Intent intent, int flags, int startId) {
-    try {
-      Notify.startForeground(this);
-    } catch (Exception ignored) {
-    }
     String text = intent != null ? intent.getStringExtra(CapturePrefs.EXTRA_QUERY) : null;
     // The selection bar and the accessibility fallback can both report one selection.
     boolean repeat = root != null && text != null && text.equals(lastText)
@@ -72,6 +68,10 @@ public class OverlayService extends Service implements NativeBridge.Target, Brid
       lastAt = android.os.SystemClock.uptimeMillis();
       pendingText = text;
       pendingOrigin = "process-text";
+    }
+    try {
+      Notify.startForeground(this, overlayRouteJson(lastText));
+    } catch (Exception ignored) {
     }
     android.graphics.Rect anchor = repeat ? null : SelectionAnchor.from(intent);
     if (root == null) attach(anchor);
@@ -90,6 +90,16 @@ public class OverlayService extends Service implements NativeBridge.Target, Brid
       if (pageReady && pendingText != null) injectIncoming();
     }
     return START_NOT_STICKY;
+  }
+
+  private static String overlayRouteJson(String word) {
+    try {
+      JSONObject route = new JSONObject().put("kind", "incoming");
+      if (word != null && !word.trim().isEmpty()) route.put("word", word.trim());
+      return route.toString();
+    } catch (Exception e) {
+      return null;
+    }
   }
 
   private void attach(android.graphics.Rect anchor) {

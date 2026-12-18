@@ -25,6 +25,31 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     }
   }
 
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+          let route = response.notification.request.content.userInfo["route"] as? String,
+          !route.isEmpty else {
+      completionHandler()
+      return
+    }
+    DispatchQueue.main.async {
+      IncomingStore.pendingRoute = route
+      let deliver = {
+        NotificationCenter.default.post(name: .phevereRoute, object: nil)
+        completionHandler()
+      }
+      if let root = self.window?.rootViewController as? RootHostController {
+        root.dismissStripIfNeeded(deliver)
+      } else {
+        deliver()
+      }
+    }
+  }
+
   func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
     capture(url)
     NotificationCenter.default.post(name: .phevereIncoming, object: nil)
@@ -124,5 +149,22 @@ final class RootHostController: UIViewController, UIPopoverPresentationControlle
   @objc private func onExpand() {
     showFull()
     full?.injectPending()
+  }
+
+  func dismissStripIfNeeded(_ done: @escaping () -> Void) {
+    guard isViewLoaded else {
+      done()
+      return
+    }
+    showFull()
+    if presentedViewController != nil {
+      dismiss(animated: false, completion: done)
+      return
+    }
+    if full?.presentedViewController != nil {
+      full?.dismiss(animated: false, completion: done)
+      return
+    }
+    done()
   }
 }

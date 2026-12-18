@@ -56,6 +56,7 @@ public class MainActivity extends AppCompatActivity implements NativeBridge.Targ
   private final BridgeRouter router = new BridgeRouter(this);
   private String pendingText;
   private String pendingOrigin;
+  private String pendingRoute;
   private String pendingJsId;
   private String pendingSaveText;
   private String pendingAuthJsId;
@@ -234,6 +235,7 @@ public class MainActivity extends AppCompatActivity implements NativeBridge.Targ
       getWindow().setAttributes(lp);
     }
     captureIncoming(intent);
+    if (pageReady && pendingRoute != null) injectNotificationRoute();
     if (pageReady && pendingText != null) injectIncoming();
   }
 
@@ -285,6 +287,14 @@ public class MainActivity extends AppCompatActivity implements NativeBridge.Targ
     String o = pendingOrigin;
     pendingOrigin = null;
     return o;
+  }
+
+  @Override
+  public String takePendingRoute() {
+    pageReady = true;
+    String r = pendingRoute;
+    pendingRoute = null;
+    return r;
   }
 
   @Override
@@ -369,6 +379,12 @@ public class MainActivity extends AppCompatActivity implements NativeBridge.Targ
 
   private void captureIncoming(Intent intent) {
     if (intent == null) return;
+    String route = intent.getStringExtra(Notify.EXTRA_NOTIFY_ROUTE);
+    if (route != null && !route.isEmpty()) {
+      pendingRoute = route;
+      intent.removeExtra(Notify.EXTRA_NOTIFY_ROUTE);
+      return;
+    }
     Uri data = intent.getData();
     if (data != null && "com.phevere.app".equals(data.getScheme())) {
       intent.setData(null);
@@ -422,6 +438,19 @@ public class MainActivity extends AppCompatActivity implements NativeBridge.Targ
         + JSONObject.quote(pendingText) + "," + JSONObject.quote(pendingOrigin == null ? "process-text" : pendingOrigin) + ")";
     web.evaluateJavascript(js, null);
     pendingText = null;
+  }
+
+  private void injectNotificationRoute() {
+    if (web == null || pendingRoute == null) return;
+    String routeJson = pendingRoute;
+    pendingRoute = null;
+    try {
+      String normalized = new JSONObject(routeJson).toString();
+      String js = "window.__pvNotifyRoute && window.__pvNotifyRoute(JSON.parse("
+          + JSONObject.quote(normalized) + "))";
+      web.evaluateJavascript(js, null);
+    } catch (Exception ignored) {
+    }
   }
 
   private void pushInsets() {

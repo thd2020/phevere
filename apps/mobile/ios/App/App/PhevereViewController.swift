@@ -53,6 +53,11 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
   private var authSession: ASWebAuthenticationSession?
   /** A swipe in from the left edge goes back one step in the page, as in a navigation stack. */
   private var edgeBack: UIScreenEdgePanGestureRecognizer?
+  private var pageReady = false
+
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -93,6 +98,7 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
       // else the edge pan fails at once and scrolling starts as usual.
       web.scrollView.panGestureRecognizer.require(toFail: pan)
       edgeBack = pan
+      NotificationCenter.default.addObserver(self, selector: #selector(onNotifyRoute), name: .phevereRoute, object: nil)
     }
     let page = stripMode ? "app://localhost/index.html?mode=strip" : "app://localhost/index.html"
     web.load(URLRequest(url: URL(string: page)!))
@@ -105,6 +111,22 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
     IncomingStore.text = nil
     let js = "window.__pvIncoming && window.__pvIncoming(\(Self.jsonString(text)), \(Self.jsonString(origin)))"
     web?.evaluateJavaScript(js, completionHandler: nil)
+  }
+
+  @objc private func onNotifyRoute() {
+    guard !stripMode, pageReady else { return }
+    injectNotificationRoute()
+  }
+
+  func injectNotificationRoute() {
+    guard !stripMode, pageReady, let web = web,
+          let raw = IncomingStore.pendingRoute, !raw.isEmpty else { return }
+    IncomingStore.pendingRoute = nil
+    guard let normalized = Self.extractRouteJson(raw) else { return }
+    let js = "window.__pvNotifyRoute && window.__pvNotifyRoute(JSON.parse(\(Self.jsonString(normalized))))"
+    DispatchQueue.main.async {
+      web.evaluateJavaScript(js, completionHandler: nil)
+    }
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -190,6 +212,7 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
         fail(id, error.localizedDescription)
       }
     case "getPendingText":
+      pageReady = true
       if (!stripMode) {
         resolve(id, ["text": NSNull(), "origin": NSNull()])
         return
@@ -201,6 +224,20 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
       payload["text"] = text ?? NSNull()
       payload["origin"] = origin ?? NSNull()
       resolve(id, payload)
+    case "getPendingRoute":
+      pageReady = true
+      if stripMode {
+        resolve(id, ["route": NSNull()])
+        return
+      }
+      let raw = IncomingStore.pendingRoute
+      IncomingStore.pendingRoute = nil
+      if let raw = raw, let data = raw.data(using: .utf8),
+         let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        resolve(id, ["route": obj])
+      } else {
+        resolve(id, ["route": NSNull()])
+      }
     case "openUrl":
       if let s = params["url"] as? String, let url = URL(string: s) {
         UIApplication.shared.open(url)
@@ -348,7 +385,12 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
       finishSpeak(ok: true)
       resolve(id, ["ok": true])
     case "notify":
-      Notify.post(title: params["title"] as? String ?? "Phevere", body: params["body"] as? String ?? "")
+      let routeJson = Self.extractRouteJson(params["route"])
+      Notify.post(
+        title: params["title"] as? String ?? "Phevere",
+        body: params["body"] as? String ?? "",
+        routeJson: routeJson
+      )
       resolve(id, ["ok": true])
     case "setBackEnabled":
       edgeBack?.isEnabled = params["on"] as? Bool ?? false
@@ -633,6 +675,24 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
   private static func jsonString(_ s: String) -> String {
     let data = try? JSONSerialization.data(withJSONObject: s, options: .fragmentsAllowed)
     return String(data: data ?? Data("\"\"".utf8), encoding: .utf8) ?? "\"\""
+  }
+
+  private static func extractRouteJson(_ raw: Any?) -> String? {
+    if let dict = raw as? [String: Any],
+       let data = try? JSONSerialization.data(withJSONObject: dict),
+       let s = String(data: data, encoding: .utf8), !s.isEmpty {
+      return s
+    }
+    if let s = raw as? String {
+      let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty,
+            let data = trimmed.data(using: .utf8),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let norm = try? JSONSerialization.data(withJSONObject: obj),
+            let out = String(data: norm, encoding: .utf8) else { return nil }
+      return out
+    }
+    return nil
   }
 
   private static func docs() -> URL {

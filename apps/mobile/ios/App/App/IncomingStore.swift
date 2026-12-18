@@ -4,6 +4,7 @@ import UserNotifications
 enum IncomingStore {
   static var text: String?
   static var origin: String?
+  static var pendingRoute: String?
 }
 
 enum CapturePrefs {
@@ -44,10 +45,13 @@ enum Notify {
     UIApplication.shared.open(url)
   }
 
-  static func post(title: String, body: String) {
+  static func post(title: String, body: String, routeJson: String? = nil) {
     let c = UNMutableNotificationContent()
     c.title = title.isEmpty ? "Phevere" : title
     c.body = body
+    if let routeJson = routeJson, !routeJson.isEmpty {
+      c.userInfo["route"] = routeJson
+    }
     let req = UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil)
     UNUserNotificationCenter.current().add(req)
   }
@@ -56,4 +60,5 @@ enum Notify {
 extension Notification.Name {
   static let phevereIncoming = Notification.Name("phevereIncoming")
   static let phevereExpand = Notification.Name("phevereExpand")
+  static let phevereRoute = Notification.Name("phevereRoute")
 }

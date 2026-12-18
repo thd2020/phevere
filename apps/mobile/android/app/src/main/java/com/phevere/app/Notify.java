@@ -17,12 +17,26 @@ import android.provider.Settings;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 final class Notify {
   static final String CHANNEL_STRIP = "strip";
   static final String CHANNEL_EVENTS = "events";
   static final int ID_STRIP = 7;
+  static final String EXTRA_NOTIFY_ROUTE = "com.phevere.app.NOTIFY_ROUTE";
+  private static final AtomicInteger NEXT_ID =
+      new AtomicInteger((int) Math.abs(System.currentTimeMillis() % 100000) + 100);
 
   private Notify() {}
+
+  private static int nextId() {
+    int id = NEXT_ID.getAndIncrement();
+    if (id < 100 || id > 1_000_000_000) {
+      NEXT_ID.set(100);
+      return 100;
+    }
+    return id;
+  }
 
   static void ensureChannels(Context ctx) {
     if (Build.VERSION.SDK_INT < 26) return;
@@ -46,13 +60,21 @@ final class Notify {
   }
 
   static void post(Context ctx, String title, String body) {
+    post(ctx, title, body, null);
+  }
+
+  static void post(Context ctx, String title, String body, String routeJson) {
     ensureChannels(ctx);
     if (!granted(ctx)) return;
+    int id = nextId();
     Intent open = new Intent(ctx, MainActivity.class);
     open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    if (routeJson != null && !routeJson.isEmpty()) {
+      open.putExtra(EXTRA_NOTIFY_ROUTE, routeJson);
+    }
     int flags = PendingIntent.FLAG_UPDATE_CURRENT;
     if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
-    PendingIntent pi = PendingIntent.getActivity(ctx, 2, open, flags);
+    PendingIntent pi = PendingIntent.getActivity(ctx, id, open, flags);
     String text = body == null ? "" : body;
     Notification n = new NotificationCompat.Builder(ctx, CHANNEL_EVENTS)
         .setSmallIcon(R.drawable.ic_stat_phevere)
@@ -64,7 +86,7 @@ final class Notify {
         .setContentIntent(pi)
         .build();
     NotificationManager nm = ctx.getSystemService(NotificationManager.class);
-    if (nm != null) nm.notify((int) (System.currentTimeMillis() % 100000) + 20, n);
+    if (nm != null) nm.notify(id, n);
   }
 
   static boolean granted(Context ctx) {
@@ -74,12 +96,19 @@ final class Notify {
   }
 
   static void startForeground(Service svc) {
+    startForeground(svc, null);
+  }
+
+  static void startForeground(Service svc, String routeJson) {
     ensureChannels(svc);
     Intent open = new Intent(svc, MainActivity.class);
-    open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+    open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    if (routeJson != null && !routeJson.isEmpty()) {
+      open.putExtra(EXTRA_NOTIFY_ROUTE, routeJson);
+    }
     int flags = PendingIntent.FLAG_UPDATE_CURRENT;
     if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
-    PendingIntent pi = PendingIntent.getActivity(svc, 0, open, flags);
+    PendingIntent pi = PendingIntent.getActivity(svc, ID_STRIP, open, flags);
     Notification n = new NotificationCompat.Builder(svc, CHANNEL_STRIP)
         .setSmallIcon(R.drawable.ic_stat_phevere)
         .setContentTitle("Floating pop-up")

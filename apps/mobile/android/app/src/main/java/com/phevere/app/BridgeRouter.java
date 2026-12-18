@@ -57,6 +57,10 @@ final class BridgeRouter {
     default void setBackEnabled(boolean on) {}
     /** The page finished writing its notebook after a close asked it to (NotebookClose). */
     default void notebookFlushed() {}
+    /** Notification tap route captured by MainActivity; consumed once on cold start. */
+    default String takePendingRoute() {
+      return null;
+    }
   }
 
   private final Host host;
@@ -105,6 +109,26 @@ final class BridgeRouter {
                 String origin = host.takePendingOrigin();
                 out.put("text", text == null ? JSONObject.NULL : text);
                 out.put("origin", origin == null ? JSONObject.NULL : origin);
+                resolve(id, out);
+              } catch (Exception e) { fail(id, e.getMessage()); }
+            });
+            break;
+          }
+          case "getPendingRoute": {
+            // Notification tap route captured before JS booted; consumed once on cold start.
+            host.runUi(() -> {
+              try {
+                JSONObject out = new JSONObject();
+                String raw = host.takePendingRoute();
+                if (raw == null || raw.isEmpty()) {
+                  out.put("route", JSONObject.NULL);
+                } else {
+                  try {
+                    out.put("route", new JSONObject(raw));
+                  } catch (Exception ignored) {
+                    out.put("route", JSONObject.NULL);
+                  }
+                }
                 resolve(id, out);
               } catch (Exception e) { fail(id, e.getMessage()); }
             });
@@ -284,10 +308,12 @@ final class BridgeRouter {
             host.runUi(() -> Speak.get(host.context()).stop());
             resolve(id, new JSONObject().put("ok", true));
             break;
-          case "notify":
-            Notify.post(host.context(), p.optString("title", "Phevere"), p.optString("body"));
+          case "notify": {
+            String routeJson = extractRouteJson(p);
+            Notify.post(host.context(), p.optString("title", "Phevere"), p.optString("body"), routeJson);
             resolve(id, new JSONObject().put("ok", true));
             break;
+          }
           case "setBackEnabled": {
             boolean on = p.optBoolean("on", true);
             host.runUi(() -> host.setBackEnabled(on));
@@ -414,6 +440,23 @@ final class BridgeRouter {
     }
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     host.context().startActivity(intent);
+  }
+
+  /** Normalize an optional notification `route` (JSONObject or JSON string) to a JSON string. */
+  private static String extractRouteJson(JSONObject p) {
+    Object raw = p.opt("route");
+    if (raw == null || raw == JSONObject.NULL) return null;
+    if (raw instanceof JSONObject) return raw.toString();
+    if (raw instanceof String) {
+      String s = ((String) raw).trim();
+      if (s.isEmpty()) return null;
+      try {
+        return new JSONObject(s).toString();
+      } catch (Exception ignored) {
+        return null;
+      }
+    }
+    return null;
   }
 
   /** Page rectangle (CSS px) → screen pixels, for placing the pop-up beside a selection. */
