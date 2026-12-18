@@ -18,6 +18,7 @@ import {
   type EtymologyLink,
 } from './etymology';
 import { getHttp, isCoreConfigured } from './runtime';
+import { WIKIMEDIA_USER_AGENT } from './net';
 
 export interface WordEtymon {
   /** Where the word came from, bucketed: "Latin", "Greek", "Old English", "Old Norse", "Arabic". */
@@ -41,7 +42,10 @@ export interface EtymonStore {
 
 const STORE_KEY = 'phevere.etymons.v1';
 const ROOT_GLOSS_KEY = 'phevere.pie-glosses.v2';
-const UA = 'Phevere/3.0 (https://github.com/thd2020/phevere)';
+const WIKI_HEADERS: Record<string, string> = {
+  'User-Agent': WIKIMEDIA_USER_AGENT,
+  'Api-User-Agent': WIKIMEDIA_USER_AGENT,
+};
 /** Words with no etymology on Wiktionary are retried after this long. */
 const MISS_RETRY_MS = 14 * 86_400_000;
 
@@ -262,10 +266,10 @@ export function cachedEtymon(lemma: string): WordEtymon | null {
 async function getText(url: string): Promise<string | null> {
   try {
     if (isCoreConfigured()) {
-      const res = await getHttp().requestText(url, { headers: { 'Api-User-Agent': UA }, timeoutMs: 8000 });
+      const res = await getHttp().requestText(url, { headers: WIKI_HEADERS, timeoutMs: 8000 });
       return res.ok ? res.text : null;
     }
-    const res = await fetch(url, { headers: { 'Api-User-Agent': UA } });
+    const res = await fetch(url, { headers: WIKI_HEADERS });
     return res.ok ? await res.text() : null;
   } catch {
     return null;

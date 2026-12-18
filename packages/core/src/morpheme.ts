@@ -18,6 +18,7 @@ import { buildEtymology, extractLanguageSection, languageName, scanTemplates } f
 import { extractIpaFromWikitext, type Pronunciation } from './pronunciation';
 import { cmuKnownSync } from './cmu-ipa';
 import { getHttp, isCoreConfigured } from './runtime';
+import { WIKIMEDIA_USER_AGENT } from './net';
 import { loadWordbook } from './wordbooks';
 import { sectionBody, sectionTerms, sensesUnder, wikiInline, type WikiSense } from './morpheme-wiki';
 import { ROOT_LEMMA, parseLemmaPage, principalParts } from './morpheme-roots';
@@ -683,7 +684,10 @@ export function morphemeOf(result: { metadata?: Record<string, any> } | null | u
 
 /* ------------------------------------------------------------------ fetching */
 
-const UA = 'Phevere/4.0 (https://github.com/thd2020/phevere)';
+const WIKI_HEADERS: Record<string, string> = {
+  'User-Agent': WIKIMEDIA_USER_AGENT,
+  'Api-User-Agent': WIKIMEDIA_USER_AGENT,
+};
 
 async function getText(url: string, headers: Record<string, string> = {}): Promise<string | null> {
   try {
@@ -703,7 +707,7 @@ const WIKI_API = 'https://en.wiktionary.org/w/api.php?format=json&formatversion=
 async function wikitextOf(title: string): Promise<string | null> {
   const text = await getText(
     `${WIKI_API}&action=query&prop=revisions&rvprop=content&rvslots=main&redirects=1&titles=${encodeURIComponent(title)}`,
-    { 'Api-User-Agent': UA },
+    WIKI_HEADERS,
   );
   if (text == null) return null;
   try {
@@ -719,7 +723,7 @@ async function expandTemplate(title: string, template: string): Promise<string |
   if (!template) return null;
   const text = await getText(
     `${WIKI_API}&action=expandtemplates&prop=wikitext&title=${encodeURIComponent(title)}&text=${encodeURIComponent(template)}`,
-    { 'Api-User-Agent': UA },
+    WIKI_HEADERS,
   );
   try {
     return text ? String(JSON.parse(text)?.expandtemplates?.wikitext || '') : null;
@@ -731,7 +735,7 @@ async function expandTemplate(title: string, template: string): Promise<string |
 async function categoryWords(category: string): Promise<string[]> {
   const text = await getText(
     `${WIKI_API}&action=query&list=categorymembers&cmnamespace=0&cmlimit=200&cmtitle=${encodeURIComponent(`Category:${category}`)}`,
-    { 'Api-User-Agent': UA },
+    WIKI_HEADERS,
   );
   return text ? parseCategoryMembers(text) : [];
 }

@@ -46,6 +46,12 @@ import type { HttpClient, HttpRequestInit } from './http';
 
 /** Wikimedia's polite limit: requests open at once to one host. */
 export const MAX_PER_HOST = 3;
+/**
+ * Policy-compliant User-Agent for Wikimedia domains (*.wikipedia.org, *.wiktionary.org,
+ * *.wikimedia.org, *.wikidata.org). Wikimedia's Varnish edge returns HTTP 429 to spoofed
+ * Mozilla/5.0 browser User-Agents on API/automated requests.
+ */
+export const WIKIMEDIA_USER_AGENT = 'Phevere/4.3.9 (https://github.com/thd2020/phevere)';
 /** RFC 6298 (2.4): an RTO below one second is rounded up to it. */
 const MIN_RTO_MS = 1000;
 /** No budget or timeout is stretched past this. */
@@ -441,6 +447,36 @@ function wikimediaHost(host: string): boolean {
   return /(^|\.)(wikipedia|wiktionary|wikidata|wikimedia|wikibooks|wikiquote|wikisource|wikiversity|wikivoyage|wikinews|mediawiki)\.org$/.test(host);
 }
 
+/** Whether a hostname or URL belongs to a Wikimedia Foundation project. */
+export function isWikimediaHost(hostOrUrl: string): boolean {
+  const h = /\//.test(hostOrUrl) ? hostOf(hostOrUrl) : String(hostOrUrl || '').toLowerCase();
+  return wikimediaHost(h);
+}
+
+/** Ensure Wikimedia requests always carry a policy-compliant User-Agent instead of a spoofed browser UA. */
+function normalizeWikimediaHeaders(host: string, headers?: Record<string, string>): Record<string, string> | undefined {
+  if (!wikimediaHost(host)) return headers;
+  const out: Record<string, string> = { ...(headers || {}) };
+  let uaKey = '';
+  let apiUaKey = '';
+  for (const k of Object.keys(out)) {
+    const low = k.toLowerCase();
+    if (low === 'user-agent') uaKey = k;
+    else if (low === 'api-user-agent') apiUaKey = k;
+  }
+  const existingUa = uaKey ? String(out[uaKey] || '') : '';
+  if (!existingUa || /Mozilla\/5\.0/i.test(existingUa)) {
+    if (uaKey && uaKey !== 'User-Agent') delete out[uaKey];
+    out['User-Agent'] = WIKIMEDIA_USER_AGENT;
+  }
+  const existingApiUa = apiUaKey ? String(out[apiUaKey] || '') : '';
+  if (!existingApiUa || /Mozilla\/5\.0/i.test(existingApiUa)) {
+    if (apiUaKey && apiUaKey !== 'Api-User-Agent') delete out[apiUaKey];
+    out['Api-User-Agent'] = WIKIMEDIA_USER_AGENT;
+  }
+  return out;
+}
+
 function releaseSlot(s: HostState): void {
   s.inFlight -= 1;
   pumpSlots(s);
@@ -496,7 +532,12 @@ export function trackHttp(inner: HttpClient): HttpClient {
     const api = kind !== 'requestBytes';
     const asked = rest.timeoutMs ?? CLIENT_TIMEOUT_MS;
     const timeoutMs = api && 2 * rto > asked ? Math.min(MAX_RTO_MS * 2, 2 * rto) : rest.timeoutMs;
-    const init: HttpRequestInit = timeoutMs != null ? { ...rest, timeoutMs } : rest;
+    const headers = normalizeWikimediaHeaders(host, rest.headers);
+    const init: HttpRequestInit = {
+      ...rest,
+      ...(headers ? { headers } : {}),
+      ...(timeoutMs != null ? { timeoutMs } : {}),
+    };
     // `decided`: the request's backup has already answered, so this answer is late. Its time is
     // left out of the round trips, as Karn's algorithm leaves out a retransmitted segment's: a
     // request that hung for six seconds would otherwise raise the host's RTO to six seconds, and

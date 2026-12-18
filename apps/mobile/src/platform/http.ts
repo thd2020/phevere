@@ -1,5 +1,7 @@
 import {
   DictionaryError,
+  WIKIMEDIA_USER_AGENT,
+  isWikimediaHost,
   type HttpClient,
   type HttpRequestInit,
   type HttpTextResponse,
@@ -17,11 +19,21 @@ type NativeHttpOk = {
   contentType?: string;
 };
 
-function mergeHeaders(options?: HttpRequestInit, native = false): Record<string, string> {
+function mergeHeaders(url: string, options?: HttpRequestInit, native = false): Record<string, string> {
+  const wiki = isWikimediaHost(url);
   const headers: Record<string, string> = {
-    ...(native ? { 'User-Agent': UA } : {}),
+    ...(native ? { 'User-Agent': wiki ? WIKIMEDIA_USER_AGENT : UA } : {}),
+    ...(wiki ? { 'Api-User-Agent': WIKIMEDIA_USER_AGENT } : {}),
     ...(options?.headers || {}),
   };
+  if (wiki && native) {
+    for (const k of Object.keys(headers)) {
+      if (k.toLowerCase() === 'user-agent' && /Mozilla\/5\.0/i.test(headers[k])) {
+        delete headers[k];
+        headers['User-Agent'] = WIKIMEDIA_USER_AGENT;
+      }
+    }
+  }
   if (!native) {
     delete headers['User-Agent'];
     delete headers['user-agent'];
@@ -62,7 +74,7 @@ async function nativeHttp(url: string, options: HttpRequestInit | undefined, as:
     {
       url,
       method: options?.method || 'GET',
-      headers: mergeHeaders(options, true),
+      headers: mergeHeaders(url, options, true),
       body: options?.body || null,
       timeoutMs: options?.timeoutMs ?? (as === 'bytes' ? 60_000 : 8_000),
       responseType: as,
@@ -72,7 +84,7 @@ async function nativeHttp(url: string, options: HttpRequestInit | undefined, as:
 }
 
 async function webFetch(url: string, options?: HttpRequestInit): Promise<Response> {
-  const headers = mergeHeaders(options);
+  const headers = mergeHeaders(url, options);
   if (options?.body && !headers['Content-Type'] && !headers['content-type']) {
     headers['Content-Type'] = 'application/json';
   }

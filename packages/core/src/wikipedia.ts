@@ -10,6 +10,7 @@ export interface WikipediaResult {
 import { BaseService, DictionaryError } from './base';
 import { getHttp } from './runtime';
 import { bytesToBase64 } from './http';
+import { WIKIMEDIA_USER_AGENT } from './net';
 
 export interface WikipediaSearchResult {
   query: string;
@@ -17,8 +18,24 @@ export interface WikipediaSearchResult {
   totalResults: number;
 }
 
-const WIKI_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Phevere/1.0';
+const WIKI_HEADERS: Record<string, string> = {
+  'User-Agent': WIKIMEDIA_USER_AGENT,
+  'Api-User-Agent': WIKIMEDIA_USER_AGENT,
+};
+
+function titleSlug(title: string): string {
+  return encodeURIComponent(String(title || '').trim().replace(/ /g, '_'));
+}
+
+function isRateLimitError(err: unknown): boolean {
+  const e = err as { code?: unknown; message?: unknown } | null;
+  return e?.code === 'HTTP_429' || /\bHTTP[ _]?429\b/.test(String(e?.message || err || ''));
+}
+
+function isNetworkError(err: unknown): boolean {
+  const e = err as { code?: unknown } | null;
+  return e?.code === 'NETWORK_ERROR' || e?.code === 'TIMEOUT' || e?.code === 'CANCELLED';
+}
 
 function attrEsc(s: string): string {
   return (s || '')
@@ -27,15 +44,21 @@ function attrEsc(s: string): string {
     .replace(/</g, '&lt;');
 }
 
+function normalizeWikiLang(language?: string): string {
+  const raw = String(language || 'en').trim().toLowerCase();
+  return /^[a-z]{2,12}(?:-[a-z0-9]{2,10})*$/.test(raw) && raw !== 'auto' ? raw : 'en';
+}
+
 function wrapWikipediaDocument(html: string, language: string, title: string): string {
+  const lang = normalizeWikiLang(language);
   const cleaned = String(html || '')
     .replace(/<script\b[\s\S]*?<\/script>/gi, '')
     .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, '')
     .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*')/gi, '');
-  const slug = encodeURIComponent(String(title || '').replace(/ /g, '_'));
-  const origin = `https://${language}.wikipedia.org`;
+  const slug = titleSlug(title);
+  const origin = `https://${lang}.wikipedia.org`;
   const base = `${origin}/wiki/${slug}`;
-  return `<!DOCTYPE html><html lang="${attrEsc(language)}"><head>
+  return `<!DOCTYPE html><html lang="${attrEsc(lang)}"><head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <meta name="referrer" content="no-referrer"/>
@@ -62,7 +85,10 @@ export class WikipediaService extends BaseService {
    * Search Wikipedia for a term
    */
   async search(term: string, language: string = 'en', limit: number = 5): Promise<WikipediaSearchResult> {
-    const cacheKey = `${term.toLowerCase()}_${language}_${limit}`;
+    language = normalizeWikiLang(language);
+    const q = String(term || '').trim();
+    if (!q) return { query: term, results: [], totalResults: 0 };
+    const cacheKey = `${q.toLowerCase()}_${language}_${limit}`;
 
     const cached = this.cache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < this.cacheTimeout) {
@@ -70,15 +96,15 @@ export class WikipediaService extends BaseService {
     }
 
     try {
-      const url = `https://${language}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(term)}`;
+      const url = `https://${language}.wikipedia.org/api/rest_v1/page/summary/${titleSlug(q)}`;
 
       const response = await this.request<{
         title: string;
         extract: string;
-        content_urls: { desktop: { page: string } };
+        content_urls?: { desktop?: { page?: string } };
         pageid: number;
         thumbnail?: { source: string };
-      }>(url);
+      }>(url, { headers: WIKI_HEADERS });
 
       const thumbnail = await this.toEmbeddableThumb(response.thumbnail?.source, language);
 
@@ -87,8 +113,10 @@ export class WikipediaService extends BaseService {
         results: [
           {
             title: response.title,
-            extract: response.extract,
-            url: response.content_urls.desktop.page,
+            extract: response.extract || '',
+            url:
+              response.content_urls?.desktop?.page ||
+              `https://${language}.wikipedia.org/wiki/${titleSlug(response.title)}`,
             language,
             pageId: response.pageid,
             thumbnail,
@@ -97,60 +125,147 @@ export class WikipediaService extends BaseService {
         totalResults: 1,
       };
 
-      this.cache.set(cacheKey, { result, timestamp: Date.now() });
+      if (result.results.length > 0) {
+        this.cache.set(cacheKey, { result, timestamp: Date.now() });
+      }
       return result;
-    } catch {
-      return this.searchAPI(term, language, limit);
+    } catch (error) {
+      if (isRateLimitError(error)) {
+        console.warn('Wikipedia summary rate-limited:', error);
+        return { query: term, results: [], totalResults: 0 };
+      }
+      const fallback = await this.searchAPI(q, language, limit);
+      if (fallback.results.length > 0) {
+        this.cache.set(cacheKey, { result: fallback, timestamp: Date.now() });
+      }
+      return fallback;
     }
   }
 
   /**
-   * Use Wikipedia search API as fallback
+   * Batched Wikipedia search (single Action API query with extracts, thumbs and URLs),
+   * falling back to list=search only if the batched query fails for a non-network/non-429 reason.
    */
   private async searchAPI(term: string, language: string = 'en', limit: number = 5): Promise<WikipediaSearchResult> {
+    language = normalizeWikiLang(language);
+    const q = String(term || '').trim();
+    if (!q) return { query: term, results: [], totalResults: 0 };
+    const cacheKey = `hits_${q.toLowerCase()}_${language}_${limit}`;
+    const cached = this.cache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < this.cacheTimeout) {
+      return cached.result;
+    }
+
     try {
-      const url = `https://${language}.wikipedia.org/w/api.php?action=query&format=json&list=search&srsearch=${encodeURIComponent(term)}&srlimit=${limit}&origin=*`;
+      const url =
+        `https://${language}.wikipedia.org/w/api.php?action=query&format=json&generator=search` +
+        `&gsrsearch=${encodeURIComponent(q)}&gsrlimit=${limit}` +
+        `&prop=extracts|pageimages|info&exintro=1&explaintext=1&exsentences=3&exlimit=max` +
+        `&piprop=thumbnail&pithumbsize=160&pilimit=max&inprop=url&origin=*`;
 
       const response = await this.request<{
-        query: {
-          search: Array<{
-            title: string;
-            snippet: string;
-            pageid: number;
-          }>;
-          searchinfo: { totalhits: number };
+        error?: { code?: string; info?: string };
+        query?: {
+          pages?: Record<
+            string,
+            {
+              pageid: number;
+              title: string;
+              index?: number;
+              extract?: string;
+              fullurl?: string;
+              thumbnail?: { source?: string };
+            }
+          >;
+          searchinfo?: { totalhits?: number };
         };
-      }>(url);
+      }>(url, { headers: WIKI_HEADERS });
+
+      if (response?.error) {
+        throw new DictionaryError(
+          response.error.info || 'Wikipedia API error',
+          response.error.code || 'WIKI_API_ERROR',
+          false,
+        );
+      }
+
+      const pages = Object.values(response.query?.pages || {}).sort(
+        (a, b) => (a.index ?? Number.MAX_SAFE_INTEGER) - (b.index ?? Number.MAX_SAFE_INTEGER),
+      );
 
       const results: WikipediaResult[] = await Promise.all(
-        response.query.search.map(async (item) => {
-          const pageInfo = await this.getPageInfoByTitle(item.title, language);
-          return {
-            title: item.title,
-            extract: pageInfo.extract || this.stripWikiHtml(item.snippet),
-            url: pageInfo.url || `https://${language}.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/ /g, '_'))}`,
-            language,
-            pageId: item.pageid,
-            thumbnail: pageInfo.thumbnail,
-          };
-        }),
+        pages.slice(0, limit).map(async (page) => ({
+          title: page.title,
+          extract: (page.extract || '').trim(),
+          url: page.fullurl || `https://${language}.wikipedia.org/wiki/${titleSlug(page.title)}`,
+          language,
+          pageId: page.pageid,
+          thumbnail: await this.toEmbeddableThumb(page.thumbnail?.source, language),
+        })),
       );
 
       const result: WikipediaSearchResult = {
         query: term,
         results,
-        totalResults: response.query.searchinfo.totalhits,
+        totalResults: response.query?.searchinfo?.totalhits ?? results.length,
       };
 
-      this.cache.set(`${term.toLowerCase()}_${language}_${limit}`, { result, timestamp: Date.now() });
+      if (results.length > 0) {
+        this.cache.set(cacheKey, { result, timestamp: Date.now() });
+      }
       return result;
     } catch (error) {
-      console.warn('Wikipedia search failed:', error);
-      return {
-        query: term,
-        results: [],
-        totalResults: 0,
-      };
+      if (isRateLimitError(error) || isNetworkError(error)) {
+        console.warn('Wikipedia search failed:', error);
+        return {
+          query: term,
+          results: [],
+          totalResults: 0,
+        };
+      }
+      try {
+        const fallbackUrl =
+          `https://${language}.wikipedia.org/w/api.php?action=query&format=json&list=search` +
+          `&srsearch=${encodeURIComponent(q)}&srlimit=${limit}&origin=*`;
+
+        const response = await this.request<{
+          query?: {
+            search?: Array<{
+              title: string;
+              snippet: string;
+              pageid: number;
+            }>;
+            searchinfo?: { totalhits?: number };
+          };
+        }>(fallbackUrl, { headers: WIKI_HEADERS });
+
+        const items = response.query?.search || [];
+        const results: WikipediaResult[] = items.map((item) => ({
+          title: item.title,
+          extract: this.stripWikiHtml(item.snippet),
+          url: `https://${language}.wikipedia.org/wiki/${titleSlug(item.title)}`,
+          language,
+          pageId: item.pageid,
+        }));
+
+        const result: WikipediaSearchResult = {
+          query: term,
+          results,
+          totalResults: response.query?.searchinfo?.totalhits ?? results.length,
+        };
+
+        if (results.length > 0) {
+          this.cache.set(cacheKey, { result, timestamp: Date.now() });
+        }
+        return result;
+      } catch (fallbackError) {
+        console.warn('Wikipedia search failed:', fallbackError);
+        return {
+          query: term,
+          results: [],
+          totalResults: 0,
+        };
+      }
     }
   }
 
@@ -163,28 +278,28 @@ export class WikipediaService extends BaseService {
     thumbnail?: string;
   }> {
     try {
-      const url = `https://${language}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`;
+      const url = `https://${language}.wikipedia.org/api/rest_v1/page/summary/${titleSlug(title)}`;
 
       const response = await this.request<{
         extract: string;
-        content_urls: { desktop: { page: string } };
+        content_urls?: { desktop?: { page?: string } };
         thumbnail?: { source: string };
-      }>(url);
+      }>(url, { headers: WIKI_HEADERS });
 
       const thumbnail =
         (await this.toEmbeddableThumb(response.thumbnail?.source, language)) ||
         (await this.fetchPageImageThumb(title, language));
 
       return {
-        extract: response.extract,
-        url: response.content_urls.desktop.page,
+        extract: response.extract || '',
+        url: response.content_urls?.desktop?.page || `https://${language}.wikipedia.org/wiki/${titleSlug(title)}`,
         thumbnail,
       };
     } catch {
       const thumb = await this.fetchPageImageThumb(title, language);
       return {
         extract: '',
-        url: `https://${language}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}`,
+        url: `https://${language}.wikipedia.org/wiki/${titleSlug(title)}`,
         thumbnail: thumb,
       };
     }
@@ -197,7 +312,7 @@ export class WikipediaService extends BaseService {
         `&titles=${encodeURIComponent(title)}&origin=*`;
       const response = await this.request<{
         query?: { pages?: Record<string, { thumbnail?: { source?: string } }> };
-      }>(url);
+      }>(url, { headers: WIKI_HEADERS });
       const pages = response.query?.pages || {};
       const first = Object.values(pages)[0];
       return this.toEmbeddableThumb(first?.thumbnail?.source, language);
@@ -219,11 +334,12 @@ export class WikipediaService extends BaseService {
     try {
       const response = await getHttp().requestBytes(source, {
         headers: {
-          'User-Agent': WIKI_UA,
+          ...WIKI_HEADERS,
           Accept: 'image/*,*/*;q=0.8',
           Referer: `https://${language}.wikipedia.org/`,
         },
         timeoutMs: 8000,
+        slot: 'first',
       });
       if (!response.ok) return undefined;
       const ctype = response.contentType || 'image/jpeg';
@@ -243,21 +359,24 @@ export class WikipediaService extends BaseService {
   }
 
   async getRandomArticle(language: string = 'en'): Promise<WikipediaResult | null> {
+    language = normalizeWikiLang(language);
     try {
       const url = `https://${language}.wikipedia.org/api/rest_v1/page/random/summary`;
 
       const response = await this.request<{
         title: string;
         extract: string;
-        content_urls: { desktop: { page: string } };
+        content_urls?: { desktop?: { page?: string } };
         pageid: number;
         thumbnail?: { source: string };
-      }>(url);
+      }>(url, { headers: WIKI_HEADERS });
 
       return {
         title: response.title,
-        extract: response.extract,
-        url: response.content_urls.desktop.page,
+        extract: response.extract || '',
+        url:
+          response.content_urls?.desktop?.page ||
+          `https://${language}.wikipedia.org/wiki/${titleSlug(response.title)}`,
         language,
         pageId: response.pageid,
         thumbnail: await this.toEmbeddableThumb(response.thumbnail?.source, language),
@@ -269,21 +388,22 @@ export class WikipediaService extends BaseService {
   }
 
   async getCategories(pageId: number, language: string = 'en'): Promise<string[]> {
+    language = normalizeWikiLang(language);
     try {
       const url = `https://${language}.wikipedia.org/w/api.php?action=query&format=json&prop=categories&pageids=${pageId}&cllimit=10&origin=*`;
 
       const response = await this.request<{
-        query: {
-          pages: {
+        query?: {
+          pages?: {
             [key: string]: {
               categories?: Array<{ title: string }>;
             };
           };
         };
-      }>(url);
+      }>(url, { headers: WIKI_HEADERS });
 
-      const page = response.query.pages[pageId];
-      return page.categories?.map((cat) => cat.title.replace('Category:', '')) || [];
+      const page = response.query?.pages?.[pageId];
+      return page?.categories?.map((cat) => cat.title.replace('Category:', '')) || [];
     } catch (error) {
       console.warn('Failed to get categories:', error);
       return [];
@@ -291,21 +411,22 @@ export class WikipediaService extends BaseService {
   }
 
   async getRelatedArticles(pageId: number, language: string = 'en', limit: number = 5): Promise<WikipediaResult[]> {
+    language = normalizeWikiLang(language);
     try {
       const url = `https://${language}.wikipedia.org/w/api.php?action=query&format=json&prop=links&pageids=${pageId}&pllimit=${limit}&origin=*`;
 
       const response = await this.request<{
-        query: {
-          pages: {
+        query?: {
+          pages?: {
             [key: string]: {
               links?: Array<{ title: string }>;
             };
           };
         };
-      }>(url);
+      }>(url, { headers: WIKI_HEADERS });
 
-      const page = response.query.pages[pageId];
-      if (!page.links) return [];
+      const page = response.query?.pages?.[pageId];
+      if (!page?.links) return [];
 
       const related: WikipediaResult[] = [];
       for (const link of page.links.slice(0, limit)) {
@@ -340,22 +461,33 @@ export class WikipediaService extends BaseService {
    * Parsoid HTML for an in-app article reader (Wikipedia refuses iframe embedding).
    */
   async fetchArticleHtml(title: string, language: string = 'en'): Promise<string> {
-    const slug = encodeURIComponent(String(title || '').trim().replace(/ /g, '_'));
+    language = normalizeWikiLang(language);
+    const slug = titleSlug(title);
     if (!slug) throw new DictionaryError('No Wikipedia title', 'WIKI_TITLE', false);
+    const headers = {
+      Accept: 'text/html; charset=utf-8; profile="https://www.mediawiki.org/wiki/Specs/HTML/2.1.0"',
+      ...WIKI_HEADERS,
+    };
     const url = `https://${language}.wikipedia.org/api/rest_v1/page/html/${slug}`;
-    const response = await getHttp().requestText(url, {
-      headers: {
-        Accept: 'text/html; charset=utf-8; profile="https://www.mediawiki.org/wiki/Specs/HTML/2.1.0"',
-        'Api-User-Agent': 'Phevere/1.5 (https://github.com/thd2020/phevere)',
-        'User-Agent': WIKI_UA,
-      },
+    let response = await getHttp().requestText(url, {
+      headers,
       timeoutMs: 20_000,
     });
+    if (
+      !response.ok &&
+      (response.status === 404 || response.status === 410 || response.status >= 500)
+    ) {
+      const restFallback = `https://${language}.wikipedia.org/w/rest.php/v1/page/${slug}/html`;
+      response = await getHttp().requestText(restFallback, {
+        headers,
+        timeoutMs: 20_000,
+      });
+    }
     if (!response.ok || !response.text) {
       throw new DictionaryError(
         `Wikipedia article HTTP ${response.status}`,
         `HTTP_${response.status}`,
-        response.status >= 500,
+        response.status === 429 || response.status >= 500,
       );
     }
     return wrapWikipediaDocument(response.text, language, title);
