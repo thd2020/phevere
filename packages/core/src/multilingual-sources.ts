@@ -12,6 +12,7 @@
 import { DictionaryError } from './base';
 import type { HttpClient } from './http';
 import type { Pronunciation } from './pronunciation';
+import { extractKaikkiHeadNotes, extractKaikkiSense, isGrammarLabel } from './sense-notes';
 import { LANGUAGE_NAMES } from './source-languages';
 
 export interface SourceSense {
@@ -20,12 +21,18 @@ export interface SourceSense {
   examples?: string[];
   source: string;
   senseOrder?: number;
+  grammar?: string[];
+  labels?: string[];
+  synonyms?: string[];
+  antonyms?: string[];
 }
 
 export interface SourceSenses {
   definitions: SourceSense[];
   examples: string[];
   pronunciations?: Pronunciation[];
+  headGrammar?: Record<string, string[]>;
+  languages?: Array<{ code: string; name: string }>;
 }
 
 const EMPTY = (): SourceSenses => ({ definitions: [], examples: [] });
@@ -89,6 +96,71 @@ function jishoMatch(entry: any, q: string): 'exact' | 'lemma' | null {
   return null;
 }
 
+function pushUnique(list: string[], value: string): void {
+  const t = clean(value);
+  if (t && !list.some((x) => x.toLowerCase() === t.toLowerCase())) list.push(t);
+}
+
+const JISHO_TAG_MAP: Array<[RegExp, string]> = [
+  [/^colloquial(?:ism)?$/i, 'colloquial'],
+  [/^archa(?:ic|ism)$/i, 'archaic'],
+  [/^obsolete(?:\s+term)?$/i, 'obsolete'],
+  [/^dated(?:\s+term)?$/i, 'dated'],
+  [/^rare(?:\s+term)?$/i, 'rare'],
+  [/^slang$/i, 'slang'],
+  [/^vulgar\b/i, 'vulgar'],
+  [/^derogatory$/i, 'derogatory'],
+  [/^formal or literary(?:\s+term)?$/i, 'literary'],
+  [/^humorous(?:\s+term)?$/i, 'humorous'],
+  [/^jocular\b/i, 'humorous'],
+  [/^poetic(?:al)?(?:\s+term)?$/i, 'poetic'],
+  [/^historical(?:\s+term)?$/i, 'historical'],
+  [/^polite\b/i, 'polite'],
+  [/^honorific\b/i, 'honorific'],
+  [/^humble\b/i, 'humble'],
+  [/^sensitive$/i, 'sensitive'],
+  [/^children'?s language$/i, 'childish'],
+  [/^food,\s*cooking$/i, 'cooking'],
+  [/^onomatopoeic\b/i, 'onomatopoeic'],
+  [/^historical term$/i, 'historical'],
+  [/^([A-Za-z]+)-ben$/i, '$1'],
+];
+
+function extractJishoNotes(sense: any): { grammar: string[]; labels: string[]; antonyms: string[] } {
+  const grammar: string[] = [];
+  const labels: string[] = [];
+  const antonyms: string[] = [];
+
+  for (const raw of Array.isArray(sense?.parts_of_speech) ? sense.parts_of_speech : []) {
+    const p = clean(raw).toLowerCase();
+    if (!p) continue;
+    if (p.includes('intransitive')) pushUnique(grammar, 'intransitive');
+    else if (p.includes('transitive')) pushUnique(grammar, 'transitive');
+    if (p.includes('auxiliary')) pushUnique(grammar, 'auxiliary');
+  }
+
+  for (const raw of Array.isArray(sense?.tags) ? sense.tags : []) {
+    const s = clean(raw);
+    if (!s || /^usually written using kana alone$/i.test(s)) continue;
+    let mapped = s;
+    for (const [re, rep] of JISHO_TAG_MAP) {
+      if (re.test(s)) {
+        mapped = s.replace(re, rep);
+        break;
+      }
+    }
+    if (!mapped) continue;
+    if (isGrammarLabel(mapped)) pushUnique(grammar, mapped);
+    else pushUnique(labels, mapped.length <= 40 ? mapped.toLowerCase() === mapped ? mapped : /^[A-Z][a-z]+$/.test(mapped) ? mapped.toLowerCase() : mapped : mapped);
+  }
+
+  for (const ant of Array.isArray(sense?.antonyms) ? sense.antonyms : []) {
+    pushUnique(antonyms, String(ant || ''));
+  }
+
+  return { grammar, labels, antonyms };
+}
+
 /**
  * Jisho also returns words that merely contain the query. Keep exact matches; when
  * there are none, keep the first result only if it is the query's dictionary form
@@ -113,11 +185,15 @@ export function parseJisho(payload: any, query: string): SourceSenses {
         .map(clean)
         .filter(Boolean);
       if (!glosses.length) continue;
+      const notes = extractJishoNotes(sense);
       out.definitions.push({
         partOfSpeech: pos,
         meaning: glosses.join('; '),
         source: 'Jisho',
         senseOrder: ORDER_DEDICATED + out.definitions.length,
+        ...(notes.grammar.length ? { grammar: notes.grammar } : {}),
+        ...(notes.labels.length ? { labels: notes.labels } : {}),
+        ...(notes.antonyms.length ? { antonyms: notes.antonyms } : {}),
       });
       if (out.definitions.length >= MAX_SENSES) return out;
     }
@@ -150,11 +226,28 @@ const RU_POS: Record<string, string> = {
   expression: 'phrase',
 };
 
+const RU_GENDER: Record<string, string[]> = {
+  m: ['masculine'],
+  f: ['feminine'],
+  n: ['neuter'],
+  pl: ['plural only'],
+  both: ['masculine', 'feminine'],
+};
+
+const RU_ASPECT: Record<string, string[]> = {
+  impf: ['imperfective'],
+  imperfective: ['imperfective'],
+  pf: ['perfective'],
+  perfective: ['perfective'],
+  both: ['imperfective', 'perfective'],
+};
+
 /** Suggestions match prefixes too; keep the words whose lemma or an inflected form is the query. */
 export function parseOpenRussian(payload: any, query: string): SourceSenses {
   const q = foldRussian(query);
   const words: any[] = Array.isArray(payload?.result?.words) ? payload.result.words : [];
   const out = EMPTY();
+  const headGrammar: Record<string, string[]> = {};
   for (const item of words) {
     const w = item?.word;
     if (!w) continue;
@@ -162,6 +255,16 @@ export function parseOpenRussian(payload: any, query: string): SourceSenses {
     const hit = foldRussian(w.ru) === q || forms.some((f) => foldRussian(f?.ru) === q);
     if (!hit) continue;
     const pos = RU_POS[String(w.type || '').toLowerCase()] || clean(w.type) || 'unknown';
+    const wordGrammar: string[] = [];
+    const genderKey = clean(w?.noun?.gender).toLowerCase();
+    if (RU_GENDER[genderKey]) for (const g of RU_GENDER[genderKey]) pushUnique(wordGrammar, g);
+    const aspectKey = clean(w?.verb?.aspect).toLowerCase();
+    if (RU_ASPECT[aspectKey]) for (const g of RU_ASPECT[aspectKey]) pushUnique(wordGrammar, g);
+    if (wordGrammar.length) {
+      const hg = (headGrammar[pos] ||= []);
+      for (const g of wordGrammar) pushUnique(hg, g);
+    }
+    const wordTags = (Array.isArray(w.tags) ? w.tags : []).map(clean).filter(Boolean);
     const senses: any[] = Array.isArray(w.tls2) && w.tls2.length
       ? w.tls2
       : (Array.isArray(w.tls) ? w.tls : []).map((t: unknown) => ({ translation: t }));
@@ -169,6 +272,14 @@ export function parseOpenRussian(payload: any, query: string): SourceSenses {
       const glosses = (Array.isArray(s?.translation) ? s.translation : []).map(clean).filter(Boolean);
       if (!glosses.length) continue;
       const domain = clean(s?.domain);
+      const senseGrammar = [...wordGrammar];
+      const senseLabels: string[] = [];
+      if (domain) pushUnique(senseLabels, domain);
+      for (const tag of [...wordTags, ...(Array.isArray(s?.tags) ? s.tags : []).map(clean)]) {
+        if (!tag) continue;
+        if (isGrammarLabel(tag)) pushUnique(senseGrammar, tag);
+        else pushUnique(senseLabels, tag);
+      }
       const examples = (Array.isArray(s?.examples) ? s.examples : [])
         .map((e: any) => {
           const ru = clean(e?.native).replace(/['́]/g, '');
@@ -183,11 +294,17 @@ export function parseOpenRussian(payload: any, query: string): SourceSenses {
         examples: examples.length ? examples : undefined,
         source: 'OpenRussian',
         senseOrder: ORDER_DEDICATED + out.definitions.length,
+        ...(senseGrammar.length ? { grammar: senseGrammar } : {}),
+        ...(senseLabels.length ? { labels: senseLabels } : {}),
       });
       out.examples.push(...examples);
-      if (out.definitions.length >= MAX_SENSES) return out;
+      if (out.definitions.length >= MAX_SENSES) {
+        if (Object.keys(headGrammar).length) out.headGrammar = headGrammar;
+        return out;
+      }
     }
   }
+  if (Object.keys(headGrammar).length) out.headGrammar = headGrammar;
   return out;
 }
 
@@ -254,6 +371,8 @@ export interface KaikkiOptions {
 export function parseKaikki(jsonl: string, opts: KaikkiOptions = {}): SourceSenses {
   const out = EMPTY();
   const ipas = new Set<string>();
+  const headGrammar: Record<string, string[]> = {};
+  const langSeen = new Map<string, string>();
   for (const line of (jsonl || '').split(/\r?\n/)) {
     const t = line.trim();
     if (!t.startsWith('{')) continue;
@@ -267,14 +386,23 @@ export function parseKaikki(jsonl: string, opts: KaikkiOptions = {}): SourceSens
     if (opts.languages && !opts.languages.has(lang)) continue;
     if (opts.exclude && opts.exclude.has(lang)) continue;
     const pos = KAIKKI_POS[String(entry?.pos || '')] || clean(entry?.pos) || 'unknown';
+    const hn = extractKaikkiHeadNotes(entry);
+    if (hn.grammar.length) {
+      const hg = (headGrammar[pos] ||= []);
+      for (const g of hn.grammar) pushUnique(hg, g);
+    }
+    const defsBefore = out.definitions.length;
     for (const sense of Array.isArray(entry?.senses) ? entry.senses : []) {
       const tags: string[] = Array.isArray(sense?.tags) ? sense.tags : [];
       if (tags.includes('no-gloss')) continue;
       const glosses: string[] = Array.isArray(sense?.glosses) ? sense.glosses : [];
       const gloss = clean(glosses[glosses.length - 1]);
       if (!gloss) continue;
-      const label = opts.tagLabels ? tags.map((t) => opts.tagLabels![t]).find(Boolean) : '';
+      const label = opts.tagLabels ? tags.map((tg) => opts.tagLabels![tg]).find(Boolean) : '';
       const meaning = label ? `${label}${gloss}` : gloss;
+      const notes = extractKaikkiSense(sense);
+      const senseLabels = [...(notes.labels || [])];
+      for (const hl of hn.labels) pushUnique(senseLabels, hl);
       // The Chinese edition gives each Chinese example twice, in traditional and in simplified
       // characters, with the same translation and source; keep the simplified one.
       const rawExamples: any[] = Array.isArray(sense?.examples) ? sense.examples : [];
@@ -297,9 +425,16 @@ export function parseKaikki(jsonl: string, opts: KaikkiOptions = {}): SourceSens
         examples: examples.length ? examples : undefined,
         source: opts.source || 'Kaikki',
         senseOrder: (opts.order ?? ORDER_KAIKKI) + out.definitions.length,
+        ...(notes.grammar?.length ? { grammar: notes.grammar } : {}),
+        ...(senseLabels.length ? { labels: senseLabels } : {}),
+        ...(notes.synonyms?.length ? { synonyms: notes.synonyms } : {}),
+        ...(notes.antonyms?.length ? { antonyms: notes.antonyms } : {}),
       });
       out.examples.push(...examples);
       if (out.definitions.length >= MAX_SENSES) break;
+    }
+    if (out.definitions.length > defsBefore && lang && /^[a-z]{2,3}(?:-[a-z]{2,3})?$/i.test(lang) && !langSeen.has(lang)) {
+      langSeen.set(lang, clean(entry?.lang) || LANGUAGE_NAMES[lang] || lang);
     }
     for (const s of Array.isArray(entry?.sounds) ? entry.sounds : []) {
       const ipa = clean(s?.ipa);
@@ -309,6 +444,10 @@ export function parseKaikki(jsonl: string, opts: KaikkiOptions = {}): SourceSens
   }
   if (ipas.size) {
     out.pronunciations = Array.from(ipas).map((ipa) => ({ ipa, accent: 'other', source: opts.source || 'Kaikki' }));
+  }
+  if (Object.keys(headGrammar).length) out.headGrammar = headGrammar;
+  if (langSeen.size) {
+    out.languages = Array.from(langSeen.entries()).map(([code, name]) => ({ code, name }));
   }
   return out;
 }

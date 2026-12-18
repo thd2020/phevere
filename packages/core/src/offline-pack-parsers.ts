@@ -18,7 +18,21 @@ const WN_POS: Record<string, string> = {
   r: 'adverb',
 };
 
-/** WordNet wndb `data.*` line → one row per lemma in the synset. */
+const WN_ADJ_SYNTAX: Record<string, string> = {
+  a: 'attributive',
+  p: 'predicative',
+  ip: 'postpositive',
+};
+
+const WN_INTRANSITIVE_FRAMES = new Set([1, 2, 3, 4, 6, 7, 12, 13, 22, 23, 27]);
+const WN_TRANSITIVE_FRAMES = new Set([5, 8, 9, 10, 11, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 28, 29, 30, 31, 32, 33, 35]);
+
+function pushUnique(list: string[], value: string): void {
+  const t = String(value || '').trim();
+  if (t && !list.some((x) => x.toLowerCase() === t.toLowerCase())) list.push(t);
+}
+
+/** WordNet wndb `data.*` line → one row per lemma in the synset, keeping adj syntax and verb frames. */
 export function parseWordNetData(content: string): ParsedOfflineEntry[] {
   const out: ParsedOfflineEntry[] = [];
   const seen = new Set<string>();
@@ -31,21 +45,67 @@ export function parseWordNetData(content: string): ParsedOfflineEntry[] {
     if (!gloss) continue;
     const meta = line.slice(0, bar).trim().split(/\s+/);
     if (meta.length < 4) continue;
-    const pos = WN_POS[meta[2]] || canonicalPos(meta[2]) || 'definition';
+    const rawPos = meta[2];
+    const pos = WN_POS[rawPos] || canonicalPos(rawPos) || 'definition';
     const wCnt = parseInt(meta[3], 16);
     if (!Number.isFinite(wCnt) || wCnt < 1) continue;
+
+    // Collect words and any (a)/(p)/(ip) adjective syntactic marker before skipping pointers to read verb frames.
+    const wordEntries: Array<{ lemma: string; wordNum: number; adjSyntax?: string }> = [];
     let i = 4;
     for (let w = 0; w < wCnt && i < meta.length; w++) {
-      const lemma = (meta[i] || '')
+      const token = meta[i] || '';
+      const marker = rawPos === 'a' || rawPos === 's' ? /\((a|p|ip)\)$/.exec(token)?.[1] : undefined;
+      const lemma = token
         .replace(/_/g, ' ')
         .replace(/\([^)]*\)$/, '')
         .trim();
       i += 2;
-      if (!lemma || lemma.length > 80) continue;
-      const key = `${lemma.toLowerCase()}|${pos}|${gloss}`;
+      if (lemma && lemma.length <= 80) {
+        wordEntries.push({ lemma, wordNum: w + 1, adjSyntax: marker ? WN_ADJ_SYNTAX[marker] : undefined });
+      }
+    }
+
+    const frames: Array<[number, number]> = [];
+    if (rawPos === 'v' && i < meta.length) {
+      const pCnt = parseInt(meta[i], 10);
+      if (Number.isFinite(pCnt) && pCnt >= 0) {
+        i += 1 + pCnt * 4;
+        if (i < meta.length) {
+          const fCnt = parseInt(meta[i], 10);
+          i += 1;
+          for (let k = 0; k < fCnt && i + 2 < meta.length; k++, i += 3) {
+            if (meta[i] !== '+') break;
+            frames.push([parseInt(meta[i + 1], 10), parseInt(meta[i + 2], 16)]);
+          }
+        }
+      }
+    }
+
+    for (const w of wordEntries) {
+      const key = `${w.lemma.toLowerCase()}|${pos}|${gloss}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ headword: lemma, language: 'en', pos, definition: gloss });
+      const grammar: string[] = [];
+      if (w.adjSyntax) grammar.push(w.adjSyntax);
+      if (rawPos === 'v' && frames.length) {
+        let hasT = false;
+        let hasI = false;
+        for (const [fNum, wNum] of frames) {
+          if (wNum !== 0 && wNum !== w.wordNum) continue;
+          if (WN_TRANSITIVE_FRAMES.has(fNum)) hasT = true;
+          if (WN_INTRANSITIVE_FRAMES.has(fNum)) hasI = true;
+        }
+        if (hasT) grammar.push('transitive');
+        if (hasI) grammar.push('intransitive');
+      }
+      out.push({
+        headword: w.lemma,
+        language: 'en',
+        pos,
+        definition: gloss,
+        ...(grammar.length ? { extra: { grammar } } : {}),
+      });
     }
   }
   return out;
@@ -79,8 +139,113 @@ function cleanGcideHeadword(raw: string): string {
     .trim();
 }
 
+const GCIDE_LABEL_MAP: Record<string, string> = {
+  obs: 'obsolete',
+  'obs. r': 'obsolete',
+  'obs. rare': 'obsolete',
+  archaic: 'archaic',
+  arch: 'archaic',
+  rare: 'rare',
+  r: 'rare',
+  colloq: 'colloquial',
+  slang: 'slang',
+  poet: 'poetic',
+  poetic: 'poetic',
+  lit: 'literary',
+  fig: 'figurative',
+  dial: 'dialectal',
+  prov: 'provincial',
+  scot: 'Scotland',
+  'u. s': 'US',
+  'u.s': 'US',
+  eng: 'UK',
+  bot: 'botany',
+  zool: 'zoology',
+  med: 'medicine',
+  law: 'law',
+  naut: 'nautical',
+  mil: 'military',
+  her: 'heraldry',
+  chem: 'chemistry',
+  math: 'mathematics',
+  mus: 'music',
+  geol: 'geology',
+  anat: 'anatomy',
+  astron: 'astronomy',
+  mining: 'mining',
+  print: 'printing',
+  gram: 'grammar',
+  rhet: 'rhetoric',
+  eccl: 'ecclesiastical',
+  theol: 'theology',
+  phys: 'physics',
+  elec: 'electricity',
+  mech: 'mechanics',
+  com: 'commerce',
+  fin: 'finance',
+  fort: 'fortification',
+  fencing: 'fencing',
+  paint: 'painting',
+  sculp: 'sculpture',
+  pharm: 'pharmacy',
+  surg: 'surgery',
+  pathol: 'pathology',
+  physiol: 'physiology',
+  opt: 'optics',
+  geom: 'geometry',
+  alg: 'algebra',
+  logic: 'logic',
+  myth: 'mythology',
+  antiq: 'antiquities',
+  bib: 'biblical',
+  games: 'games',
+  cards: 'card games',
+  chess: 'chess',
+  humorous: 'humorous',
+  jocular: 'humorous',
+  vulg: 'vulgar',
+  low: 'vulgar',
+  cant: 'slang',
+};
+
+function normalizeGcideLabel(raw: string, kind: 'fld' | 'mark'): string[] {
+  const cleaned = stripMarkup(raw).replace(/^[([\s]+|[)\]\s]+$/g, '').trim();
+  if (!cleaned) return [];
+  const out: string[] = [];
+  for (const part of cleaned.split(/\s*(?:&|;|,)\s*/)) {
+    const t = part.trim();
+    if (!t) continue;
+    const key = t.toLowerCase().replace(/\.$/, '').trim();
+    if (kind === 'fld' && key === 'arch') {
+      pushUnique(out, 'architecture');
+      continue;
+    }
+    const mapped = GCIDE_LABEL_MAP[key];
+    if (mapped) pushUnique(out, mapped);
+    else if (t.length <= 32) pushUnique(out, t.replace(/\.$/, ''));
+  }
+  return out;
+}
+
+function gcideGrammarFromPos(posText: string): string[] {
+  const out: string[] = [];
+  if (/\bv\.\s*(?:t\.\s*(?:&|and)\s*i\.|i\.\s*(?:&|and)\s*t\.)/i.test(posText)) {
+    out.push('transitive', 'intransitive');
+  } else {
+    if (/\bv\.\s*t\.?/i.test(posText)) out.push('transitive');
+    if (/\bv\.\s*i\.?/i.test(posText)) out.push('intransitive');
+  }
+  if (/\b(?:n\.\s*pl|pl\.\s*n)\.?/i.test(posText)) out.push('plural');
+  return out;
+}
+
+const GCIDE_STUB_RE =
+  /^(?:(?:(?:a|n|v|adv|imp|pret|pres|pl|compar|superl|p\.\s*p|p\.\s*pr|pr\.\s*p|vb\.\s*n|3d\s+pers\.?\s+sing\.?(?:\s+pres)?)\.(?:\s*(?:&|and|or|,)\s*(?:a|n|v|adv|imp|pret|pres|pl|compar|superl|p\.\s*p|p\.\s*pr|pr\.\s*p|vb\.\s*n)\.)*)\s+(?:of|from)\s+|(?:Same as|See(?:\s+also)?|Cf\.?)\s+[\p{L}\s',.-]{1,60}\.?$)/iu;
+
 /**
  * GNU GCIDE CIDE.* SGML (almost-XML). Entries are `<p>` blocks with `<ent>`/`<hw>`/`<def>`.
+ * Preserves verb transitivity from `<pos>`, domain/status tags from `<fld>` and `<mark>`,
+ * and skips pure grammatical cross-reference stubs.
  */
 export function parseGcideCide(content: string): ParsedOfflineEntry[] {
   const out: ParsedOfflineEntry[] = [];
@@ -94,25 +259,83 @@ export function parseGcideCide(content: string): ParsedOfflineEntry[] {
     const headword = cleanGcideHeadword(ent || hw || '');
     if (!headword || headword.length > 80) continue;
     const posRaw = (body.match(/<pos>([\s\S]*?)<\/pos>/i) || [])[1];
-    const pos = posRaw ? canonicalPos(stripMarkup(posRaw)) : 'definition';
+    const posClean = posRaw ? stripMarkup(posRaw) : '';
+    const pos = posClean ? canonicalPos(posClean) : 'definition';
+    const grammar = posClean ? gcideGrammarFromPos(posClean) : [];
+
+    // Header-level <fld>/<mark> standing before the first <def> apply to the whole block.
+    const firstDefAt = body.search(/<def[\s>]/i);
+    const headerPart = firstDefAt > 0 ? body.slice(0, firstDefAt) : '';
+    const blockLabels: string[] = [];
+    for (const fm of headerPart.matchAll(/<(fld|mark)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
+      for (const lbl of normalizeGcideLabel(fm[2], fm[1].toLowerCase() as 'fld' | 'mark')) {
+        pushUnique(blockLabels, lbl);
+      }
+    }
+
     const defs: string[] = [];
-    const defRe = /<def>([\s\S]*?)<\/def>/gi;
+    const labels = [...blockLabels];
+    const defRe = /<def\b[^>]*>([\s\S]*?)<\/def>/gi;
     let m: RegExpExecArray | null;
     while ((m = defRe.exec(body))) {
-      const d = stripMarkup(m[1]);
-      if (d) defs.push(d);
+      const defRaw = m[1];
+      const defLabels: string[] = [];
+      const withoutTags = defRaw.replace(/<(fld|mark)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_full, tag: string, inner: string) => {
+        for (const lbl of normalizeGcideLabel(inner, tag.toLowerCase() as 'fld' | 'mark')) {
+          pushUnique(defLabels, lbl);
+          pushUnique(labels, lbl);
+        }
+        return ' ';
+      });
+      const text = stripMarkup(withoutTags);
+      if (!text || GCIDE_STUB_RE.test(text)) continue;
+      defs.push(defLabels.length ? `(${defLabels.join(', ')}) ${text}` : text);
     }
     if (!defs.length) continue;
-    const definition = defs.join('; ');
+
+    // Prefix block-level tags (transitivity / header <fld>/<mark>) only if not already prefixed.
+    const leadTags = [...grammar, ...blockLabels];
+    const joined = defs.join('; ');
+    const definition = leadTags.length && !/^\(/.test(joined) ? `(${leadTags.join(', ')}) ${joined}` : joined;
     const key = `${headword.toLowerCase()}|${pos}|${definition.slice(0, 180)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ headword, language: 'en', pos, definition });
+    const extra =
+      grammar.length || labels.length
+        ? { ...(grammar.length ? { grammar } : {}), ...(labels.length ? { labels } : {}) }
+        : undefined;
+    out.push({ headword, language: 'en', pos, definition, ...(extra ? { extra } : {}) });
   }
   return out;
 }
 
-/** One FreeDict TEI `<entry>` body: `<orth>` headwords and `<cit type="trans"><quote>` glosses. */
+const TEI_GENDER: Record<string, string> = {
+  m: 'masculine',
+  masc: 'masculine',
+  masculine: 'masculine',
+  f: 'feminine',
+  fem: 'feminine',
+  feminine: 'feminine',
+  n: 'neuter',
+  neut: 'neuter',
+  neuter: 'neuter',
+  c: 'common gender',
+};
+
+const TEI_SUBC: Record<string, string> = {
+  vt: 'transitive',
+  tr: 'transitive',
+  transitive: 'transitive',
+  vi: 'intransitive',
+  intr: 'intransitive',
+  intransitive: 'intransitive',
+  refl: 'reflexive',
+  reflexive: 'reflexive',
+  pl: 'plural',
+  plural: 'plural',
+};
+
+/** One FreeDict TEI `<entry>` body: `<orth>` headwords, `<cit type="trans"><quote>` glosses, and grammar/usage tags. */
 export function parseFreedictTeiEntry(body: string, language = 'en', seen?: Set<string>): ParsedOfflineEntry[] {
   const out: ParsedOfflineEntry[] = [];
   const orths: string[] = [];
@@ -141,14 +364,44 @@ export function parseFreedictTeiEntry(body: string, language = 'en', seen?: Set<
   if (!glosses.length) return out;
   const definition = Array.from(new Set(glosses)).join('; ');
   const posRaw = (body.match(/<pos\b[^>]*>([\s\S]*?)<\/pos>/i) || [])[1];
-  const pos = posRaw ? canonicalPos(stripMarkup(posRaw)) : 'translation';
+  const posText = posRaw ? stripMarkup(posRaw) : '';
+  const pos = posText ? canonicalPos(posText) : 'translation';
+
+  const grammar: string[] = [];
+  const labels: string[] = [];
+  if (posText) {
+    const mappedPosSubc = TEI_SUBC[posText.toLowerCase().replace(/\./g, '').replace(/\s+/g, '')];
+    if (mappedPosSubc) pushUnique(grammar, mappedPosSubc);
+  }
+  for (const gm of body.matchAll(/<gen\b[^>]*>([\s\S]*?)<\/gen>/gi)) {
+    const g = TEI_GENDER[stripMarkup(gm[1]).toLowerCase()];
+    if (g) pushUnique(grammar, g);
+  }
+  for (const sm of body.matchAll(/<(?:subc|number)\b[^>]*>([\s\S]*?)<\/(?:subc|number)>/gi)) {
+    const v = TEI_SUBC[stripMarkup(sm[1]).toLowerCase().replace(/\./g, '')];
+    if (v) pushUnique(grammar, v);
+  }
+  for (const grm of body.matchAll(/<gram\b[^>]*type="(?:gen|subc|num)"[^>]*>([\s\S]*?)<\/gram>/gi)) {
+    const raw = stripMarkup(grm[1]).toLowerCase().replace(/\./g, '');
+    const v = TEI_GENDER[raw] || TEI_SUBC[raw];
+    if (v) pushUnique(grammar, v);
+  }
+  for (const um of body.matchAll(/<usg\b[^>]*>([\s\S]*?)<\/usg>/gi)) {
+    const u = stripMarkup(um[1]);
+    if (u && u.length <= 40) pushUnique(labels, u);
+  }
+  const extra =
+    grammar.length || labels.length
+      ? { ...(grammar.length ? { grammar } : {}), ...(labels.length ? { labels } : {}) }
+      : undefined;
+
   for (const headword of Array.from(new Set(orths))) {
     const key = `${headword.toLowerCase()}|${definition}`;
     if (seen) {
       if (seen.has(key)) continue;
       seen.add(key);
     }
-    out.push({ headword, language, pos, definition });
+    out.push({ headword, language, pos, definition, ...(extra ? { extra } : {}) });
   }
   return out;
 }
@@ -241,6 +494,96 @@ const JMDICT_POS: Array<[RegExp, string]> = [
   [/^aux/, 'auxiliary'],
 ];
 
+const JMDICT_MISC: Record<string, string> = {
+  arch: 'archaic',
+  obs: 'obsolete',
+  dated: 'dated',
+  rare: 'rare',
+  col: 'colloquial',
+  sl: 'slang',
+  vulg: 'vulgar',
+  derog: 'derogatory',
+  form: 'formal',
+  hum: 'humble',
+  hon: 'honorific',
+  pol: 'polite',
+  joc: 'humorous',
+  poet: 'poetic',
+  sens: 'sensitive',
+  chn: 'childish',
+  litf: 'literary',
+  hist: 'historical',
+  on_mim: 'onomatopoeic',
+  'on-mim': 'onomatopoeic',
+  fam: 'familiar',
+  fem: 'feminine',
+  male: 'masculine',
+};
+
+const JMDICT_FIELD: Record<string, string> = {
+  comp: 'computing',
+  law: 'law',
+  med: 'medicine',
+  math: 'mathematics',
+  food: 'food',
+  music: 'music',
+  ling: 'linguistics',
+  bot: 'botany',
+  zool: 'zoology',
+  chem: 'chemistry',
+  physics: 'physics',
+  econ: 'economics',
+  finc: 'finance',
+  bus: 'business',
+  mil: 'military',
+  sports: 'sports',
+  archit: 'architecture',
+  astron: 'astronomy',
+  geol: 'geology',
+  anat: 'anatomy',
+  biol: 'biology',
+  art: 'art',
+  baseb: 'baseball',
+  buddh: 'Buddhism',
+  shinto: 'Shinto',
+  christn: 'Christianity',
+  electr: 'electronics',
+  engr: 'engineering',
+  geogr: 'geography',
+  geom: 'geometry',
+  gramm: 'grammar',
+  internet: 'internet',
+  logic: 'logic',
+  mahj: 'mahjong',
+  manga: 'manga',
+  met: 'meteorology',
+  pharm: 'pharmacology',
+  phil: 'philosophy',
+  photo: 'photography',
+  print: 'printing',
+  psych: 'psychology',
+  rail: 'rail',
+  shogi: 'shogi',
+  stat: 'statistics',
+  sumo: 'sumo',
+  telec: 'telecommunications',
+  vidg: 'video games',
+};
+
+const JMDICT_DIALECT: Record<string, string> = {
+  ksb: 'Kansai',
+  ktb: 'Kyoto',
+  osb: 'Osaka',
+  kyb: 'Kyoto',
+  tsb: 'Tosa',
+  thb: 'Tohoku',
+  hob: 'Hokkaido',
+  kyu: 'Kyushu',
+  nab: 'Nagano',
+  rkb: 'Ryukyuan',
+  tsug: 'Tsugaru',
+};
+
 function jmdictPos(codes: unknown): string | null {
   for (const code of Array.isArray(codes) ? codes : []) {
     for (const [re, pos] of JMDICT_POS) if (re.test(String(code))) return pos;
@@ -252,23 +595,51 @@ function jmdictPos(codes: unknown): string | null {
  * One word object from jmdict-simplified (`jmdict-eng-*.json` holds one word per
  * line inside `"words": [...]`). Senses that share a part of speech become one row
  * per spelling; kanji spellings carry their reading in brackets, as CC-CEDICT rows do.
+ * Preserves vt/vi transitivity and JMdict field/misc/dialect metadata in `extra`.
  */
 export function parseJmdictWord(word: any): ParsedOfflineEntry[] {
   const kanji: Array<{ text: string }> = Array.isArray(word?.kanji) ? word.kanji : [];
   const kana: Array<{ text: string; appliesToKanji?: string[] }> = Array.isArray(word?.kana) ? word.kana : [];
-  const groups: Array<{ pos: string; glosses: string[] }> = [];
+  const groups: Array<{ pos: string; glosses: string[]; grammar: string[]; labels: string[] }> = [];
   let pos = 'unknown';
   for (const sense of Array.isArray(word?.sense) ? word.sense : []) {
-    const p = jmdictPos(sense?.partOfSpeech);
+    const posCodes: string[] = Array.isArray(sense?.partOfSpeech) ? sense.partOfSpeech.map(String) : [];
+    const p = jmdictPos(posCodes);
     if (p) pos = p;
     const glosses = (Array.isArray(sense?.gloss) ? sense.gloss : [])
       .filter((g: any) => !g?.lang || g.lang === 'eng')
       .map((g: any) => String(g?.text || '').trim())
       .filter(Boolean);
     if (!glosses.length) continue;
+
+    const grammar: string[] = [];
+    const labels: string[] = [];
+    for (const c of posCodes) {
+      if (c === 'vt') pushUnique(grammar, 'transitive');
+      else if (c === 'vi') pushUnique(grammar, 'intransitive');
+      else if (c === 'aux-v') pushUnique(grammar, 'auxiliary');
+    }
+    for (const f of Array.isArray(sense?.field) ? sense.field : []) {
+      const code = String(f || '').trim().toLowerCase();
+      if (code) pushUnique(labels, JMDICT_FIELD[code] || code);
+    }
+    for (const d of Array.isArray(sense?.dialect) ? sense.dialect : []) {
+      const code = String(d || '').trim().toLowerCase();
+      if (code) pushUnique(labels, JMDICT_DIALECT[code] || code);
+    }
+    for (const m of Array.isArray(sense?.misc) ? sense.misc : []) {
+      const code = String(m || '').trim().toLowerCase();
+      if (code && JMDICT_MISC[code]) pushUnique(labels, JMDICT_MISC[code]);
+    }
+
     const last = groups[groups.length - 1];
-    if (last && last.pos === pos) last.glosses.push(...glosses);
-    else groups.push({ pos, glosses });
+    if (last && last.pos === pos) {
+      last.glosses.push(...glosses);
+      for (const g of grammar) pushUnique(last.grammar, g);
+      for (const l of labels) pushUnique(last.labels, l);
+    } else {
+      groups.push({ pos, glosses, grammar, labels });
+    }
   }
   if (!groups.length) return [];
   const out: ParsedOfflineEntry[] = [];
@@ -276,6 +647,10 @@ export function parseJmdictWord(word: any): ParsedOfflineEntry[] {
     (kana.find((r) => !r.appliesToKanji || r.appliesToKanji.includes('*') || r.appliesToKanji.includes(k)) || kana[0])?.text;
   for (const g of groups) {
     const gloss = Array.from(new Set(g.glosses)).join('; ');
+    const extra =
+      g.grammar.length || g.labels.length
+        ? { ...(g.grammar.length ? { grammar: g.grammar } : {}), ...(g.labels.length ? { labels: g.labels } : {}) }
+        : undefined;
     for (const k of kanji) {
       if (!k?.text) continue;
       const reading = readingFor(k.text);
@@ -284,11 +659,18 @@ export function parseJmdictWord(word: any): ParsedOfflineEntry[] {
         language: 'ja',
         pos: g.pos,
         definition: reading ? `[${reading}] ${gloss}` : gloss,
+        ...(extra ? { extra } : {}),
       });
     }
     for (const r of kana) {
       if (!r?.text) continue;
-      out.push({ headword: r.text, language: 'ja', pos: g.pos, definition: gloss });
+      out.push({
+        headword: r.text,
+        language: 'ja',
+        pos: g.pos,
+        definition: gloss,
+        ...(extra ? { extra } : {}),
+      });
     }
   }
   return out;

@@ -8,6 +8,7 @@ export interface OfflineHit {
   definition: string;
   packId: string;
   packName?: string;
+  extra?: { grammar?: string[]; labels?: string[] };
 }
 
 export type LookupOffline = (

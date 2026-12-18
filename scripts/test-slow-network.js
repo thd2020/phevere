@@ -17,11 +17,19 @@ const { withLatency } = require('./latency-http');
 
 const coreArg = process.argv.indexOf('--core');
 const coreDir = coreArg > 0 ? path.resolve(process.argv[coreArg + 1]) : path.join(__dirname, '../packages/core/src');
+const senseFreqDataCode = esbuild.buildSync({
+  entryPoints: [path.join(coreDir, 'sense-frequency-data.ts')],
+  bundle: false, platform: 'node', format: 'cjs', write: false, logLevel: 'silent',
+}).outputFiles[0].text;
+const senseFreqMod = { exports: {} };
+new vm.Script(senseFreqDataCode).runInContext(vm.createContext({ module: senseFreqMod, exports: senseFreqMod.exports }));
+const senseFreqData = senseFreqMod.exports;
+
 const compiled = esbuild.buildSync({
   entryPoints: [path.join(coreDir, 'index.ts')],
   bundle: true, platform: 'node', format: 'cjs', write: false, logLevel: 'silent',
   nodePaths: [path.join(__dirname, '../node_modules')],
-  external: ['cmu-pronouncing-dictionary'],
+  external: ['cmu-pronouncing-dictionary', './sense-frequency-data'],
 }).outputFiles[0].text;
 const script = new vm.Script(compiled);
 
@@ -36,7 +44,11 @@ function app(net, opts = {}) {
   const mod = { exports: {} };
   script.runInContext(vm.createContext({
     module: mod, exports: mod.exports, console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
-    require: (name) => (name === 'cmu-pronouncing-dictionary' ? { dictionary: {} } : require(name)),
+    require: (name) => {
+      if (name === 'cmu-pronouncing-dictionary') return { dictionary: {} };
+      if (name === './sense-frequency-data') return senseFreqData;
+      return require(name);
+    },
     setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, Date, Error, URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, Intl,
   }));
   const core = mod.exports;
@@ -54,7 +66,7 @@ function app(net, opts = {}) {
     }
     if (u.hostname === 'en.wiktionary.org' && u.pathname === '/w/api.php') return { parse: { wikitext: { '*': '' } } };
     // WordNet's sense, through Datamuse, which the lookup gives two and a half seconds on a normal network.
-    if (u.hostname === 'api.datamuse.com' && u.searchParams.get('sp') === 'cat' && u.searchParams.get('md') === 'dr') {
+    if (u.hostname === 'api.datamuse.com' && u.searchParams.get('sp') === 'cat' && /^d[pr]*$/.test(u.searchParams.get('md') || '')) {
       return [{ word: 'cat', defs: ['n\tA spiteful woman gossip.'] }];
     }
     if (u.hostname === 'api.datamuse.com') return [];
@@ -160,12 +172,12 @@ const cases = {
     assert.ok(feline < 5000 * SLACK, `a round trip after the backup went out (${feline} ms; the request's timeout is 6 s)`);
     for (const [host, n] of Object.entries(hung.net.maxInFlight)) assert.ok(n <= 3 || !/wik/.test(host), `${host}: ${n} in flight`);
   },
-  // The Free Dictionary, which carries the recording, answers two and a half to three seconds after
+  // The Free Dictionary, which carries the recording, answers a second and a half after
   // Wiktionary has painted the senses. A press on the speaker at first paint used to find no clip
-  // and speak with the synthetic voice; it now waits for the clip, and a word that has none speaks
-  // as soon as the dictionaries are in.
+  // and speak with the synthetic voice; it now waits for the clip (within the tightened 2.2 s budget),
+  // and a word that has none speaks as soon as the dictionaries are in.
   async 'a press before the recording has come'() {
-    const { core, service } = app({ delay: [2500, 3000], only: (url) => url.includes('dictionaryapi'), seed: 'harbour' });
+    const { core, service } = app({ delay: [1400, 1800], only: (url) => url.includes('dictionaryapi'), seed: 'harbour' });
     const started = Date.now();
     const first = await service.lookup('harbour', 'zh');
     const paintMs = Date.now() - started;
@@ -176,7 +188,7 @@ const cases = {
     const waitMs = Date.now() - pressed;
     assert.equal(urls.length, 1, 'the press gets the recording');
     assert.match(urls[0], /harbour-uk\.mp3$/);
-    const cat = app({ delay: [2500, 3000], only: (url) => url.includes('dictionaryapi'), seed: 'cat' });
+    const cat = app({ delay: [1400, 1800], only: (url) => url.includes('dictionaryapi'), seed: 'cat' });
     const catPaint = await cat.service.lookup('cat', 'zh');
     const catPressed = Date.now();
     assert.equal((await cat.core.awaitRecordings((onUpdate) => cat.service.lookup('cat', 'zh', undefined, { onUpdate }))).length, 0, 'cat has no recording');

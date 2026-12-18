@@ -470,8 +470,11 @@ function lexiconPane(
   const several = order.length > 1;
   const posSections = order.map((pos) => {
     const unknown = pos === 'unknown';
-    // "noun [uncountable]": a code every sense shares goes on the heading instead.
-    const code = posGrammarHtml(result.headGrammar?.[pos]);
+    // "noun [uncountable]" or "[countable and uncountable]": a code every sense shares goes on the heading instead.
+    const code = posGrammarHtml(
+      result.headGrammar?.[pos],
+      (groups.get(pos) || []).map((d) => d.grammar),
+    );
     posInner += wrapGroup(
       pos,
       unknown ? (several ? t('mobile.lexicon.section.other') : '') : pos,

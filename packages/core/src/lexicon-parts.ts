@@ -291,12 +291,12 @@ export function phrasesHtml(groups: WordFamilyGroup[] | null | undefined, links:
   return `<div class="lx-family lx-phrases">${out}</div>`;
 }
 
-/** A grammar note that names a pattern ("with on or upon", "+ to-infinitive"): its words are set bold. */
-const PATTERN_NOTE = /^(?:with|\+|followed by|construed with|used with|takes?)\b/i;
+/** A grammar note that names a pattern ("with on or upon", "chiefly with of", "+ to-infinitive"): its words are set bold. */
+const PATTERN_NOTE = /^(?:(?:chiefly|usually|often|sometimes|especially|mostly|typically|commonly|rarely|formerly|now|also)\s+)*(?:with|\+|followed by|construed with|used with|takes?|auxiliary\s+\S)\b/i;
 /** The words of a pattern note that are not the pattern itself. */
 const PATTERN_PLAIN = new Set(
-  ('with or and also formerly usually often sometimes chiefly mainly mostly especially typically generally now rarely ' +
-    'followed by construed used take takes a an the + object infinitive to-infinitive bare gerund clause noun verb ' +
+  ('with or and also formerly usually often sometimes chiefly mainly mostly especially typically commonly generally now rarely ' +
+    'followed by construed used take takes auxiliary a an the + object infinitive to-infinitive bare gerund clause noun verb ' +
     'preposition pronoun adjective adverb phrase direct indirect plural singular that-clause').split(' '),
 );
 
@@ -322,32 +322,75 @@ export type SenseNoteFields = SenseNotes;
  * `html` is the sense's escaped HTML. A plain-text bracket at its start is a label too, as the
  * Free Dictionary writes them ("(transitive) To…"); one that only repeats the notes is dropped.
  */
+const LEAD_PROSE_RE = /^(?:someone|somebody|something)\b/i;
+const TRAIL_VALENCY_RE =
+  /\s*\[\s*((?:\([^)]+\)\s*)?(?:(?:chiefly|usually|often|especially|mostly|typically|commonly|rarely|formerly|now|also)\s+)?(?:with|\+|followed by|construed with|used with|takes?|auxiliary)\b[^[\]<]{1,60})\s*\]\s*(\.?)\s*$/i;
+
+function unescHtml(s: string): string {
+  return String(s || '')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
 export function senseLabelLead(html: string, notes?: SenseNoteFields | null, hide: string[] = []): string {
   let rest = String(html || '');
   const grammar = [...(notes?.grammar || [])];
   const labels = [...(notes?.labels || [])];
   const known = new Set([...grammar, ...labels].map((x) => x.toLowerCase()));
-  const lead = /^\s*\(([^()<]{1,80})\)\s*/.exec(rest);
-  if (lead) {
+  const fromNotes = new Set([...(notes?.grammar || []), ...(notes?.labels || [])]);
+
+  // Extract up to 3 adjacent leading parenthetical label groups ("(transitive) (archaic) To…").
+  for (let g = 0; g < 3; g += 1) {
+    const lead = /^\s*\(([^()<]{1,80})\)\s*/.exec(rest);
+    if (!lead) break;
+    const after = rest.slice(lead[0].length);
+    if (!after.trim()) break;
+    const rawLead = unescHtml(lead[1].trim());
+    const whole = rawLead.toLowerCase();
+    if (LEAD_PROSE_RE.test(whole)) break;
     // "(with on or upon, formerly also with in)" may be one note with a comma of its own.
-    const whole = lead[1].trim().toLowerCase();
     const repeats = known.has(whole) || [...known].join(', ') === whole;
-    const items = repeats ? [] : lead[1].split(/\s*,\s*/).map((x) => x.trim()).filter(Boolean);
-    rest = rest.slice(lead[0].length);
+    const items = repeats
+      ? []
+      : PATTERN_NOTE.test(whole)
+        ? [rawLead]
+        : rawLead.split(/\s*,\s*/).map((x) => x.trim()).filter(Boolean);
+    rest = after;
     for (const item of items) {
       if (known.has(item.toLowerCase())) continue;
-      // Already escaped: it goes in as it is.
       (isGrammarLabel(item) ? grammar : labels).push(item);
       known.add(item.toLowerCase());
+      fromNotes.add(item);
     }
   }
+
+  // Fold trailing bracket valency ("[(chiefly) with of]", "[with of]") into the leading grammar badge.
+  const trail = TRAIL_VALENCY_RE.exec(rest);
+  if (trail) {
+    const before = rest.slice(0, trail.index).trimEnd();
+    if (before) {
+      const cleaned = unescHtml(trail[1]).replace(/\(([^)]+)\)/g, '$1').replace(/\s+/g, ' ').trim();
+      if (cleaned && !known.has(cleaned.toLowerCase())) {
+        grammar.push(cleaned);
+        known.add(cleaned.toLowerCase());
+        fromNotes.add(cleaned);
+      }
+      const tailDot = trail[2] || '';
+      rest = tailDot && !/[.!?]$/.test(before) ? `${before}${tailDot}` : before;
+    }
+  }
+
   const hidden = new Set(hide.map((h) => h.toLowerCase()));
   const codes = grammar.filter((g) => !hidden.has(g.toLowerCase()));
-  const fromNotes = new Set([...(notes?.grammar || []), ...(notes?.labels || [])]);
   const text = (x: string) => (fromNotes.has(x) ? esc(x) : x);
   let out = '';
   if (codes.length) {
-    const inner = codes.map((g, i) => `${i ? (PATTERN_NOTE.test(g) || g.includes(',') ? '; ' : ', ') : ''}${fromNotes.has(g) ? grammarNoteHtml(g) : g}`).join('');
+    const inner = codes
+      .map((g, i) => `${i ? (PATTERN_NOTE.test(g) || g.includes(',') ? '; ' : ', ') : ''}${fromNotes.has(g) ? grammarNoteHtml(g) : PATTERN_NOTE.test(g) ? grammarNoteHtml(g) : g}`)
+      .join('');
     out += `<span class="sense-gram lx-nolink">[${inner}]</span> `;
   }
   if (labels.length) out += `<span class="sense-label lx-nolink">(${labels.map((l) => `<i>${text(l)}</i>`).join(', ')})</span> `;
@@ -384,15 +427,45 @@ export function senseNotesHtml(notes: SenseNoteFields | null | undefined, links:
 }
 
 /**
- * The countability a part of speech has as a whole, after its heading: "noun [uncountable]", as
- * Oxford Learner's prints it when every sense shares it. Nothing when the senses differ
- * ("countable and uncountable"); those carry their own. Returns the HTML and the code the
- * senses then need not repeat.
+ * The grammar a part of speech has as a whole, after its heading: "noun [uncountable]", as
+ * Oxford Learner's prints it when every sense shares it. When a multi-item head code such as
+ * `['countable', 'uncountable']` is supplied alongside `senseGrammars`, it renders
+ * `[countable and uncountable]` on the POS heading whenever no individual sense specifies
+ * its own countability (like `alacrity`, `acrimony`, `hegemony`), and stays hidden when
+ * individual senses carry their own countability (like `proposition`, `bank`). When
+ * `senseGrammars` is omitted, multi-item codes stay hidden for backward compatibility.
  */
-export function posGrammarHtml(codes: string[] | null | undefined): { html: string; hide: string[] } {
+export function posGrammarHtml(
+  codes: string[] | null | undefined,
+  senseGrammars?: Array<string[] | undefined>,
+): { html: string; hide: string[] } {
   const list = (codes || []).filter(Boolean);
-  if (list.length !== 1) return { html: '', hide: [] };
-  return { html: `<span class="lx-poscode">[${esc(list[0])}]</span>`, hide: list };
+  if (!list.length) return { html: '', hide: [] };
+  if (list.length === 1) {
+    return { html: `<span class="lx-poscode">[${esc(list[0])}]</span>`, hide: list };
+  }
+  if (senseGrammars === undefined) return { html: '', hide: [] };
+  const lower = list.map((c) => c.toLowerCase());
+  const hasCountability = lower.some((c) => /\b(?:countable|uncountable)\b/.test(c));
+  const listSet = new Set(lower);
+  const matchesHead = (sg: string[] | undefined): boolean =>
+    (sg || []).some((g) => {
+      const gl = String(g || '').toLowerCase();
+      return hasCountability ? /\b(?:countable|uncountable)\b/.test(gl) : listSet.has(gl);
+    });
+  const specifiedCount = senseGrammars.filter(matchesHead).length;
+  // Hide the dual head code when senses already carry their own per-sense tags (e.g. proposition,
+  // bank, or Kaikki-tagged senses). Show it when senses omit it (or when most senses including the
+  // leading sense omit it, as in colour, keeping per-sense distinctions visible by not hiding them).
+  if (specifiedCount > 0 && (matchesHead(senseGrammars[0]) || specifiedCount * 2 >= senseGrammars.length)) {
+    return { html: '', hide: [] };
+  }
+  let label = list.join(', ');
+  if (list.length === 2) {
+    if (listSet.has('countable') && listSet.has('uncountable')) label = 'countable and uncountable';
+    else if (listSet.has('transitive') && listSet.has('intransitive')) label = 'transitive and intransitive';
+  }
+  return { html: `<span class="lx-poscode">[${esc(label)}]</span>`, hide: specifiedCount > 0 ? [] : list };
 }
 
 /**

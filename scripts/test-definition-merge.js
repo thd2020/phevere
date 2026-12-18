@@ -60,4 +60,45 @@ assert.equal(merge([sense('Abridged, shortened or condensed; incomplete.', 'A'),
 // Apart: same words, different part of speech.
 assert.equal(merge([sense('A complete and unabridged edition of a book.', 'A', 'noun'), sense('A complete and unabridged edition of a book.', 'B', 'verb')]).length, 2);
 
-console.log('Definition merge passed: bracketed qualifiers, plurals, domain labels; apart on a different word, a narrower sense, transitivity, negation, part of speech.');
+// Merging longer Wiktionary HTML with plain-text Datamuse/FreeDict preserves inline tags & trailing valency.
+{
+  const merged = merge([
+    {
+      partOfSpeech: 'verb',
+      meaning: 'To <a href="/wiki/confuse">confuse</a> or <a href="/wiki/darken">darken</a> the meaning of a statement.',
+      source: 'Wiktionary',
+    },
+    {
+      partOfSpeech: 'verb',
+      meaning: '(transitive, formal) To confuse or darken the meaning of a statement. [with of]',
+      source: 'Datamuse',
+    },
+  ]);
+  assert.equal(merged.length, 1);
+  assert.match(merged[0].meaning, /<a href="\/wiki\/confuse">/, 'Wiktionary HTML still wins preferMeaning');
+  assert.deepEqual(merged[0].grammar, ['transitive', 'with of'], 'inline grammar & trailing valency survived merge');
+  assert.deepEqual(merged[0].labels, ['formal'], 'inline usage label survived merge');
+}
+
+// Redundant grammar clashes clean up ("countable" + "countable and uncountable", case-insensitive dedupe).
+{
+  const merged = merge([
+    { partOfSpeech: 'noun', meaning: 'Cheerful readiness and eagerness.', source: 'Wiktionary', grammar: ['countable and uncountable'], labels: ['Formal'] },
+    { partOfSpeech: 'noun', meaning: 'Cheerful readiness and eagerness.', source: 'Free Dictionary', grammar: ['countable', 'uncountable'], labels: ['formal', 'literary'] },
+  ]);
+  assert.equal(merged.length, 1);
+  assert.deepEqual(merged[0].grammar, ['countable and uncountable']);
+  assert.deepEqual(merged[0].labels, ['Formal', 'literary']);
+}
+
+// Prose parentheticals like "(someone or something)" are NOT turned into usage labels on merge.
+{
+  const merged = merge([
+    { partOfSpeech: 'verb', meaning: '(someone or something) To move forward rapidly across open ground.', source: 'Free Dictionary' },
+    { partOfSpeech: 'verb', meaning: 'To move forward rapidly across open ground.', source: 'Wiktionary' },
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].labels, undefined);
+}
+
+console.log('Definition merge passed: bracketed qualifiers, plurals, domain labels, preserved inline notes, grammar cleanup; apart on a different word, a narrower sense, transitivity, negation, part of speech.');

@@ -10,7 +10,56 @@ function capitalize(s: string): string {
   return s ? s[0].toUpperCase() + s.slice(1) : s;
 }
 
-export const LINK_TEMPLATES = new Set(['l', 'm', 'll', 'l-self', 'm-self', 'mention', 'link', 'alter', 'alt', 'll-lite']);
+export const LINK_TEMPLATES = new Set([
+  'l', 'm', 'll', 'l-self', 'm-self', 'mention', 'link', 'alter', 'alt', 'll-lite', 'l-lite', 'm-lite',
+]);
+
+/**
+ * Formats Wiktionary's {{+obj|lang|...}}, {{+preo|lang|...}}, and {{+aux|lang|...}}
+ * valency/auxiliary templates into plain grammar text ("with of", "chiefly with of",
+ * "auxiliary sein"). Shared with sense-notes.ts so sense extraction and inline rendering agree.
+ */
+export function objectUsageText(name: string, p: string[], named: Record<string, string> = {}): string {
+  const leadQ: string[] = [];
+  if (named.q) leadQ.push(named.q);
+  if (named.qual) leadQ.push(named.qual);
+  const rawItems = p.slice(1).filter(Boolean);
+  const parts: string[] = [];
+  for (const raw of rawItems) {
+    let s = String(raw || '').trim();
+    if (!s) continue;
+    if (s === 'and' || s === 'or') {
+      parts.push(s);
+      continue;
+    }
+    const qm = /<q:([^>]+)>/i.exec(s);
+    if (qm && !leadQ.includes(qm[1].trim())) leadQ.push(qm[1].trim());
+    s = s.replace(/<[a-z]+:[^>]*>/gi, '').trim();
+    s = s.replace(/^:/, '').trim();
+    if (!s) continue;
+    const alts = s.split('/').map((x) => wikiInline(x.replace(/^:/, '').trim())).filter(Boolean);
+    if (alts.length > 1) parts.push(alts.join(' or '));
+    else if (alts.length === 1) parts.push(alts[0]);
+  }
+  if (!parts.length) return '';
+  const conj = (named.conj || 'or').trim() || 'or';
+  let joined = '';
+  for (let i = 0; i < parts.length; i += 1) {
+    const cur = parts[i];
+    if (i === 0) {
+      joined = cur;
+    } else if (cur === 'and' || cur === 'or' || parts[i - 1] === 'and' || parts[i - 1] === 'or') {
+      joined += ` ${cur}`;
+    } else {
+      joined += ` ${conj} ${cur}`;
+    }
+  }
+  const head = name === '+aux' ? `auxiliary ${joined}` : `with ${joined}`;
+  const prefix = leadQ.map((q) => wikiInline(q)).filter(Boolean).join(' ');
+  const tail = (named.qq || '').trim();
+  const body = prefix ? `${prefix} ${head}` : head;
+  return tail ? `${body} (${wikiInline(tail)})` : body;
+}
 
 function templateText(t: RawTemplate): string {
   const p = t.positional;
@@ -36,6 +85,36 @@ function templateText(t: RawTemplate): string {
     case 'sense':
     case 's':
       return p.length ? `(${p.map(wikiInline).join(', ')})` : '';
+    case 'u': {
+      const term = t.named.alt || (p.length >= 2 ? p[2] || p[1] : p[0]) || '';
+      return capitalize(wikiInline(term));
+    }
+    case 'cap':
+    case 'ucf': {
+      const hasLang = p.length >= 2 && (p[0] === 'en' || languageName(p[0]) !== p[0]);
+      const term = hasLang ? t.named.alt || p[2] || p[1] || '' : t.named.alt || p[1] || p[0] || '';
+      return capitalize(wikiInline(term));
+    }
+    case 'taxlink':
+    case 'taxfmt':
+      return wikiInline(t.named.alt || p[0] || '');
+    case 'vern':
+      return wikiInline(t.named.alt || p[1] || p[0] || '');
+    case 'chem':
+      return p.filter(Boolean).map(wikiInline).join('');
+    case 'math':
+    case 'mvar': {
+      const expr = t.named['1'] || p[0] || Object.entries(t.named).map(([k, v]) => `${k} = ${v}`).join(', ');
+      return wikiInline(expr);
+    }
+    case 'defdate':
+      return p[0] ? `[${wikiInline(p[0])}]` : '';
+    case '+obj':
+    case '+preo':
+    case '+aux': {
+      const txt = objectUsageText(t.name, p, t.named);
+      return txt ? `[${txt}]` : '';
+    }
     case 'w':
       return wikiInline(t.named.alt || p[1] || p[0] || '');
     case 'ux':

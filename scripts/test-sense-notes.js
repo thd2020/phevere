@@ -27,10 +27,16 @@ function load(name) {
   return mod.exports;
 }
 
-const { labelTemplateNotes, wikiSenseSections, alignSenseNotes, isGrammarLabel, glossOwnHtml, glossLabelMark } = load('sense-notes');
+const {
+  labelTemplateNotes, wikiSenseSections, alignSenseNotes, isGrammarLabel, glossOwnHtml, glossLabelMark,
+  headNotes, extractInlineSenseNotes, kaikkiSenseNotes,
+} = load('sense-notes');
+const { wikiInline } = load('morpheme-wiki');
 const { stripSisterProjects, stripGlossText } = load('lookup-policy');
 const { pruneGlossLinks } = load('text-links');
 const { senseLabelLead, senseNotesHtml, posGrammarHtml, phrasesHtml, languageSwitchHtml, wordFamilyHtml, glossLanguage, splitByGlossLanguage } = load('lexicon-parts');
+const { parseGcideCide, parseWordNetData, parseJmdictLine, parseFreedictTeiEntry } = load('offline-pack-parsers');
+const { formOfGlossLemma, datamusePosOrder } = load('form-of');
 
 // {{lb}} labels are joined and sorted as Wiktionary joins them: qualifiers glue to the next label.
 assert.deepEqual(labelTemplateNotes(['countable', 'US', 'politics']), { grammar: ['countable'], labels: ['US', 'politics'] });
@@ -129,8 +135,9 @@ assert.deepEqual(holdSenses[1].notes.grammar, ['transitive']);
 assert.deepEqual(holdSenses[2].notes.collocations, ['walking about', 'rushing about', 'jumping about']);
 
 // A sense the API gives with its sub-senses nested in it ("go", 2026-11-06) matches its own line,
-// not the sub-sense's: the sub-sense's words are cut before matching. The API keeps an empty
-// usage-label-sense span where a label stood, and a match that disagrees with it gives nothing.
+// not the sub-sense's: the sub-sense's words are cut before matching. The API keeps a
+// usage-label-sense span where a label stood; moderate matches (< 0.85) that disagree with the
+// mark are discarded, while exact/very strong matches (>= 0.85) survive an API-omitted span.
 const goText = `==English==
 ===Verb===
 {{en-verb}}
@@ -139,6 +146,7 @@ const goText = `==English==
 ## {{lb|en|intransitive}} Of an opinion or instruction, to have (final) [[authority]]; to be authoritative.
 ## {{lb|en|intransitive}} To be acceptable.
 # {{lb|en|transitive}} To wear down.
+# {{lb|en|transitive}} To move rapidly across open ground.
 `;
 const mark = '<span class="usage-label-sense" about="#mwt257" typeof="mw:Transclusion"></span> ';
 const goApi = [
@@ -146,13 +154,20 @@ const goApi = [
   mark + 'Of an opinion or instruction, to have (final) <a href="/wiki/authority">authority</a>; to be authoritative.',
   mark + 'To be acceptable.',
   'To wear down.',
+  'To move rapidly across open ground and hills.',
 ];
 assert.equal(glossOwnHtml(goApi[0]), 'To be authoritative, accepted, or valid:\n');
-assert.deepEqual(goApi.map(glossLabelMark), [false, true, true, false]);
+assert.deepEqual(goApi.map(glossLabelMark), [false, true, true, false, false]);
 assert.ok(glossLabelMark('<span class="mw-empty-elt" about="#mwt88" typeof="mw:Transclusion"><link rel="mw:PageProp/Category" href="./Category:en:Birds"/></span>' + mark + 'A coward.'), 'an empty category span before the mark');
+assert.ok(glossLabelMark('<style data-mw>.mw-parser-output .defdate{font-size:smaller}</style>' + mark + 'A coward.'), 'leading <style> before empty usage-label-sense');
+assert.ok(glossLabelMark('<style data-mw>.x{}</style><span class="usage-label-sense">(<a>law</a>)</span> A claim.'), 'non-empty usage-label-sense after <style>');
 const goSenses = wikiSenseSections(goText, 'English')[0].senses;
 const goAligned = alignSenseNotes(goSenses, goApi.map((g) => stripGlossText(glossOwnHtml(g))), goApi.map(glossLabelMark));
-assert.deepEqual(goAligned.map((n) => n && n.grammar), [undefined, ['intransitive'], ['intransitive'], undefined], 'the parent sense gets no label, its sub-senses theirs; a gloss whose mark disagrees gets none');
+assert.deepEqual(
+  goAligned.map((n) => n && n.grammar),
+  [undefined, ['intransitive'], ['intransitive'], ['transitive'], undefined],
+  'exact match (>= 0.85) survives an omitted span; moderate match (< 0.85) with mismatched mark is still discarded',
+);
 
 // Sister-project boxes ({{wp}}, {{commons}}) come out by their class, whatever their words.
 const box =
@@ -197,10 +212,168 @@ assert.match(notes, /<b>proposition<\/b>/);
 assert.equal(senseNotesHtml({}, 'act'), '');
 assert.equal(senseNotesHtml({ synonyms: [] }, 'act'), '');
 
-// The part of speech carries a code only when every sense shares it.
+// The part of speech carries a code when every sense shares it, OR for countable+uncountable
+// when no individual sense specifies its own countability (like alacrity, acrimony, hegemony).
 assert.deepEqual(posGrammarHtml(['uncountable']), { html: '<span class="lx-poscode">[uncountable]</span>', hide: ['uncountable'] });
 assert.deepEqual(posGrammarHtml(['countable', 'uncountable']), { html: '', hide: [] });
+assert.deepEqual(posGrammarHtml(['countable', 'uncountable'], [['uncountable'], ['countable']]), { html: '', hide: [] }, 'proposition: per-sense countability stays on senses');
+assert.deepEqual(
+  posGrammarHtml(['countable', 'uncountable'], [undefined, undefined]),
+  { html: '<span class="lx-poscode">[countable and uncountable]</span>', hide: ['countable', 'uncountable'] },
+  'alacrity/acrimony/hegemony: renders [countable and uncountable] on POS heading when senses omit countability',
+);
 assert.deepEqual(posGrammarHtml(undefined), { html: '', hide: [] });
+
+// Adjacent leading parenthetical groups (up to 3) and trailing bracket valency in senseLabelLead.
+assert.equal(
+  senseLabelLead('(transitive) (archaic) (law) To revoke a decree.'),
+  '<span class="sense-gram lx-nolink">[transitive]</span> <span class="sense-label lx-nolink">(<i>archaic</i>, <i>law</i>)</span> To revoke a decree.',
+);
+assert.equal(
+  senseLabelLead('Completely lacking or empty [(chiefly) with of].'),
+  '<span class="sense-gram lx-nolink">[chiefly with <b>of</b>]</span> Completely lacking or empty.',
+);
+
+// Morpheme-wiki templateText coverage: U, cap, ucf, l-lite, m-lite, taxlink, vern, chem, math, defdate, +obj, +preo, +aux, ng, non-gloss.
+assert.equal(wikiInline('{{U|en|the}} {{cap|quick}} {{ucf|fox}}'), 'The Quick Fox');
+assert.equal(wikiInline('{{l-lite|en|bank}} and {{m-lite|en|banco}}'), 'bank and banco');
+assert.equal(wikiInline('{{taxlink|Canis lupus|species}} ({{vern|gray wolf}})'), 'Canis lupus (gray wolf)');
+assert.equal(wikiInline('Formula {{chem|H|2|O}} where {{math|x = 2}} {{defdate|from 16th c.}}'), 'Formula H2O where x = 2 [from 16th c.]');
+assert.equal(wikiInline('Lacking {{+preo|en|of|q=chiefly}}'), 'Lacking [chiefly with of]');
+assert.equal(wikiInline('To go {{+aux|de|sein}}'), 'To go [auxiliary sein]');
+assert.equal(wikiInline('{{ng|Used to greet}} / {{non-gloss|Expressing joy}}'), 'Used to greet / Expressing joy');
+
+// Expanded aliases, qualifiers, grammar labels, headNotes, trailing +obj/+preo/+aux, {{q}} routing, nymTerm cleanup.
+assert.deepEqual(labelTemplateNotes(['vi', 'arch', 'hist', 'derog', 'vulg']), { grammar: ['intransitive'], labels: ['archaic', 'historical', 'derogatory', 'vulgar'] });
+assert.deepEqual(labelTemplateNotes(['vt', 'not-comparable', 'in-plural', 'lit', 'metaph']), { grammar: ['transitive', 'not comparable', 'in the plural'], labels: ['literally', 'figurative'] });
+assert.ok(isGrammarLabel('usually in the plural'));
+assert.ok(isGrammarLabel('not generally comparable'));
+assert.ok(isGrammarLabel('perfective'));
+assert.ok(isGrammarLabel('masculine'));
+assert.ok(isGrammarLabel('chiefly with of'));
+
+assert.deepEqual(headNotes('{{en-noun|s|-}}\n# A sense.\n'), { grammar: ['usually countable'], labels: [] });
+assert.deepEqual(headNotes('{{en-plural noun}}\n# A sense.\n'), { grammar: ['plural only'], labels: [] });
+assert.deepEqual(headNotes('{{en-adj|-}}\n# A sense.\n'), { grammar: ['not comparable'], labels: [] });
+assert.deepEqual(headNotes('{{en-adj|-,more}}\n# A sense.\n'), { grammar: ['not generally comparable'], labels: [] });
+assert.deepEqual(headNotes('{{en-adv|-}}\n# A sense.\n'), { grammar: ['not comparable'], labels: [] });
+assert.deepEqual(headNotes('{{en-verb}} {{tlb|en|transitive}}\n# To belittle.\n'), { grammar: ['transitive'], labels: [] });
+assert.deepEqual(headNotes('{{en-adj}} {{tlb|en|obsolete}}\n# Strengthened.\n'), { grammar: [], labels: ['obsolete'] });
+assert.deepEqual(headNotes('{{fr-noun|f}}\n# foo\n').grammar, ['feminine']);
+assert.deepEqual(headNotes('{{de-noun|n,,^er}}\n# Haus\n').grammar, ['neuter']);
+assert.deepEqual(headNotes('{{es-noun|m}}\n# perro\n').grammar, ['masculine']);
+assert.deepEqual(headNotes('{{ru-verb|сде́лать|pf}}\n# to do\n').grammar, ['perfective']);
+
+{
+  const extraWiki = `==English==
+===Adjective===
+{{en-adj|-}} {{tlb|en|obsolete}}
+
+# {{q|predicative}} Completely lacking or empty. {{+preo|en|of|q=chiefly}}
+#: {{syn|en|counsel#Noun|mul:vacuus}}
+`;
+  const sec = wikiSenseSections(extraWiki, 'English')[0];
+  assert.deepEqual(sec.head, ['not comparable']);
+  assert.deepEqual(sec.headLabels, ['obsolete']);
+  assert.deepEqual(sec.senses[0].notes.grammar, ['predicative', 'chiefly with of']);
+  assert.deepEqual(sec.senses[0].notes.labels, ['obsolete']);
+  assert.deepEqual(sec.senses[0].notes.synonyms, ['counsel', 'vacuus']);
+  assert.equal(sec.senses[0].labelled, undefined, 'headLabels do not set inline labelled flag');
+}
+
+// extractInlineSenseNotes: extracts leading label groups & trailing valency, preserves prose parens.
+assert.deepEqual(extractInlineSenseNotes('(transitive, law) (archaic) To revoke a decree. [with of]'), {
+  meaning: 'To revoke a decree.',
+  grammar: ['transitive', 'with of'],
+  labels: ['law', 'archaic'],
+});
+assert.deepEqual(extractInlineSenseNotes('Completely lacking or empty [(chiefly) with of]'), {
+  meaning: 'Completely lacking or empty',
+  grammar: ['chiefly with of'],
+  labels: [],
+});
+assert.deepEqual(extractInlineSenseNotes('(someone or something) To move forward.'), {
+  meaning: '(someone or something) To move forward.',
+  grammar: [],
+  labels: [],
+});
+assert.deepEqual(extractInlineSenseNotes('(especially of a person) Cheerful and confident.'), {
+  meaning: '(especially of a person) Cheerful and confident.',
+  grammar: [],
+  labels: [],
+});
+
+// kaikkiSenseNotes: structured grammar, labels, synonyms, antonyms, head_templates -> WikiPosSection[]
+{
+  const kaikkiSecs = kaikkiSenseNotes(
+    [
+      {
+        lang_code: 'en',
+        pos: 'verb',
+        head_templates: [{ name: 'en-verb', args: {} }, { name: 'tlb', args: { 1: 'en', 2: 'transitive' } }],
+        senses: [
+          {
+            glosses: ['To disparage or belittle someone.'],
+            raw_glosses: ['(transitive, formal) To disparage or belittle someone. [with of]'],
+            tags: ['formal', 'transitive'],
+            topics: ['law'],
+            raw_tags: ['chiefly UK'],
+            synonyms: [{ word: 'disparage' }, { word: 'belittle' }],
+            antonyms: [{ word: 'praise' }],
+          },
+        ],
+      },
+    ],
+    'en',
+  );
+  assert.equal(kaikkiSecs.length, 1);
+  assert.deepEqual(kaikkiSecs[0].head, ['transitive']);
+  assert.deepEqual(kaikkiSecs[0].senses[0].notes, {
+    grammar: ['transitive', 'with of'],
+    labels: ['formal', 'law', 'chiefly UK'],
+    synonyms: ['disparage', 'belittle'],
+    antonyms: ['praise'],
+  });
+}
+
+// Offline pack parsers: GCIDE transitivity/labels/stub-skip, WordNet adj syntax/verb frames, JMdict & FreeDict TEI extra
+{
+  const gcide = parseGcideCide(`
+    <p><ent>Denigrate</ent><hw>Den"i*grate</hw>, <pos>v. t.</pos> <def>To blacken; to defame.</def></p>
+    <p><ent>Silly</ent><hw>Sil"ly</hw>, <pos>a.</pos> <def><mark>Obs.</mark> Happy; blessed.</def></p>
+    <p><ent>Sanguine</ent><hw>San"guine</hw>, <pos>n.</pos> <def><fld>(Her.)</fld> Blood-red tincture.</def></p>
+    <p><ent>Squint</ent><hw>Squint</hw>, <pos>a. &amp; n.</pos> <def>a. &amp; n. from <er>Squint</er>, v.</def></p>
+    <p><ent>May</ent><hw>Might</hw>, <pos>v.</pos> <def>imp. of <er>May</er> .</def></p>
+  `);
+  assert.equal(gcide.length, 3, 'pure GCIDE cross-ref stubs are skipped');
+  assert.deepEqual(gcide[0].extra, { grammar: ['transitive'] });
+  assert.deepEqual(gcide[1].extra, { labels: ['obsolete'] });
+  assert.match(gcide[1].definition, /^\(obsolete\)/);
+  assert.deepEqual(gcide[2].extra, { labels: ['heraldry'] });
+
+  const wnAdj = parseWordNetData('00001740 00 a 01 tantamount(p) 0 000 | being essentially equal to something\n');
+  assert.deepEqual(wnAdj[0].extra, { grammar: ['predicative'] });
+  const wnVerb = parseWordNetData('00001740 29 v 01 obfuscate 0 000 02 + 08 00 + 11 00 | make obscure or unclear\n');
+  assert.deepEqual(wnVerb[0].extra, { grammar: ['transitive'] });
+
+  const jm = parseJmdictLine(
+    '{"id":"1358280","kanji":[{"text":"食べる"}],"kana":[{"text":"たべる"}],"sense":[{"partOfSpeech":["v1","vt"],"field":["food"],"dialect":["ksb"],"misc":["col"],"gloss":[{"lang":"eng","text":"to eat"}]}]}',
+  );
+  assert.deepEqual(jm[0].extra, { grammar: ['transitive'], labels: ['food', 'Kansai', 'colloquial'] });
+
+  const tei = parseFreedictTeiEntry(
+    '<form><orth>Haus</orth></form><gramGrp><pos>n</pos><gen>n</gen></gramGrp><sense><usg type="dom">archit</usg><cit type="trans"><quote>house</quote></cit></sense>',
+    'de',
+  );
+  assert.deepEqual(tei[0].extra, { grammar: ['neuter'], labels: ['archit'] });
+
+  // GCIDE form-of recognition + Datamuse POS order helper
+  assert.equal(formOfGlossLemma('a. & n. from Squint, v.'), 'squint');
+  assert.equal(formOfGlossLemma('imp. of May .'), 'may');
+  assert.equal(formOfGlossLemma('p. p. of Write.'), 'write');
+  assert.equal(formOfGlossLemma('A kind of bird.'), null, 'ordinary prose must not match GCIDE stub');
+  assert.deepEqual(datamusePosOrder({ word: 'ephemeral', tags: ['adj', 'n', 'ipa_pron:ɪˈfɛm.ə.ɹəl'] }), ['adjective', 'noun']);
+}
 
 // Phrases: phrasal verbs (the verb and its particles), idioms, the rest; the family leaves them out.
 const family = [

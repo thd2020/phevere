@@ -67,6 +67,12 @@ sure('der Hund und die Katze', 'de');
 // Plain ASCII words cannot be told apart locally.
 guess('serendipity', 'en');
 guess('Haus', 'en');
+// "î" is shared by French and Romanian, so French words like boîte must not be misclassified as confident Romanian.
+assert.notEqual(detectLanguageLocal('boîte').confident, true);
+assert.notEqual(detectLanguageLocal('maître').confident, true);
+assert.notEqual(detectLanguageLocal('île').confident, true);
+sure('mână', 'ro');
+sure('forêt', 'fr');
 assert.equal(isPlainLatinWord('Haus'), true);
 assert.equal(isPlainLatinWord('two words'), false);
 assert.equal(isPlainLatinWord('Straße'), false);

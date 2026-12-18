@@ -56,14 +56,30 @@ export async function lookupOfflineHits(
          WHERE (${matchSql}) LIMIT ?`,
         [...forms, limit],
       );
-  return rows.map((r) => ({
-    headword: String(r.headword),
-    language: String(r.language),
-    pos: r.pos ? String(r.pos) : undefined,
-    definition: String(r.definition),
-    packId: String(r.pack_id),
-    packName: r.pack_name ? String(r.pack_name) : undefined,
-  }));
+  return rows.map((r) => {
+    let extra: { grammar?: string[]; labels?: string[] } | undefined;
+    if (r.extra) {
+      try {
+        const parsed = typeof r.extra === 'string' ? JSON.parse(r.extra) : r.extra;
+        if (parsed && typeof parsed === 'object') {
+          const grammar = Array.isArray(parsed.grammar) ? parsed.grammar.map(String).filter(Boolean) : undefined;
+          const labels = Array.isArray(parsed.labels) ? parsed.labels.map(String).filter(Boolean) : undefined;
+          if (grammar?.length || labels?.length) extra = { ...(grammar?.length ? { grammar } : {}), ...(labels?.length ? { labels } : {}) };
+        }
+      } catch {
+        /* ignore malformed extra JSON */
+      }
+    }
+    return {
+      headword: String(r.headword),
+      language: String(r.language),
+      pos: r.pos ? String(r.pos) : undefined,
+      definition: String(r.definition),
+      packId: String(r.pack_id),
+      packName: r.pack_name ? String(r.pack_name) : undefined,
+      ...(extra ? { extra } : {}),
+    };
+  });
 }
 
 export async function listCatalogStatus(): Promise<CatalogStatus[]> {

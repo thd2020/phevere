@@ -6,6 +6,7 @@
 import { isGrammaticalFormOfGloss } from './lookup-policy';
 import { latinLemmasByPos } from './text-normalize';
 import { exampleKey, tidyExample } from './example-text';
+import { extractInlineSenseNotes } from './sense-notes';
 
 export { exampleKey, tidyExample };
 
@@ -303,14 +304,46 @@ export function sameSense(a: string, b: string): boolean {
   return areSimilar({ partOfSpeech: '', meaning: a, source: '' }, { partOfSpeech: '', meaning: b, source: '' });
 }
 
-/** The grammar codes, labels and collocations of two merged senses, each listed once. */
-function notesUnion(a: MergeableDefinition, b: MergeableDefinition): Pick<MergeableDefinition, 'grammar' | 'labels' | 'collocations'> {
-  const out: Pick<MergeableDefinition, 'grammar' | 'labels' | 'collocations'> = {};
-  for (const k of ['grammar', 'labels', 'collocations'] as const) {
-    const list: string[] = [];
-    for (const x of [...(a[k] || []), ...(b[k] || [])]) if (x && !list.some((y) => y.toLowerCase() === x.toLowerCase())) list.push(x);
-    if (list.length) out[k] = list;
+/** Drop less-specific grammar codes when a more specific combined code is already present. */
+function cleanGrammarList(list: string[]): string[] {
+  const low = new Set(list.map((x) => x.toLowerCase()));
+  const drop = new Set<string>();
+  if (low.has('countable and uncountable')) {
+    drop.add('countable');
+    drop.add('uncountable');
   }
+  if (low.has('usually uncountable')) drop.add('uncountable');
+  if (low.has('usually countable')) drop.add('countable');
+  if (low.has('not generally comparable')) drop.add('not comparable');
+  if (low.has('usually in the plural') || low.has('always in the plural') || low.has('often in the plural')) {
+    drop.add('in the plural');
+    drop.add('in plural');
+  }
+  return drop.size ? list.filter((x) => !drop.has(x.toLowerCase())) : list;
+}
+
+/** The grammar codes, labels and collocations of two merged senses, each listed once. */
+function notesUnion(
+  a: MergeableDefinition,
+  b: MergeableDefinition,
+  extraGrammar: string[] = [],
+  extraLabels: string[] = [],
+): Pick<MergeableDefinition, 'grammar' | 'labels' | 'collocations'> {
+  const out: Pick<MergeableDefinition, 'grammar' | 'labels' | 'collocations'> = {};
+  const addUnique = (items: string[]): string[] => {
+    const list: string[] = [];
+    for (const x of items) {
+      const t = String(x || '').trim();
+      if (t && !list.some((y) => y.toLowerCase() === t.toLowerCase())) list.push(t);
+    }
+    return list;
+  };
+  const grammar = cleanGrammarList(addUnique([...(a.grammar || []), ...(b.grammar || []), ...extraGrammar]));
+  if (grammar.length) out.grammar = grammar;
+  const labels = addUnique([...(a.labels || []), ...(b.labels || []), ...extraLabels]);
+  if (labels.length) out.labels = labels;
+  const collocations = addUnique([...(a.collocations || []), ...(b.collocations || [])]);
+  if (collocations.length) out.collocations = collocations;
   return out;
 }
 
@@ -344,6 +377,10 @@ export function mergeSimilarDefinitions(defs: MergeableDefinition[]): MergeableD
     }
 
     const base = clusters[mergedInto];
+    // Preserve inline grammar/usage tags from plain-text glosses BEFORE preferMeaning chooses
+    // the winning wording (e.g. longer Wiktionary HTML must not drop Datamuse/FreeDict tags).
+    const baseInline = extractInlineSenseNotes(base.meaning);
+    const incInline = extractInlineSenseNotes(incoming.meaning);
     const sources = [...citeList(base), ...citeList(incoming)];
     const posA = canonicalPos(base.partOfSpeech);
     const posB = canonicalPos(incoming.partOfSpeech);
@@ -361,7 +398,12 @@ export function mergeSimilarDefinitions(defs: MergeableDefinition[]): MergeableD
       source: formatSourceLabel(sources),
       senseOrder: Math.min(base.senseOrder ?? 80, incoming.senseOrder ?? 80),
       ...(base.ownSense || incoming.ownSense ? { ownSense: true } : {}),
-      ...notesUnion(base, incoming),
+      ...notesUnion(
+        base,
+        incoming,
+        [...baseInline.grammar, ...incInline.grammar],
+        [...baseInline.labels, ...incInline.labels],
+      ),
     };
   }
 

@@ -225,17 +225,36 @@ function posOrder(defs) {
 const indexOf = (defs, re) => defs.findIndex((d) => re.test(d.meaning));
 const find = (defs, re) => defs.find((d) => re.test(d.meaning));
 
-// Not loaded yet: the input comes back untouched (the first lookup must not wait).
+// Not loaded yet: when there is no status-tier inversion, the input comes back untouched
+// (the first lookup must not wait). When an obsolete sense/POS leads a live one, Layer 1
+// demotes it immediately even before WordNet finishes loading.
 {
   const defs = defsFor('bear');
   assert.strictEqual(sf.senseFrequencyReady(), false);
   assert.strictEqual(sf.orderSensesByFrequency('bear', defs), defs);
+
+  const sillyPreload = [
+    { partOfSpeech: 'adjective', meaning: '(obsolete) Happy, blessed, innocent.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: 'Foolish, lacking good sense.', source: 'Free Dictionary API' },
+  ];
+  const sillyOut = sf.orderSensesByFrequency('silly', sillyPreload);
+  assert.match(sillyOut[0].meaning, /^Foolish/, 'Layer 1 demotes obsolete sense even before WordNet loads');
+
+  const tantamountPreload = [
+    { partOfSpeech: 'verb', meaning: '(obsolete) To be equivalent to.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: 'Equivalent in effect or significance.', source: 'Free Dictionary API' },
+  ];
+  const tantOut = sf.orderSensesByFrequency('tantamount', tantamountPreload);
+  assert.deepStrictEqual(posOrder(tantOut), ['adjective', 'verb'], 'Layer 1 demotes all-obsolete POS even before WordNet loads');
 }
 
 sf.primeSenseFrequency({
   words: sf.SENSE_FREQUENCY_WORDS,
   vocab: sf.SENSE_FREQUENCY_VOCAB,
   synsets: sf.SENSE_FREQUENCY_SYNSETS,
+  monoPos: sf.SENSE_FREQUENCY_MONO_POS,
+  verbGrammar: sf.SENSE_FREQUENCY_VERB_GRAMMAR,
+  adjGrammar: sf.SENSE_FREQUENCY_ADJ_GRAMMAR,
 });
 assert.strictEqual(sf.senseFrequencyReady(), true);
 
@@ -331,13 +350,262 @@ assert.strictEqual(sf.frequencyBand(106), 6);
   assert.deepStrictEqual(posOrder(out), ['preposition', 'verb', 'noun', 'interjection']);
 }
 
-// No counts for the word: nothing moves.
+// No counts for the word: nothing moves when tiers and consensus tie.
 {
   const defs = [
     { partOfSpeech: 'noun', meaning: 'b', source: 'x' },
     { partOfSpeech: 'verb', meaning: 'a', source: 'x' },
   ];
   assert.strictEqual(sf.orderSensesByFrequency('phevere', defs), defs);
+}
+
+// ------------------------------------------------ Layer 1: senseStatusTier
+{
+  const tier = (meaning, labels) => sf.senseStatusTier({ partOfSpeech: 'noun', meaning, labels, source: 'x' });
+  // Tier 0: core modern / grammar-only / standard register / broad national varieties
+  assert.strictEqual(tier('A building for living in.'), 0);
+  assert.strictEqual(tier('(countable, formal) An official statement.'), 0);
+  assert.strictEqual(tier('(informal, chiefly UK) A close friend.'), 0);
+  assert.strictEqual(tier('(figuratively, by extension) A turning point.'), 0);
+  assert.strictEqual(tier('(law) A formal claim.'), 0);
+  assert.strictEqual(tier('(Australia) A small town.'), 0);
+  assert.strictEqual(tier('(of her) Pertaining to a female subject.'), 0, '"her" pronoun must not trigger heraldry');
+  // Tier 1: niche domain, slang, vulgar, literary, poetic, humorous, dated, nonstandard, narrow dialect
+  assert.strictEqual(tier('(heraldry) A blood-red tincture.'), 1);
+  assert.strictEqual(tier('(Her.) Blood-red.'), 1);
+  assert.strictEqual(tier('(alchemy) Transmutation.'), 1);
+  assert.strictEqual(tier('(nautical) Direction of a vessel.'), 1);
+  assert.strictEqual(tier('(slang) Money.'), 1);
+  assert.strictEqual(tier('(dated) A radio receiver.'), 1);
+  assert.strictEqual(tier('(Scotland) A young lad.'), 1);
+  assert.strictEqual(tier('(Australia, dialectal) A creek.'), 1);
+  assert.strictEqual(tier('A small hill.', ['Yorkshire']), 1);
+  // Tier 2: rare, archaic, historical, proscribed, eye dialect, nonce-word
+  assert.strictEqual(tier('(archaic) Obedient; compliant.'), 2);
+  assert.strictEqual(tier('(rare) To darken.'), 2);
+  assert.strictEqual(tier('(historical) A medieval tax.'), 2);
+  assert.strictEqual(tier('(proscribed) Regardless.'), 2);
+  assert.strictEqual(tier('(eye dialect) Going to.'), 2);
+  assert.strictEqual(tier('(nonce-word) A made-up thing.'), 2);
+  // Tier 3: obsolete, extinct, archaic+obsolete, stub/heading/GCIDE cross-ref
+  assert.strictEqual(tier('(obsolete) Happy, blessed, innocent.'), 3);
+  assert.strictEqual(tier('(archaic, obsolete) Weak, helpless.'), 3);
+  assert.strictEqual(tier('A strange beast. [Obs.]'), 3);
+  assert.strictEqual(tier('This term needs a definition.'), 3);
+  assert.strictEqual(tier('a. & n. from Squint, v.'), 3);
+  assert.strictEqual(tier('See lights.'), 3);
+}
+
+// ------------------------------------------------ Layer 2: no backward fill & no Tier 1-3 inheritance
+{
+  const out = sf.orderSensesByFrequency('silly', [
+    { partOfSpeech: 'noun', meaning: 'A silly person.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: '(obsolete) Happy, blessed, innocent.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: 'Unaligned obscure filler gloss with zero overlap.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: 'Ludicrous, foolish; lacking good sense or judgement.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: '(archaic) Weak, frail, helpless.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: 'Lacking seriousness; given to frivolity.', source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(posOrder(out), ['adjective', 'noun']);
+  assert.match(out[0].meaning, /^Ludicrous, foolish/, 'aligned common sense beats unaligned index-0 and obsolete');
+  assert.ok(indexOf(out, /^Lacking seriousness/) < indexOf(out, /Unaligned obscure/), 'aligned band 1 beats unaligned');
+  assert.ok(indexOf(out, /Unaligned obscure/) < indexOf(out, /^\(archaic\)/), 'unaligned Tier 0 beats Tier 2');
+  assert.ok(indexOf(out, /^\(archaic\)/) < indexOf(out, /^\(obsolete\)/), 'Tier 2 beats Tier 3');
+}
+
+// ------------------------------------------------ Layer 3: Expanded WordNet, monoPos, UK->US, zero-SemCor rank prior
+{
+  // ephemeral: adj (count 1) beats FreeDict's rare noun (count 0)
+  const eph = sf.orderSensesByFrequency('ephemeral', [
+    { partOfSpeech: 'noun', meaning: 'Something which lasts for a short period of time; a short-lived insect.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: 'Lasting for a very short period of time; fleeting.', source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(posOrder(eph), ['adjective', 'noun']);
+
+  // Monosemous words via SENSE_FREQUENCY_MONO_POS
+  for (const [word, expectedPos, wrongPos] of [
+    ['ubiquitous', 'adjective', 'noun'],
+    ['esoteric', 'adjective', 'noun'],
+    ['devoid', 'adjective', 'verb'],
+    ['tantamount', 'adjective', 'verb'],
+    ['alacrity', 'noun', 'verb'],
+    ['acrimony', 'noun', 'adjective'],
+    ['hegemony', 'noun', 'adjective'],
+    ['obfuscate', 'verb', 'adjective'],
+    ['garble', 'verb', 'noun'],
+    ['conflate', 'verb', 'adjective'],
+  ]) {
+    const out = sf.orderSensesByFrequency(word, [
+      { partOfSpeech: wrongPos, meaning: `A rare ${wrongPos} use.`, source: 'Free Dictionary API' },
+      { partOfSpeech: expectedPos, meaning: `The primary modern ${expectedPos} meaning.`, source: 'Free Dictionary API' },
+    ]);
+    assert.deepStrictEqual(posOrder(out), [expectedPos, wrongPos], `${word} monoPos puts ${expectedPos} first`);
+  }
+
+  // sanguine: zero-SemCor polysemous word -> adj (2 WN senses) before noun (1 WN sense),
+  // and inside adj, WN sense 1 (optimistic) beats WN sense 2 (ruddy) beats heraldry (Tier 1).
+  const sang = sf.orderSensesByFrequency('sanguine', [
+    { partOfSpeech: 'noun', meaning: '(heraldry) A blood-red tincture.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: '(heraldry) Of a blood-red colour.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: 'Inclined to a healthy reddish color; ruddy.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: 'Confidently optimistic and cheerful.', source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(posOrder(sang), ['adjective', 'noun']);
+  assert.match(sang[0].meaning, /^Confidently optimistic/);
+  assert.match(sang[1].meaning, /^Inclined to a healthy reddish/);
+  assert.match(sang[2].meaning, /^\(heraldry\)/);
+
+  // buxom: WN sense 1 (full-figured/bosom) > WN sense 2 (plump/vigorous) > archaic (obedient)
+  const bux = sf.orderSensesByFrequency('buxom', [
+    { partOfSpeech: 'adjective', meaning: '(archaic) Obedient, compliant, tractable.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: 'Healthily plump and vigorous.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: "Of a woman's body: having a large bosom and pleasing curves.", source: 'Free Dictionary API' },
+  ]);
+  assert.match(bux[0].meaning, /large bosom/);
+  assert.match(bux[1].meaning, /Healthily plump/);
+  assert.match(bux[2].meaning, /^\(archaic\)/);
+
+  // knave: WN sense 1 (scoundrel) > WN sense 2 (jack in cards) > archaic (boy/servant)
+  const knave = sf.orderSensesByFrequency('knave', [
+    { partOfSpeech: 'noun', meaning: '(archaic) A boy, lad, or male servant.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'noun', meaning: 'One of four face cards in a deck bearing a picture of a young prince; a jack.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'noun', meaning: 'A deceitful and unreliable scoundrel; a rogue.', source: 'Free Dictionary API' },
+  ]);
+  assert.match(knave[0].meaning, /scoundrel/);
+  assert.match(knave[1].meaning, /face cards/);
+  assert.match(knave[2].meaning, /^\(archaic\)/);
+
+  // squint: verb (count 3) leads noun & adj
+  const squint = sf.orderSensesByFrequency('squint', [
+    { partOfSpeech: 'noun', meaning: 'Abnormal alignment of one or both eyes.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: 'Directed to one side with doubt or suspicion.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'verb', meaning: 'To partly close the eyes, as against bright light.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'verb', meaning: "To cross one's eyes as if in strabismus.", source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(posOrder(squint), ['verb', 'noun', 'adjective']);
+
+  // queer: adj (count 9) leads; modern sense beats obsolete
+  const queer = sf.orderSensesByFrequency('queer', [
+    { partOfSpeech: 'verb', meaning: 'To hinder or spoil the plans of.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: '(obsolete) Bad, worthless, counterfeit.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'adjective', meaning: 'Weird, odd, deviating from the usual or expected.', source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(posOrder(queer), ['adjective', 'verb']);
+  assert.match(queer[0].meaning, /^Weird, odd/);
+
+  // denigrate: verb leads rare adj; modern senses lead obsolete "blacken"
+  const den = sf.orderSensesByFrequency('denigrate', [
+    { partOfSpeech: 'adjective', meaning: '(obsolete) Blackened.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'verb', meaning: '(obsolete) To make black.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'verb', meaning: 'To charge falsely with malicious intent; to attack the reputation of someone.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'verb', meaning: 'To cause to seem less serious; to belittle or play down.', source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(posOrder(den), ['verb', 'adjective']);
+  assert.match(den[0].meaning, /belittle/);
+  assert.match(den[2].meaning, /^\(obsolete\)/);
+
+  // colour: UK->US spelling fallback resolves to WordNet "color" (noun > verb > adj)
+  const colour = sf.orderSensesByFrequency('colour', [
+    { partOfSpeech: 'adjective', meaning: 'Having colour rather than black and white.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'verb', meaning: 'To add colour to; to dye or paint.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'noun', meaning: 'The spectral composition of visible light; hue.', source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(posOrder(colour), ['noun', 'verb', 'adjective']);
+
+  // corroborate: live verb ahead of obsolete adj
+  const corr = sf.orderSensesByFrequency('corroborate', [
+    { partOfSpeech: 'adjective', meaning: '(obsolete) Strengthened; confirmed.', source: 'Free Dictionary API' },
+    { partOfSpeech: 'verb', meaning: 'To confirm or give support to a statement or theory.', source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(posOrder(corr), ['verb', 'adjective']);
+}
+
+// ------------------------------------------------ Layer 4: Datamuse hints + cross-source consensus
+{
+  const hinted = sf.orderSensesByFrequency(
+    'blorptastic',
+    [
+      { partOfSpeech: 'noun', meaning: 'A niche noun sense.', source: 'Wiktionary' },
+      { partOfSpeech: 'adjective', meaning: 'Secondary adjective meaning about planets.', source: 'Wiktionary' },
+      { partOfSpeech: 'adjective', meaning: 'Primary adjective meaning about sparkling stars.', source: 'Wiktionary' },
+    ],
+    {
+      preferredPosOrder: ['adj', 'n'],
+      rankedHints: [
+        { partOfSpeech: 'adj', meaning: 'Relating to sparkling bright stars.' },
+        { partOfSpeech: 'adj', meaning: 'Relating to distant planets.' },
+      ],
+    },
+  );
+  assert.deepStrictEqual(posOrder(hinted), ['adjective', 'noun']);
+  assert.match(hinted[0].meaning, /sparkling stars/);
+
+  // Multi-source consensus beats stale Webster-1913-only sense inside same tier/band
+  const consensus = sf.orderSensesByFrequency('blorptastic', [
+    { partOfSpeech: 'noun', meaning: 'An old nineteenth-century gloss.', source: "Webster's Unabridged 1913 (GCIDE)" },
+    { partOfSpeech: 'noun', meaning: 'A modern consensus meaning.', source: 'Wiktionary · Free Dictionary API', sources: ['Wiktionary', 'Free Dictionary API'] },
+  ]);
+  assert.match(consensus[0].meaning, /modern consensus/);
+}
+
+// ------------------------------------------------ Universal WordNet Grammar Baseline
+{
+  // Polysemous & monosemous verbs lacking explicit tags get universal transitivity baseline
+  const denGram = sf.wordnetGrammarFor('denigrate', [
+    { partOfSpeech: 'verb', meaning: 'To belittle or disparage.', source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(denGram.senses, [['transitive']]);
+  assert.deepStrictEqual(denGram.head, { verb: ['transitive'] });
+
+  const obfGram = sf.wordnetGrammarFor('obfuscate', [
+    { partOfSpeech: 'verb', meaning: 'To make obscure or unclear.', source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(obfGram.senses, [['transitive']]);
+  assert.deepStrictEqual(obfGram.head, { verb: ['transitive'] });
+
+  const garbleGram = sf.wordnetGrammarFor('garble', [
+    { partOfSpeech: 'verb', meaning: 'To distort a message or story.', source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(garbleGram.senses, [['transitive']]);
+  assert.deepStrictEqual(garbleGram.head, { verb: ['transitive'] });
+
+  const squintGram = sf.wordnetGrammarFor('squint', [
+    { partOfSpeech: 'verb', meaning: 'To partly close the eyes against glare.', source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(squintGram.senses, [['intransitive']]);
+  assert.deepStrictEqual(squintGram.head, { verb: ['intransitive'] });
+
+  // Never overrides/duplicates explicit transitivity already present from Wiktionary/Datamuse/GCIDE
+  const explicitDen = sf.wordnetGrammarFor('denigrate', [
+    { partOfSpeech: 'verb', meaning: 'To belittle.', grammar: ['transitive'], source: 'Wiktionary' },
+    { partOfSpeech: 'verb', meaning: '(transitive) To defame.', source: 'Free Dictionary API' },
+  ]);
+  assert.deepStrictEqual(explicitDen.senses, [undefined, undefined]);
+  assert.deepStrictEqual(explicitDen.head, {});
+
+  // Uniform adjective syntax markers (predicative, postpositive, attributive)
+  assert.deepStrictEqual(
+    sf.wordnetGrammarFor('tantamount', [{ partOfSpeech: 'adjective', meaning: 'Equivalent in effect.', source: 'x' }]),
+    { senses: [['predicative']], head: { adjective: ['predicative'] } },
+  );
+  assert.deepStrictEqual(
+    sf.wordnetGrammarFor('galore', [{ partOfSpeech: 'adjective', meaning: 'In great numbers.', source: 'x' }]),
+    { senses: [['postpositive']], head: { adjective: ['postpositive'] } },
+  );
+  assert.deepStrictEqual(
+    sf.wordnetGrammarFor('mere', [{ partOfSpeech: 'adjective', meaning: 'Nothing more than specified.', source: 'x' }]),
+    { senses: [['attributive']], head: { adjective: ['attributive'] } },
+  );
+
+  // Partial adjective syntax markers ("late"): only the attributive sense ("deceased") gets [attributive],
+  // never the general predicable sense ("tardy")!
+  const lateGram = sf.wordnetGrammarFor('late', [
+    { partOfSpeech: 'adjective', meaning: 'Arriving after the expected or usual time; tardy.', source: 'x' },
+    { partOfSpeech: 'adjective', meaning: 'Of a person: dead, deceased, no longer alive.', source: 'x' },
+  ]);
+  assert.strictEqual(lateGram.senses[0], undefined, '"late" = tardy must not be marked attributive');
+  assert.deepStrictEqual(lateGram.senses[1], ['attributive'], '"late" = deceased aligns to late(a)');
+  assert.strictEqual(lateGram.head.adjective, undefined);
 }
 
 console.log('sense-frequency ok');

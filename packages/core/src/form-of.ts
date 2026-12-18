@@ -85,15 +85,24 @@ export function isMinorGloss(meaning: string): boolean {
   return !!m && MINOR_GLOSS_WORD.test(m[0]);
 }
 
+/** GCIDE/Webster-1913 grammatical cross-ref stubs: "a. & n. from Squint, v.", "imp. of May .", "p. p. of Write." */
+const GCIDE_FORM_OF =
+  /^(?:(?:imp|p\.\s*p|p\.\s*pr|pr\.\s*p|vb\.\s*n|pl|compar|superl|pret|pres|3d\s+pers\.?\s+sing\.?(?:\s+pres)?|a|n|v|adv)\.(?:\s*(?:&|and|or|,)\s*(?:imp|p\.\s*p|p\.\s*pr|pr\.\s*p|vb\.\s*n|pl|compar|superl|pret|pres|a|n|v|adv)\.)*)\s+(?:of|from)\s+["“]?([\p{L}][\p{L}'’-]*)["”]?(?:\s*,\s*(?:v|n|a|adj|adv|v\.\s*[ti])\.?)?\s*[.;]?$/iu;
+
 /** The lemma a gloss such as "simple past and past participle of glean" names, or null. */
 export function formOfGlossLemma(meaning: string): string | null {
   const text = stripGlossText(meaning).replace(LEADING_PARENS, '').replace(/\s+([,.;])/g, '$1').trim();
   const m = FORM_OF_TEXT.exec(text);
-  if (!m) return null;
-  const label = m[1].toLowerCase().replace(/,/g, ' ');
-  const words = label.split(/\s+/).filter(Boolean);
-  if (!words.length || !words.every((w) => LABEL_WORDS.has(w)) || !LABEL_CORE.test(label)) return null;
-  return m[2].trim();
+  if (m) {
+    const label = m[1].toLowerCase().replace(/,/g, ' ');
+    const words = label.split(/\s+/).filter(Boolean);
+    if (words.length && words.every((w) => LABEL_WORDS.has(w)) && LABEL_CORE.test(label)) {
+      return m[2].trim();
+    }
+  }
+  const gc = GCIDE_FORM_OF.exec(text);
+  if (gc) return gc[1].trim().toLowerCase();
+  return null;
 }
 
 export type GlossSense = string | { meaning: string; partOfSpeech?: string };
@@ -371,12 +380,29 @@ export function dominantLemma(lemmas: string[], freq: Map<string, number>, group
 
 const ownSenseMemo = new Map<string, Promise<boolean>>();
 
-/** Datamuse's entry for one word: its definitions (and, when they are its lemma's, defHeadword). */
+/** Datamuse's entry for one word: its definitions, ordered POS tags (`md=dpr`), and defHeadword. */
 export interface DatamuseEntry {
   word?: string;
   defHeadword?: string;
   defs?: string[];
   tags?: string[];
+}
+
+const DATAMUSE_POS_TAG: Record<string, string> = {
+  n: 'noun',
+  v: 'verb',
+  adj: 'adjective',
+  adv: 'adverb',
+};
+
+/** Ordered canonical parts of speech from a Datamuse `md=dpr` entry's `tags`. */
+export function datamusePosOrder(entry: DatamuseEntry | null | undefined): string[] {
+  const out: string[] = [];
+  for (const tag of entry?.tags || []) {
+    const pos = DATAMUSE_POS_TAG[String(tag || '').trim().toLowerCase()];
+    if (pos && !out.includes(pos)) out.push(pos);
+  }
+  return out;
 }
 
 const entryMemo = new Map<string, Promise<DatamuseEntry | null>>();
@@ -391,7 +417,7 @@ export function datamuseEntry(http: HttpClient, word: string): Promise<DatamuseE
   let p = entryMemo.get(key);
   if (!p) {
     p = http
-      .requestJson<DatamuseEntry[]>(`https://api.datamuse.com/words?sp=${encodeURIComponent(key)}&md=dr&max=1`, { timeoutMs: 4000 })
+      .requestJson<DatamuseEntry[]>(`https://api.datamuse.com/words?sp=${encodeURIComponent(key)}&md=dpr&max=1`, { timeoutMs: 4000 })
       .then((rows) => (Array.isArray(rows) ? rows : []).find((r) => String(r?.word || '').toLocaleLowerCase() === key) || null);
     entryMemo.set(key, p);
     p.catch(() => entryMemo.delete(key));
