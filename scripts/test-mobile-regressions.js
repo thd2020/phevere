@@ -56,6 +56,10 @@ async function startupAndGestures(floatingStrip) {
     ...i18n,
     listVocab: () => notebook,
     listEmptyDefinitions: async () => [], listEmptyReadings: async () => [],
+    listCorruptedVocab: async () => [], listCorruptedBookWords: async () => [],
+    lookupSettled: () => false, isCorruptedVocabDefinition: () => false,
+    getSyncedReviewGoal: async () => null, setSyncedReviewGoal: async () => {},
+    mineStartedTodayFromHistory: () => 0,
     findByLemma: async () => null, saveLemma: (result) => result.word, morphemeOf: () => null, primeBookLevels: async () => undefined,
     // Pictures are not under test here either.
     prefetchSenseImages: () => {}, fetchSenseImages: async () => [], hideSenseImage: async () => {}, unhideSenseImage: async () => {},
@@ -71,6 +75,10 @@ async function startupAndGestures(floatingStrip) {
     readCardLayouts: () => ({}),
     withCardLayout: (all, list, layout) => ({ ...all, [list]: layout }),
     listWordbookSubs: async () => [], listUserBooks: async () => [], listBookProgress: async () => [],
+    listCorruptedVocab: async () => [], listCorruptedBookWords: async () => [],
+    lookupSettled: () => false, isCorruptedVocabDefinition: () => false,
+    getSyncedReviewGoal: async () => null, setSyncedReviewGoal: async () => {},
+    mineStartedTodayFromHistory: () => 0,
     buildWordsContext: () => ({ mine: [], progress: new Map(), subs: [], books: new Map(), index: new Map(), saved: new Map() }),
     // Settings → Learn: stored options and the microphone check.
     readLearnPrefs: () => ({ countdown: 0, speaking: true }), writeLearnPrefs: (p) => JSON.stringify(p),
@@ -181,6 +189,10 @@ async function backHistory() {
     readNotebookView: (v) => ({ view: v === 'review' || !v ? 'list' : v, learn: v === 'review' }),
     readCardLayouts: () => ({}), withCardLayout: (all) => all,
     listWordbookSubs: async () => [], listUserBooks: async () => [], listBookProgress: async () => [],
+    listCorruptedVocab: async () => [], listCorruptedBookWords: async () => [],
+    lookupSettled: () => false, isCorruptedVocabDefinition: () => false,
+    getSyncedReviewGoal: async () => null, setSyncedReviewGoal: async () => {},
+    mineStartedTodayFromHistory: () => 0,
     buildWordsContext: () => ({ mine: [], progress: new Map(), subs: [], books: new Map(), index: new Map(), saved: new Map() }),
     readLearnPrefs: () => ({ countdown: 0, speaking: true }), writeLearnPrefs: (p) => JSON.stringify(p),
     microphoneAvailable: async () => false, watchMicrophone: () => {},
@@ -228,6 +240,20 @@ async function backHistory() {
   await wait();
   assert.equal(where(), 'lookup', 'the app starts on Lookup with Recent');
   assert.equal(backFlags.at(-1), false, 'on the start screen Back is left to the system');
+  // Tapping an OS notification routes to the right view without re-posting a notification.
+  assert.equal(typeof window.__pvNotifyRoute, 'function', 'notification route hook must be registered');
+  window.__pvNotifyRoute({ kind: 'updates' });
+  await wait();
+  assert.equal(where(), 'settings', 'updates notification opens Settings -> About');
+  window.__pvNotifyRoute({ kind: 'incoming', word: 'serendipity' });
+  await wait();
+  assert.equal(where(), 'lookup serendipity', 'incoming notification opens Lookup on the word');
+  // Go back to start screen so subsequent Back history assertions start from the clean initial state.
+  window.__pvBack();
+  await wait();
+  window.__pvBack();
+  await wait();
+  assert.equal(where(), 'lookup', 'back returns to start screen');
   tap('lookup', { q: 'apple' });
   await wait();
   assert.equal(where(), 'lookup apple');
@@ -317,23 +343,30 @@ async function audioFallback() {
       ipaToEspeakPhonemes: (ipa) => (ipa ? "h@l'oU" : ''),
       ipaToKokoroPhonemes: (ipa, accent) => (ipa ? `k:${accent}` : ''),
       recordedPronunciationUrls: () => ['bad-clip'],
+      recordedPronunciationUrlsForAccent: (_list, accent) => (accent === 'uk' ? ['uk-clip'] : []),
+      commonsDirectUploadUrl: (u) => u,
     },
     './native': { hasNativeBridge: () => true, nativeCall: async (method, params) => {
       calls.push({ method, params });
-      if (method === 'playUrl' || failSpeech) throw new Error('unavailable');
+      if ((method === 'playUrl' && params.url === 'bad-clip') || failSpeech) throw new Error('unavailable');
     } },
   });
   const prefs = { audioEnabled: true, audioSpeed: 1 };
   await audio.playRecorded({ word: 'hello' }, prefs);
-  assert.deepEqual(calls.map((c) => c.method), ['playUrl', 'speak']);
-  assert.equal(calls[1].params.text, 'hello');
+  assert.deepEqual(calls.map((c) => c.method), ['playUrl', 'stopAudio', 'speak']);
+  assert.equal(calls[2].params.text, 'hello');
   calls.length = 0;
   // A clip stopped by a newer press ends quietly: no synthetic voice over the newer one.
   await audio.playRecorded({ word: 'hello' }, prefs, undefined, () => false);
   assert.deepEqual(calls.map((c) => c.method), ['playUrl']);
   calls.length = 0;
-  // IPA chips voice their own IPA mechanically, even when the source sent a clip.
-  await audio.speakIpa({ ipa: 'həˈləʊ', accent: 'uk', audioUrl: 'clip' }, prefs, 'hello');
+  // IPA chips prefer a matching-accent human recording when available...
+  await audio.speakIpa({ ipa: 'həˈləʊ', accent: 'uk', audioUrl: 'https://example.test/uk.mp3' }, prefs, 'hello');
+  assert.deepEqual(calls.map((c) => c.method), ['playUrl']);
+  assert.equal(calls[0].params.url, 'https://example.test/uk.mp3');
+  calls.length = 0;
+  // ...and fall back to voicing their own IPA when no human clip is available.
+  await audio.speakIpa({ ipa: 'həˈləʊ', accent: 'uk' }, prefs, 'hello');
   assert.deepEqual(calls.map((c) => c.method), ['speak']);
   assert.equal(calls[0].params.text, "h@l'oU");
   assert.equal(calls[0].params.phonemes, true);

@@ -19,6 +19,7 @@ import {
   findByLemma,
   listEmptyDefinitions,
   listEmptyReadings,
+  listCorruptedVocab,
   listVocab,
   removeVocab,
   saveLemma,
@@ -77,6 +78,7 @@ import {
   dropCurrentReview,
   isBookOnlyId,
   listBookProgress,
+  listCorruptedBookWords,
   listWordbookSubs,
   loadWordbook,
   reviewBookWord,
@@ -114,6 +116,10 @@ import {
   reviewAnswerDetails,
   scopeBookFor,
   listAnswerHistory,
+  mineStartedTodayFromHistory,
+  getSyncedReviewGoal,
+  setSyncedReviewGoal,
+  isCorruptedVocabDefinition,
   learnerModel,
   studyPace,
   hintReview,
@@ -375,6 +381,7 @@ async function setLearnGoal(book: string, goal: number): Promise<void> {
   } else {
     nbState.goal = goal;
     writeStore(NB_GOAL_KEY, String(goal));
+    await setSyncedReviewGoal(goal).catch(() => undefined);
   }
   if (!nbState.review?.started) nbState.review = null;
 }
@@ -398,6 +405,7 @@ async function loadLearner(): Promise<void> {
   } catch {
     rows = [];
   }
+  answerHistory = rows;
   const now = Date.now();
   learner = { model: learnerModel(rows, now), pace: studyPace(rows, now) };
 }
@@ -506,12 +514,40 @@ async function fetchBookMeaning(lemma: string): Promise<void> {
   if (wbMeaningInFlight.has(key)) return;
   wbMeaningInFlight.add(key);
   try {
+    let settleResolve: ((r: DictionaryResult) => void) | null = null;
+    const settledPromise = new Promise<DictionaryResult>((resolve) => {
+      settleResolve = resolve;
+    });
+    let latest: DictionaryResult | null = null;
     const res = await dictionaryService.lookup(lemma, prefs.targetLang, dictionaryService.getEnabledSources(), {
       translationProvider: prefs.translationProvider,
+      skipEtymology: true,
+      onUpdate: (updated) => {
+        latest = updated;
+        if (lookupSettled(updated)) {
+          settleResolve?.(updated);
+          settleResolve = null;
+          const p = vocabPayloadFromResult(updated, lemma);
+          const m = { definition: p.definition, reading: p.reading, partOfSpeech: p.partOfSpeech };
+          void cacheBookWordMeaning(lemma, m, { replace: true }).then((changed) => {
+            if (!changed) return;
+            const prev = wbProgress.get(key);
+            wbProgress.set(key, { ...(prev || { lemma: key, known: false, updatedAt: 0 }), ...m });
+          }).catch(() => undefined);
+        }
+      },
     });
-    const payload = vocabPayloadFromResult(res, lemma);
+    let best = latest && lookupSettled(latest) ? latest : res;
+    if (!lookupSettled(best)) {
+      const waited = await Promise.race([
+        settledPromise,
+        new Promise<null>((r) => setTimeout(() => r(null), 2500)),
+      ]);
+      if (waited) best = waited;
+    }
+    const payload = vocabPayloadFromResult(best, lemma);
     const meaning = { definition: payload.definition, reading: payload.reading, partOfSpeech: payload.partOfSpeech };
-    await cacheBookWordMeaning(lemma, meaning);
+    await cacheBookWordMeaning(lemma, meaning, { replace: lookupSettled(best) });
     const prev = wbProgress.get(key);
     wbProgress.set(key, { ...(prev || { lemma: key, known: false, updatedAt: 0 }), ...meaning });
   } catch {
@@ -960,13 +996,72 @@ function toastHtml(): string {
   return `<div class="toast" role="status"><span class="toast__msg">${esc(toastMsg)}</span>${action}</div>`;
 }
 
-function postOsNotify(kind: 'incoming' | 'saved' | 'ocr', title: string, body: string): void {
+type NotifyRoute = { kind: 'incoming' | 'saved' | 'ocr' | 'updates'; word?: string };
+
+function postOsNotify(kind: 'incoming' | 'saved' | 'ocr', title: string, body: string, word?: string): void {
   if (!hasNativeBridge()) return;
   if (kind === 'incoming' && !prefs.notifyIncoming) return;
   if (kind === 'saved' && !prefs.notifySaved) return;
   if (kind === 'ocr' && !prefs.notifyOcr) return;
   if (kind === 'incoming' && !stripMode && document.visibilityState === 'visible') return;
-  void nativeCall('notify', { title, body }).catch(() => undefined);
+  const route: NotifyRoute = word ? { kind, word } : { kind };
+  void nativeCall('notify', { title, body, route }).catch(() => undefined);
+}
+
+/** Handles a tap on an OS notification without re-posting notifications. */
+async function handleNotifyRoute(route: NotifyRoute | null | undefined): Promise<void> {
+  if (!route || typeof route !== 'object') return;
+  accountOpen = false;
+  if (route.kind !== 'ocr') scan = null;
+  const word = typeof route.word === 'string' ? route.word.trim() : '';
+  switch (route.kind) {
+    case 'incoming':
+      tab = 'lookup';
+      if (word) {
+        resetTrail();
+        await lookup(word);
+      } else {
+        paint();
+      }
+      return;
+    case 'saved':
+      tab = 'notebook';
+      barTab = 'notebook';
+      await loadTab('notebook');
+      if (word) {
+        const hit = notebook.find((e) => String(e.lemma || '').toLowerCase() === word.toLowerCase());
+        if (hit) {
+          nbState.view = 'list';
+          wordsState.scope = 'mine';
+          wordsState.library = false;
+          expandedVocab.add(hit.id);
+        } else {
+          tab = 'lookup';
+          await lookup(word);
+          return;
+        }
+      }
+      paint();
+      return;
+    case 'ocr':
+      tab = 'lookup';
+      if (scan) {
+        paint();
+      } else {
+        paint();
+        await runOcr();
+      }
+      return;
+    case 'updates':
+      tab = 'settings';
+      barTab = 'settings';
+      settingsSection = 'about';
+      if (!aboutInfo) await loadAboutInfo();
+      paint();
+      return;
+    default:
+      return;
+  }
 }
 
 function lookupPaneHtml(): string {
@@ -1153,6 +1248,15 @@ function paintPage(): void {
   const entering = accountSheetEntering;
   accountSheetEntering = false;
   const settingsTabsScroll = document.querySelector<HTMLElement>('.settings-tabs')?.scrollLeft ?? 0;
+  const prevWikiFrame = document.getElementById('wiki-frame') as HTMLIFrameElement | null;
+  if (prevWikiFrame && wikiArticle?.url) {
+    try {
+      const y = prevWikiFrame.contentWindow?.scrollY ?? prevWikiFrame.contentDocument?.documentElement?.scrollTop ?? 0;
+      if (y > 0) wikiScrollMemory = { url: wikiArticle.url, y };
+    } catch {
+      /* cross-origin */
+    }
+  }
   const hit = lookupPaneHtml();
   if (tab === 'lookup' && scan) {
     paintScan(scan, hit);
@@ -1237,10 +1341,16 @@ function paintPage(): void {
 /** The Learn tab's state, starting today's session for the chosen list when there is none. */
 function learnViewState(): LearnState {
   const pace = learner?.pace ?? null;
+  const mineStarted = answerHistory ? mineStartedTodayFromHistory(answerHistory, reviewPool) : startedToday().length;
   if (!nbState.review && wordsState.ctx) {
-    nbState.review = startScopeReview(wordsState.scope, wordsState.ctx, { mineGoal: nbState.goal, mineStartedToday: startedToday().length, pace });
+    nbState.review = startScopeReview(wordsState.scope, wordsState.ctx, {
+      mineGoal: nbState.goal,
+      mineStartedToday: mineStarted,
+      pace,
+      history: answerHistory,
+    });
   }
-  if (!nbState.review && reviewPool.length) nbState.review = startReview(reviewPool, nbState.goal, Date.now(), startedToday().length, pace);
+  if (!nbState.review && reviewPool.length) nbState.review = startReview(reviewPool, nbState.goal, Date.now(), mineStarted, pace);
   return {
     review: nbState.review || startReview([], nbState.goal),
     goal: nbState.goal,
@@ -1289,7 +1399,9 @@ function bindNotebookViews(): void {
   }
   const fillImages = () => {
     if (prefs.senseImages !== false) {
-      fillWordImages(page, (lemma, lang, gloss, pos, onPicture, signal, again) => fetchWordImage(lemma, { lang, gloss, pos, onUpdate: onPicture, signal, again }));
+      fillWordImages(page, (lemma, lang, gloss, pos, onPicture, signal, again, senses) =>
+        fetchWordImage(lemma, { lang, gloss, pos, senses, onUpdate: onPicture, signal, again }),
+      );
     }
   };
   attachCardTable(page, {
@@ -1311,13 +1423,16 @@ function bindLearn(): void {
     return;
   }
   if (prefs.senseImages !== false) {
-    fillWordImages(page, (lemma, lang, gloss, pos, onPicture, signal, again) => fetchWordImage(lemma, { lang, gloss, pos, onUpdate: onPicture, signal, again }));
+    fillWordImages(page, (lemma, lang, gloss, pos, onPicture, signal, again, senses) =>
+      fetchWordImage(lemma, { lang, gloss, pos, senses, onUpdate: onPicture, signal, again }),
+    );
   }
   focusReview(page);
   void prefetchMeanings();
   void prefetchExamples();
-  // Today's plan waits for nothing; once the learner is known, a session not yet started plans again.
-  if (!learner) {
+  prefetchReviewRecordings();
+  // Today's plan waits for nothing; once the learner and synced history are loaded, a session not yet started plans again.
+  if (!learner || !answerHistory) {
     void loadLearner().then(() => {
       if (nbState.review && !nbState.review.started) nbState.review = null;
       if (tab === 'learn' && learnPage === 'today') paint();
@@ -1434,9 +1549,31 @@ async function commitReview(): Promise<void> {
   paint();
 }
 
+let wikiScrollMemory: { url: string; y: number } | null = null;
+const reviewRecordingsPrefetched = new Set<string>();
+function prefetchReviewRecordings(): void {
+  const r = nbState.review;
+  if (!r || !prefs.audioEnabled) return;
+  const byId = new Map(scopePool().map((e) => [e.id, e]));
+  for (let i = r.index; i < Math.min(r.queue.length, r.index + 4); i++) {
+    const lemma = String(byId.get(r.queue[i])?.lemma || '').trim();
+    const key = lemma.toLowerCase();
+    if (!key || lemma.split(/\s+/).length >= 4 || reviewRecordingsPrefetched.has(key)) continue;
+    reviewRecordingsPrefetched.add(key);
+    if (reviewRecordingsPrefetched.size > 200) reviewRecordingsPrefetched.clear();
+    void dictionaryService
+      .lookup(lemma, prefs.targetLang, dictionaryService.getEnabledSources(), {
+        skipEtymology: true,
+        onUpdate: (updated) => prefetchRecorded(updated),
+      })
+      .then((res) => prefetchRecorded(res))
+      .catch(() => undefined);
+  }
+}
+
 function wikiLanguage(): string {
-  const lang = result?.detectedLanguage || prefs.wikiLang || 'en';
-  return lang === 'zh' || lang === 'ja' || lang === 'ko' ? lang : 'en';
+  const lang = (result?.detectedLanguage || prefs.wikiLang || 'en').toLowerCase().split('-')[0];
+  return /^[a-z]{2,3}$/.test(lang) && lang !== 'auto' ? lang : 'en';
 }
 
 async function loadWikiHits(term: string): Promise<void> {
@@ -1444,7 +1581,11 @@ async function loadWikiHits(term: string): Promise<void> {
   wikiLoading = true;
   wikiError = '';
   try {
-    const hits = (await wikipediaService.searchHits(term, wikiLanguage(), 5)).results || [];
+    const lang = wikiLanguage();
+    let hits = (await wikipediaService.searchHits(term, lang, 5)).results || [];
+    if (!hits.length && lang !== 'en') {
+      hits = (await wikipediaService.searchHits(term, 'en', 5)).results || [];
+    }
     if (generation !== lookupGeneration) return;
     wiki = hits;
   } catch (err) {
@@ -1542,6 +1683,11 @@ function bindWikiReader(): void {
     const doc = frame.contentDocument;
     if (!doc) return;
     bound = true;
+    if (wikiScrollMemory && wikiScrollMemory.url === article.url && wikiScrollMemory.y > 0) {
+      const y = wikiScrollMemory.y;
+      wikiScrollMemory = null;
+      frame.contentWindow?.scrollTo(0, y);
+    }
     doc.addEventListener('click', (ev) => {
       const a = (ev.target as HTMLElement | null)?.closest?.('a');
       if (!a) return;
@@ -1615,8 +1761,24 @@ async function refreshNotebook(): Promise<void> {
   await refreshWords();
 }
 
+async function syncLocalReviewGoalFromDb(): Promise<void> {
+  try {
+    const synced = await getSyncedReviewGoal();
+    if (synced && Number.isFinite(synced.goal) && synced.goal > 0 && synced.goal !== nbState.goal) {
+      nbState.goal = synced.goal;
+      writeStore(NB_GOAL_KEY, String(synced.goal));
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 /** The notebook changed under this page (a sync, or a save in the other page). */
 async function showNotebookChange(): Promise<void> {
+  await syncLocalReviewGoalFromDb();
+  if (nbState.review && !nbState.review.started) nbState.review = null;
+  learner = null;
+  answerHistory = null;
   await refreshNotebook();
   if (tab === 'learn') {
     await loadReviewPool();
@@ -1683,6 +1845,7 @@ async function lookup(raw: string, fromHist = false, keepTab?: ResultTab, lang?:
   }
   const enabled = dictionaryService.getEnabledSources();
   let settled = false;
+  let refreshedSavedGen = false;
   try {
     const next = await dictionaryService.lookup(q, prefs.targetLang, enabled, {
       translationProvider: prefs.translationProvider,
@@ -1697,6 +1860,18 @@ async function lookup(raw: string, fromHist = false, keepTab?: ResultTab, lang?:
         // Pictures go in as soon as there are senses to match them to; a later source that
         // changes the sense list is matched again from the same pool, without new requests.
         void loadSenseImages(generation);
+        if (!refreshedSavedGen && lookupSettled(partial)) {
+          refreshedSavedGen = true;
+          const targetLemma = saveLemma(partial);
+          void findByLemma(targetLemma, partial.detectedLanguage)
+            .then(async (row) => {
+              if (!row) return;
+              const payload = vocabPayloadFromResult(partial, row.lemma);
+              const upgraded = await refreshFromLookup([row.lemma], { ...payload, sourceLang: partial.detectedLanguage });
+              if (upgraded && generation === lookupGeneration) saved = upgraded;
+            })
+            .catch(() => undefined);
+        }
       },
     });
     if (generation !== lookupGeneration) return;
@@ -1775,7 +1950,7 @@ async function saveCurrent(): Promise<void> {
       const payload = { ...vocabPayloadFromResult(result, lemma), context: sourceForSave(lemma), resolveForm: true };
       saved = await addVocab(payload);
       toast(t('mobile.toast.savedToMyWords'));
-      postOsNotify('saved', t('mobile.notify.saved'), lemma);
+      postOsNotify('saved', t('mobile.notify.saved'), lemma, lemma);
     }
     changed = true;
   } catch (err) {
@@ -2580,8 +2755,21 @@ function setSpeakerLoading(btn: HTMLElement | null | undefined, on: boolean): vo
   markSpeakersLoading(selector, on);
 }
 
+/** Stops every active or pending mobile audio path so two voices can never overlap or mix. */
+function cancelMobileAudio(): number {
+  const press = ++speakPress;
+  sayLemma?.cancel();
+  if (loadingSpeaker) {
+    markSpeakersLoading(loadingSpeaker, false);
+    loadingSpeaker = '';
+  }
+  void stopAudio();
+  return press;
+}
+
 async function playLemma(lemma: string, btn?: HTMLElement | null): Promise<void> {
   if (!lemma || !prefs.audioEnabled) return;
+  cancelMobileAudio();
   sayLemma ??= lemmaVoice();
   try {
     await sayLemma(lemma, { onLoading: (on) => setSpeakerLoading(btn, on) });
@@ -3003,7 +3191,7 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       resultTab = (target.dataset.tab as ResultTab) || 'lexicon';
       paint();
       if (resultTab === 'wikipedia' && result) {
-        if (!wiki.length) {
+        if (!wiki.length && !wikiLoading) {
           await loadWikiHits(result.word || query);
           paint();
         }
@@ -3042,8 +3230,8 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
     case 'speak': {
       if (soundOff()) return;
       const generation = lookupGeneration;
-      // Each press supersedes the one before, so two presses give one sound.
-      const press = ++speakPress;
+      // Each press supersedes every other playback path (IPA, lemma, example) so two presses give one sound.
+      const press = cancelMobileAudio();
       const alive = () => press === speakPress && generation === lookupGeneration;
       // Pressed before the word's pronunciation data came: the speaker shows it is loading and
       // waits for the recording, and plays the synthetic voice only when there is none. A
@@ -3068,15 +3256,20 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       if (soundOff()) return;
       const ipa = target.dataset.ipa || '';
       if (!ipa) return;
+      const press = cancelMobileAudio();
+      const generation = lookupGeneration;
+      const alive = () => press === speakPress && generation === lookupGeneration;
       const accent = target.dataset.accent;
       const p: Pronunciation = { ipa, accent: accent === 'us' || accent === 'uk' ? accent : 'other' };
-      await pulseSpeak(target, speakIpa(p, prefs, result?.word).catch(() => {
+      await pulseSpeak(target, speakIpa(p, prefs, result?.word, result?.pronunciations, alive).catch(() => {
+        if (!alive()) return;
         throw new Error(t('mobile.toast.couldNotPlayIpa'));
       }));
       return;
     }
     case 'speak-text':
       if (soundOff()) return;
+      cancelMobileAudio();
       await pulseSpeak(target, speakText(target.dataset.text || '', prefs, target.dataset.lang));
       return;
     case 'swap': {
@@ -3147,9 +3340,37 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
     case 'nb-toggle': {
       const id = target.dataset.id;
       if (!id) return;
-      if (expandedVocab.has(id)) expandedVocab.delete(id);
-      else expandedVocab.add(id);
+      const opening = !expandedVocab.has(id);
+      if (opening) expandedVocab.add(id);
+      else expandedVocab.delete(id);
       paint();
+      if (opening) {
+        const entry = notebook.find((e) => e.id === id);
+        if (entry && isCorruptedVocabDefinition(entry)) {
+          const lang = vocabLookupLang(entry) || undefined;
+          void dictionaryService
+            .lookup(entry.lemma, prefs.targetLang, undefined, {
+              skipEtymology: true,
+              ...(lang ? { sourceLanguage: lang } : {}),
+              onUpdate: (updated) => {
+                if (!lookupSettled(updated)) return;
+                const payload = vocabPayloadFromResult(updated, entry.lemma);
+                void refreshFromLookup([entry.lemma], { ...payload, sourceLang: lang || payload.sourceLang })
+                  .then((row) => {
+                    if (row && tab === 'notebook') void refreshNotebook().then(paint);
+                  })
+                  .catch(() => undefined);
+              },
+            })
+            .then(async (next) => {
+              if (!lookupSettled(next)) return;
+              const payload = vocabPayloadFromResult(next, entry.lemma);
+              const row = await refreshFromLookup([entry.lemma], { ...payload, sourceLang: lang || payload.sourceLang });
+              if (row && tab === 'notebook') await refreshNotebook().then(paint);
+            })
+            .catch(() => undefined);
+        }
+      }
       return;
     }
     case 'nb-view':
@@ -3844,9 +4065,13 @@ export async function startApp(): Promise<void> {
   }
   const hooks = window as unknown as {
     __pvLookupText?: (text: string) => void;
+    __pvNotifyRoute?: (route: NotifyRoute) => void;
     __pvSelectionAction?: () => { text: string; inPlace: boolean; rect: Record<string, number> | null } | null;
   };
   hooks.__pvLookupText = (text) => lookupInPlace(text);
+  hooks.__pvNotifyRoute = (route) => {
+    void handleNotifyRoute(route);
+  };
   // Phevere on the selection bar (Android) or edit menu (iOS): the pop-up and Scan look up in
   // place; elsewhere native opens the pop-up beside the selection.
   hooks.__pvSelectionAction = () => {
@@ -3862,7 +4087,7 @@ export async function startApp(): Promise<void> {
   };
   startIncomingText((text, origin) => {
     stripExpanding = false;
-    if (origin === 'process-text' || origin === 'share') postOsNotify('incoming', t('mobile.notify.incoming'), text);
+    if (origin === 'process-text' || origin === 'share') postOsNotify('incoming', t('mobile.notify.incoming'), text, text);
     if (origin === 'process-text') void takeIncomingSource();
     resetTrail();
     void lookup(text);
@@ -3960,6 +4185,16 @@ export async function startApp(): Promise<void> {
     } catch {
       /* none */
     }
+    if (!stripMode) {
+      try {
+        const pendingRoute = await nativeCall<{ route?: NotifyRoute | null }>('getPendingRoute', {});
+        if (pendingRoute?.route) {
+          void handleNotifyRoute(pendingRoute.route);
+        }
+      } catch {
+        /* older native shell */
+      }
+    }
   }
   let touchStart: { x: number; y: number } | null = null;
   // Bottom-sheet pop-up: a swipe up from its header opens the full app. Swipes on the content
@@ -3981,6 +4216,7 @@ export async function startApp(): Promise<void> {
   root.addEventListener('touchcancel', () => { touchStart = null; }, { passive: true });
   bindPullToRefresh();
   await sqlWarm();
+  await syncLocalReviewGoalFromDb();
   await refreshNotebook();
   void fillEmptyCards();
   await refreshPacks();
@@ -4006,7 +4242,9 @@ export async function startApp(): Promise<void> {
       changed: showUpdateState,
       busy: () => looking || !!scan || document.visibilityState !== 'visible',
       notify: (text) => {
-        if (prefs.notifyUpdates !== false) void nativeCall('notify', { title: 'Phevere', body: text }).catch(() => undefined);
+        if (prefs.notifyUpdates !== false) {
+          void nativeCall('notify', { title: 'Phevere', body: text, route: { kind: 'updates' } }).catch(() => undefined);
+        }
       },
       openPage: openExternal,
     }).then((updater) => {
@@ -4015,6 +4253,10 @@ export async function startApp(): Promise<void> {
     });
   }
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      if (!stripMode) void accountPlatform.flushSync(3000);
+      return;
+    }
     if (document.visibilityState !== 'visible') return;
     void refreshCapture().then(() => paint());
     if (!stripMode) accountPlatform.syncSoon();
@@ -4076,32 +4318,94 @@ async function refreshCapture(): Promise<void> {
 }
 
 async function fillEmptyCards(): Promise<void> {
-  const rows = [...(await listEmptyDefinitions(40)), ...(await listEmptyReadings(40))];
+  const emptyRows = [...(await listEmptyDefinitions(40)), ...(await listEmptyReadings(40))];
+  const repairedAlready = Boolean(readStore('phevere.definitionsRepairedV3'));
+  const REPAIR_LIMIT = 200;
+  const corruptVocab = repairedAlready ? [] : await listCorruptedVocab(REPAIR_LIMIT).catch(() => []);
+  const corruptBooks = repairedAlready ? [] : await listCorruptedBookWords(REPAIR_LIMIT).catch(() => []);
+  let repairNetworkFailure = false;
   const seen = new Set<string>();
-  for (const row of rows) {
+  const lookupSettledWord = async (lemma: string, lang?: string): Promise<DictionaryResult> => {
+    let settleResolve: ((r: DictionaryResult) => void) | null = null;
+    const settledPromise = new Promise<DictionaryResult>((resolve) => {
+      settleResolve = resolve;
+    });
+    let latest: DictionaryResult | null = null;
+    const first = await dictionaryService.lookup(lemma, prefs.targetLang, undefined, {
+      skipEtymology: true,
+      ...(lang ? { sourceLanguage: lang } : {}),
+      onUpdate: (updated) => {
+        latest = updated;
+        if (lookupSettled(updated)) {
+          settleResolve?.(updated);
+          settleResolve = null;
+        }
+      },
+    });
+    if (latest && lookupSettled(latest)) return latest;
+    if (lookupSettled(first)) return first;
+    const waited = await Promise.race([settledPromise, new Promise<null>((r) => setTimeout(() => r(null), 2500))]);
+    return waited || latest || first;
+  };
+  for (const row of [...emptyRows, ...corruptVocab]) {
     const key = vocabLangKey(row);
     if (seen.has(key)) continue;
     seen.add(key);
     try {
       // A word saved in another language (the Danish "give") is filled from that language's entry.
       const lang = vocabLookupLang(row) || undefined;
-      const next = await dictionaryService.lookup(row.lemma, prefs.targetLang, undefined, {
-        skipEtymology: true,
-        ...(lang ? { sourceLanguage: lang } : {}),
-      });
+      const next = await lookupSettledWord(row.lemma, lang);
       const payload = vocabPayloadFromResult(next, row.lemma);
-      await fillEmptyDefinitions([row.lemma], {
-        sourceLang: lang || payload.sourceLang,
-        definition: payload.definition,
-        reading: payload.reading,
-        partOfSpeech: payload.partOfSpeech,
-        sources: payload.sources,
-      });
+      if (isCorruptedVocabDefinition(row)) {
+        if (lookupSettled(next)) {
+          await refreshFromLookup([row.lemma], {
+            sourceLang: lang || payload.sourceLang,
+            definition: payload.definition,
+            reading: payload.reading,
+            partOfSpeech: payload.partOfSpeech,
+            sources: payload.sources,
+          });
+        } else {
+          repairNetworkFailure = true;
+        }
+      } else {
+        await fillEmptyDefinitions([row.lemma], {
+          sourceLang: lang || payload.sourceLang,
+          definition: payload.definition,
+          reading: payload.reading,
+          partOfSpeech: payload.partOfSpeech,
+          sources: payload.sources,
+        });
+      }
     } catch {
+      if (isCorruptedVocabDefinition(row)) repairNetworkFailure = true;
       /* skip this card */
     }
   }
-  if (tab === 'notebook') {
+  for (const bw of corruptBooks) {
+    try {
+      const next = await lookupSettledWord(bw.lemma);
+      if (!lookupSettled(next)) {
+        repairNetworkFailure = true;
+        continue;
+      }
+      const payload = vocabPayloadFromResult(next, bw.lemma);
+      await cacheBookWordMeaning(
+        bw.lemma,
+        { definition: payload.definition, reading: payload.reading, partOfSpeech: payload.partOfSpeech },
+        { replace: true },
+      );
+    } catch {
+      repairNetworkFailure = true;
+      /* skip this book word */
+    }
+  }
+  if (!repairedAlready && navigator.onLine !== false && !repairNetworkFailure) {
+    if (corruptVocab.length < REPAIR_LIMIT && corruptBooks.length < REPAIR_LIMIT) {
+      writeStore('phevere.definitionsRepairedV3', '1');
+    }
+  }
+  if (tab === 'notebook' || tab === 'learn') {
     await refreshNotebook();
     paint();
   }

@@ -1,5 +1,7 @@
 # Phevere on Android and iOS
 
+2026-12-18: tapping a phone notification now opens the matching screen directly (incoming lookup, saved word, Scan, or Updates), Wikipedia articles load reliably in-app with scroll position kept across updates, and recorded audio plays faster without overlapping synthetic speech.
+
 2026-11-06: Scan shows the recognised text in place on the photo, read in the order a person reads it (columns, paragraphs, vertical Chinese). The bar over the photo switches between Picture and Text, and has Edit, Copy all and Save image; a word the recognition was unsure about has a dotted underline. ML Kit (Android) and Vision (iOS) now send each line's corner points, confidence and words, which `packages/core/src/ocr-layout.ts` lays out the same way as the desktop. See [`OCR_CONTEXT_CAPTURE.md`](OCR_CONTEXT_CAPTURE.md).
 
 2026-11-06: Back on Android, and a swipe in from the left edge on the iPhone, go back one step at a time through every lookup, sheet and menu, and a word opened from Words or Learn goes back there. Tabs tapped in the bottom bar are not steps: from Words, Learn or Settings, Back goes to Recent, and Back closes the app only from Recent. On the Cards view, the first card of a poured-out pile gathers the pile again, and two short shakes of the phone pour out or gather every pile. On the map, two fingers drag to move it.

@@ -130,3 +130,8 @@ export function syncNow(): Promise<void> {
 export function syncSoon(): void {
   controller?.requestSync(1000);
 }
+
+/** Going to the background: flush pending reviews before the OS suspends the WebView. */
+export function flushSync(timeoutMs = 3000): Promise<void> {
+  return controller ? controller.flushSync(timeoutMs) : Promise.resolve();
+}
