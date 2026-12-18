@@ -120,6 +120,111 @@ async function pictureRetries() {
   assert.equal(tries.get(gone), before + 3, 'a deliberate second ask reaches the network again');
 }
 
+/** Bug 6D: Desktop renderer has isCoreConfigured() === false, so registerPictureBytesFetcher enables tryBytes. */
+async function registeredBytesFetcher() {
+  const Image = fakeImage((url) => !url.startsWith('blob:'));
+  const unconfigured = {
+    isCoreConfigured: () => false,
+    getHttp: () => { throw new Error('core not configured'); },
+  };
+  let blobs = 0;
+  const URLWithBlobs = Object.assign(function () {}, {
+    createObjectURL: () => `blob:ipc-${++blobs}`,
+    revokeObjectURL: () => {},
+  });
+  const pl = loadModule('picture-load.ts', { './runtime': unconfigured }, { Image, Blob: class {}, URL: URLWithBlobs });
+  const flickr = 'https://live.staticflickr.com/5241/5230357806_fce7.jpg';
+  assert.equal(await pl.loadPicture(flickr), null, 'without registered fetcher and core unconfigured, tryBytes returns empty');
+  const seen = [];
+  pl.registerPictureBytesFetcher(async (url, timeoutMs) => {
+    seen.push({ url, timeoutMs });
+    return { ok: true, bytes: new Uint8Array([0xff, 0xd8, 0xff]).buffer, contentType: 'image/jpeg' };
+  });
+  assert.equal(await pl.loadPicture(flickr, { again: true }), 'blob:ipc-1', 'registered IPC fetcher serves blob URL');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, flickr);
+  pl.registerPictureBytesFetcher(null);
+}
+
+/** Bug 6C: Closed-pile cards (ranks 1..3) already registered in cardState pump when pile opens. */
+async function uncoveredPileCardsPump() {
+  const ioListeners = [];
+  class FakeIO {
+    constructor(cb) { this.cb = cb; ioListeners.push(this); }
+    observe(el) { this.cb([{ target: el, isIntersecting: true }]); }
+  }
+  let expanded = 'false';
+  const pileEl = { getAttribute: (k) => (k === 'aria-expanded' ? expanded : null) };
+  const tableEl = {
+    getAttribute: (k) => (k === 'data-layout' ? 'piles' : null),
+    querySelector: (sel) => (sel.includes('data-pile="week"') ? pileEl : null),
+  };
+  const makeBox = (lemma, rank, senses) => {
+    const attrs = new Map([
+      ['data-img-lemma', lemma],
+      ['data-img-gloss', senses[0]],
+      ['data-img-pos', 'verb'],
+      ['data-img-senses', JSON.stringify(senses)],
+    ]);
+    const card = {
+      getAttribute: (k) => (k === 'data-pile' ? 'week' : k === 'data-rank' ? String(rank) : null),
+      closest: (sel) => (sel === '[data-layout]' ? tableEl : null),
+    };
+    const classes = new Set();
+    let imgEl = null;
+    return {
+      isConnected: true,
+      ownerDocument: {
+        createElement: () => ({
+          setAttribute() {},
+          getAttribute() { return null; },
+          addEventListener() {},
+        }),
+      },
+      appendChild: (el) => { imgEl = el; },
+      classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c) },
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: (k) => attrs.delete(k),
+      hasAttribute: (k) => attrs.has(k),
+      closest: (sel) => (sel === '[data-pile][data-rank]' ? card : null),
+      querySelector: (sel) => (sel === 'img' ? imgEl : null),
+    };
+  };
+  const b0 = makeBox('apple', 0, ['A round fruit.']);
+  const b1 = makeBox('crane', 1, ['To stretch out the neck.', 'A lifting machine.']);
+  const root = {
+    querySelectorAll: (sel) => (sel.includes(':not([data-img-done])') ? [b0, b1].filter((b) => !b.hasAttribute('data-img-done')) : [b0, b1]),
+    addEventListener: () => {},
+  };
+  const stubDep = {
+    './morphology': {},
+    './notebook-etymology': {},
+    './picture-load': { loadPicture: async (u) => u },
+    './notebook-shared': {},
+    './notebook-families': {},
+    './notebook-map': {},
+    './notebook-cards': { registerCardImagePump: () => {} },
+    './notebook-review': {},
+    './i18n/runtime': { t: (k) => k, tHtml: (k) => k },
+  };
+  const nv = loadModule('notebook-views.ts', stubDep, { IntersectionObserver: FakeIO });
+  const fetched = [];
+  const fetcher = async (lemma, _lang, _gloss, _pos, _onPic, _sig, _again, senses) => {
+    fetched.push({ lemma, senses });
+    return { thumb: `https://thumb.example/${lemma}.jpg`, title: lemma, pageUrl: `https://p/${lemma}`, credit: 'CC0' };
+  };
+  nv.fillWordImages(root, fetcher);
+  await tick(10);
+  assert.deepEqual(fetched.map((x) => x.lemma), ['apple'], 'only rank-0 card fetches while pile is closed');
+  // Pile opens: no new boxes added to DOM, only aria-expanded changes to "true".
+  expanded = 'true';
+  nv.fillWordImages(root, fetcher);
+  await tick(10);
+  assert.deepEqual(fetched.map((x) => x.lemma), ['apple', 'crane'], 'Bug 6C: rank-1 card pumps when fillWordImages runs with boxes.length === 0');
+  assert.deepEqual(Array.from(fetched[1].senses), ['To stretch out the neck.', 'A lifting machine.'], 'data-img-senses forwarded to fetcher');
+}
+
 async function blobsBounded() {
   const Image = fakeImage((url) => !url.startsWith('blob:'));
   const runtime = {
@@ -325,6 +430,8 @@ async function deadConnectionKeepsThree() {
   await queuedRequestsDropped();
   await cardScrolledAway();
   await pictureRetries();
+  await registeredBytesFetcher();
+  await uncoveredPileCardsPump();
   await blobsBounded();
   await failedPoolAskedAgain();
   console.log('Picture loading passed: hung requests hand their slots to their backups while the connection works and keep three open at most when it is dead, failed pictures are asked again and come through the HTTP client last, queued requests for cards scrolled away are dropped, the next card asks again, blob URLs are bounded, and a card asking again reaches the network.');

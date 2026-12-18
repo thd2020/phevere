@@ -215,10 +215,12 @@ function cardHtml(e: NotebookEntry, a: NotebookAnalysis, open: boolean, pile: st
   const lang = vocabLookupLang({ lemma, sourceLang: clean(e.sourceLang) });
   const look = `data-act="lookup" data-q="${esc(lemma)}"${lang ? ` data-lang="${esc(lang)}"` : ''}`;
   const flipLabel = open ? tHtml('notebook.cards.showWord') : tHtml('notebook.cards.showMeaning');
+  const topSenses = senses.slice(0, 3);
+  const sensesAttr = topSenses.length ? ` data-img-senses="${esc(JSON.stringify(topSenses))}"` : '';
   return `<article class="nbv-card${open ? ' is-flipped' : ''}" data-q="${esc(lemma)}" data-id="${esc(e.id)}" data-pile="${esc(pile)}" data-rank="${rank}"${rank >= PILE_FACE_CARDS ? ' data-deep' : ''} tabindex="0" aria-label="${tHtml('notebook.cards.openLookup', { word: lemma })}">
     <div class="nbv-card__inner">
       <div class="nbv-card__face nbv-card__front">
-        <div class="nbv-card__pic"${flip} data-img-lemma="${esc(lemma)}" data-img-lang="${esc(clean(e.sourceLang))}" data-img-gloss="${esc(senses[0] || '')}" data-img-pos="${esc(clean(e.partOfSpeech || ''))}"><span aria-hidden="true">${esc(lemma.charAt(0))}</span></div>
+        <div class="nbv-card__pic"${flip} data-img-lemma="${esc(lemma)}" data-img-lang="${esc(clean(e.sourceLang))}" data-img-gloss="${esc(senses[0] || '')}" data-img-pos="${esc(clean(e.partOfSpeech || ''))}"${sensesAttr}><span aria-hidden="true">${esc(lemma.charAt(0))}</span></div>
         <div class="nbv-card__body" ${look}>
           <h3 class="nbv-card__word">${parts.length ? parts.map((p, i) => `<span>${esc(p)}</span>${i < parts.length - 1 ? '<i>·</i>' : ''}`).join('') : esc(lemma)}</h3>
           ${reading ? `<p class="nbv-card__ipa">${esc(reading.ipa)}</p>` : ''}
@@ -365,6 +367,12 @@ const openByScope = new Map<string, Set<string>>();
 /** The felt's last height per list and layout, written into the next render's markup. */
 const feltHeight = new Map<string, number>();
 let detachTable: (() => void) | null = null;
+
+/** Hook registered by notebook-views.ts so pile open / Expand All directly pumps newly uncovered cards. */
+let cardImagePump: (() => void) | null = null;
+export function registerCardImagePump(fn: (() => void) | null): void {
+  cardImagePump = fn;
+}
 
 export interface CardTableOptions {
   /**
@@ -636,6 +644,7 @@ export function attachCardTable(root: any, opts: CardTableOptions = {}): void {
       motionUntil = 0;
       const made = syncCards();
       if (made.length) opts.onCards?.();
+      cardImagePump?.();
     };
     if (animate && longest) {
       // Cards of a closed pile stay drawn until they have landed back on it.
@@ -645,7 +654,10 @@ export function attachCardTable(root: any, opts: CardTableOptions = {}): void {
       moveTimer = win.setTimeout(settle, longest + 60);
     } else settle();
     feltHeight.set(`${scope}|${layout}`, plan.height);
-    if (animate) opts.onCards?.();
+    if (animate) {
+      opts.onCards?.();
+      cardImagePump?.();
+    }
     return longest;
   };
 

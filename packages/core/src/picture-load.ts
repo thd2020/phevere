@@ -101,15 +101,39 @@ function tryImage(Ctor: ImageCtor, url: string): Promise<boolean> {
   });
 }
 
-/** The last try: the bytes through the app's HTTP client, shown from a blob URL. */
+export interface PictureBytesResult {
+  ok: boolean;
+  bytes?: Uint8Array | ArrayBuffer;
+  contentType?: string;
+}
+
+export type PictureBytesFetcher = (url: string, timeoutMs: number) => Promise<PictureBytesResult | null>;
+
+let pictureBytesFetcher: PictureBytesFetcher | null = null;
+
+/**
+ * Registers a platform bytes-fetcher (e.g. Electron renderer IPC `dictionaryAPI.fetchImageBytes`)
+ * so environments where `configureCore()` runs in another process can still fall back to fetching
+ * image bytes when an off-screen `<img>` fails to load directly. Pass `null` to clear.
+ */
+export function registerPictureBytesFetcher(fn: PictureBytesFetcher | null): void {
+  pictureBytesFetcher = fn;
+}
+
+/** The last try: the bytes through a registered fetcher or the app's HTTP client, shown from a blob URL. */
 async function tryBytes(url: string): Promise<string> {
   const g = globalThis as unknown as { URL?: { createObjectURL?: (b: Blob) => string }; Blob?: typeof Blob };
-  if (!isCoreConfigured() || !g.URL?.createObjectURL || !g.Blob) return '';
+  if (!g.URL?.createObjectURL || !g.Blob) return '';
+  if (!pictureBytesFetcher && !isCoreConfigured()) return '';
   try {
-    const res = await getHttp().requestBytes(url, { timeoutMs: BYTES_TIMEOUT_MS });
-    if (!res.ok || !res.bytes?.length) return '';
+    const res = pictureBytesFetcher
+      ? await pictureBytesFetcher(url, BYTES_TIMEOUT_MS)
+      : await getHttp().requestBytes(url, { timeoutMs: BYTES_TIMEOUT_MS });
+    if (!res || !res.ok || !res.bytes) return '';
+    const bytes = res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(res.bytes);
+    if (!bytes.length) return '';
     const type = /^image\//.test(res.contentType || '') ? res.contentType : 'image/jpeg';
-    const src = g.URL.createObjectURL(new g.Blob([res.bytes as BlobPart], { type }));
+    const src = g.URL.createObjectURL(new g.Blob([bytes as BlobPart], { type }));
     const Ctor = imageCtor();
     if (!Ctor || (await tryImage(Ctor, src))) return src;
     revoke(src);

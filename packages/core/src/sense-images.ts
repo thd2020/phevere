@@ -94,7 +94,8 @@ const WIKTIONARY_TIMEOUT_MS = TIMEOUT_MS;
 const RETRY_TIMEOUT_MS = 15000;
 // v6: pools also hold Wiktionary sense lines' Wikidata items and the article's Wikidata image.
 // v7: pools also hold the articles listed on the word's disambiguation page.
-const CACHE_VERSION = 'v7';
+// v8: pools track per-source failures, gloss-seeded search state, and Openverse fallback hits.
+const CACHE_VERSION = 'v8';
 const PERSIST_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 /** A result with no picture at all is kept this long, so a word saved earlier is tried again. */
 const EMPTY_TTL_MS = 6 * 60 * 60 * 1000;
@@ -139,7 +140,14 @@ const BAD_LABELS =
 
 /** Article descriptions that mean "not the thing itself": works, people, places, companies. */
 const BAD_DESCRIPTION =
-  /\b(film|movie|album|song|band|novel|book|magazine|newspaper|company|corporation|brand|manufacturer|rapper|singer|musician|actor|actress|politician|footballer|television|tv series|episode|video game|software|programming language|surname|given name|disambiguation|village|town|city|municipality|commune|county|district|province|state of|river in|mountain in|record label|organi[sz]ation|sports team|musical group|folk group|vocal group|duo|trio|quartet|football club|ethnic group|born|died|fictional|website|operating system|census|neighbourhood|neighborhood)\b/i;
+  /\b(film|movie|album|song|band|novel|book|magazine|newspaper|company|corporation|brand|manufacturer|rapper|singer|musician|actor|actress|politician|president of|prime minister|footballer|boxer|wrestler|beauty pageant|television|tv series|episode|video game|software|programming language|surname|given name|disambiguation|village|town|city|municipality|commune|county|district|province|state of|river in|mountain in|record label|organi[sz]ation|sports team|musical group|folk group|vocal group|duo|trio|quartet|football club|ethnic group|born|died|fictional|website|operating system|census|neighbourhood|neighborhood|frigate|warship|hms|uss|list of)\b/i;
+
+/**
+ * Unambiguous Commons non-subject categories. Broader place/media words ("city", "town", "book")
+ * appear on normal photos' location/meta categories and are only checked on the file title.
+ */
+const BAD_COMMONS_CATEGORY =
+  /\b(disambiguation|book covers?|album covers?|film posters?|movie posters?|people by name|living people|logos?|wordmarks?|coats? of arms|flags? of|maps? of|screenshots?|signatures?|stamps? of)\b/i;
 
 const POS_HEADINGS: Record<string, string> = {
   noun: 'noun',
@@ -1504,8 +1512,8 @@ export function lexemeFit(l: LexemeSense, sense: SenseInput, lemma: string): num
  */
 export interface PoolPicture {
   file: string;
-  /** `search`: a search for the word (`searchPictures`), made only for a card no source had a picture for. */
-  source: 'wiktionary' | 'lexeme' | 'senseitem' | 'article' | 'search';
+  /** `search`: Wikimedia search (`searchPictures`); `openverse`: Openverse CC photo fallback. */
+  source: 'wiktionary' | 'lexeme' | 'senseitem' | 'article' | 'search' | 'openverse';
   /** Index into the pool's Wiktionary pictures or lexeme senses. */
   ref: number;
   image?: SenseImage;
@@ -1526,6 +1534,8 @@ export interface PicturePool {
   article: WikipediaPage | null;
   /** English articles titled with a foreign word's short gloss ("猫" gives "Cat"). */
   glossArticles: WikipediaPage[];
+  /** Foreign short-gloss hints already queried for `glossArticles`. */
+  glossHints?: string[];
   /** Articles on the word's disambiguation page titled with it ("Pitcher (container)", "Tobacco pipe"), with a picture. */
   related?: WikipediaPage[];
   /** Definition lines of the Wiktionary page by etymology, to tell homographs apart. */
@@ -1533,10 +1543,16 @@ export interface PicturePool {
   pictures: PoolPicture[];
   /** Every source answered (or failed). */
   complete: boolean;
-  /** A request failed, so the pool may lack pictures it would otherwise have. */
+  /** A curated source failed, so the pool may lack curated pictures and is not persisted long-term. */
   failed: boolean;
-  /** The search for the word has been made (`searchPictures`), so it is not made again. */
+  /** Which individual curated sources failed, so one slow/failed source never blocks fallback search. */
+  failedSources?: string[];
+  /** The fallback search (`searchPictures`) has been completed for this pool. */
   searched?: boolean;
+  /** Whether `searchPictures` ran with non-empty gloss keywords (avoids empty-gloss cache poisoning). */
+  searchedWithGloss?: boolean;
+  /** Whether `searchPictures` failed on the network (all search hosts failed). */
+  searchFailed?: boolean;
 }
 
 /** Definition lines by etymology, from a Wiktionary language section with two etymologies or more. */
@@ -1815,8 +1831,12 @@ function wholeWordPicture(pool: PicturePool, hidden: Set<string>): SenseImage | 
  * A portrait of a named person, a map or a logo comes only after everything else, and a hidden
  * picture never. The lookup keeps its per-sense matching (`assignPictures`).
  */
-function poolFallback(pool: PicturePool, hidden: Set<string>, sense: string, loose: boolean): SenseImage | null {
-  const off = (p: PoolPicture) => isHidden(hidden, p.file, sense) || (!sense && Array.from(hidden).some((h) => h.split(HIDDEN_SEP)[0] === p.file.toLowerCase()));
+function poolFallback(pool: PicturePool, hidden: Set<string>, sense: string | string[], loose: boolean): SenseImage | null {
+  const senses = (Array.isArray(sense) ? sense : [sense]).filter((s) => stripHtml(s).length > 0);
+  const off = (p: PoolPicture) =>
+    senses.length
+      ? senses.some((s) => isHidden(hidden, p.file, s))
+      : Array.from(hidden).some((h) => h.split(HIDDEN_SEP)[0] === p.file.toLowerCase());
   const labelled = (p: PoolPicture): boolean => {
     const text =
       p.source === 'lexeme'
@@ -1834,7 +1854,8 @@ function poolFallback(pool: PicturePool, hidden: Set<string>, sense: string, loo
     if (p.source === 'article' && p.ref < 1000) return 3;
     if (p.source === 'lexeme') return 4;
     if (p.source === 'article') return p.ref >= 2000 ? 5 : 6;
-    return 7;
+    if (p.source === 'search') return 7;
+    return 8;
   };
   const list = pool.pictures
     .filter((p) => !!p.image && !off(p) && !labelled(p) && (loose || (!p.portrait && !p.chart)))
@@ -1843,11 +1864,11 @@ function poolFallback(pool: PicturePool, hidden: Set<string>, sense: string, loo
   return list[0]?.p.image || null;
 }
 
-/** A Commons search for files about a word, with each file's details, in one request. */
+/** A Commons bitmap search for files about a word, with each file's details, in one request. */
 export function buildCommonsSearchUrl(word: string): string {
   return (
     'https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2' +
-    `&generator=search&gsrnamespace=6&gsrlimit=12&gsrsearch=${encodeURIComponent(word)}` +
+    `&generator=search&gsrnamespace=6&gsrlimit=12&gsrsearch=${encodeURIComponent(`${word} filetype:bitmap`)}` +
     `&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=${THUMB_WIDTH}` +
     '&iiextmetadatafilter=Artist|LicenseShortName|ImageDescription|Categories&iiextmetadatalanguage=en&origin=*'
   );
@@ -1857,87 +1878,466 @@ export function buildCommonsSearchUrl(word: string): string {
 export function buildWikipediaSearchUrl(word: string, lang = 'en'): string {
   return (
     `https://${lang}.wikipedia.org/w/api.php?action=query&format=json&formatversion=2` +
-    `&generator=search&gsrnamespace=0&gsrlimit=5&gsrsearch=${encodeURIComponent(word)}` +
+    `&generator=search&gsrnamespace=0&gsrlimit=6&gsrsearch=${encodeURIComponent(word)}` +
     `&prop=pageimages|pageprops|description&piprop=name|thumbnail&pithumbsize=${THUMB_WIDTH}` +
     '&pilicense=free&ppprop=disambiguation&origin=*'
   );
 }
 
-/**
- * Adds the pictures a search for the word finds to the pool, for a card no source had one for.
- * First the lead images of the articles Wikipedia's search ranks for the word ("anonymity" gives
- * the article Anonymity), when the article is named with the word and is about a concept rather
- * than a person, a work or a place (`acceptConceptPage`). Then files from a Commons search whose
- * name has the word, best fitting the card's sense first; sounds, documents, interface icons,
- * maps, logos and files named for a person or a work drop out. False when a request failed (the
- * search is made again later).
- */
-async function searchPictures(pool: PicturePool, gloss: string, wanted?: Wanted): Promise<boolean> {
-  type Page = { title: string; index?: number; imageinfo?: ImageInfo[] };
-  const lang = pool.lang === 'en' ? 'en' : pool.lang;
-  const [wiki, commons] = await Promise.all([
-    getJson<{ query?: { pages?: WikipediaPage[] } }>(buildWikipediaSearchUrl(pool.lemma, lang), TIMEOUT_MS, false, wanted),
-    getJson<{ query?: { pages?: Page[] } }>(buildCommonsSearchUrl(pool.lemma), TIMEOUT_MS, false, wanted),
-  ]);
-  if (!wiki || !commons) return false;
-  const articles = (wiki.query?.pages || [])
-    .slice()
-    .sort((x, y) => (x.index ?? 0) - (y.index ?? 0))
-    .filter((page) => sharesWord(titleParts(page.title).base, pool.lemma) && acceptConceptPage(page))
-    .slice(0, 2);
-  const infos = articles.length ? await imageInfos(articles.map((page) => String(page.pageimage)), wanted) : new Map<string, ImageInfo>();
-  const found: PoolPicture[] = [];
-  articles.forEach((page, k) => {
-    const file = String(page.pageimage).replace(/_/g, ' ');
-    const image = imageFromInfo(file, page.title, infos.get(file.toLowerCase()));
-    if (image) found.push({ file, source: 'search', ref: k, image });
+/** Keyless Openverse CC image search URL (Tier 3 last resort). */
+export function buildOpenverseSearchUrl(query: string): string {
+  return `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=5&mature=false`;
+}
+
+/** Ultra-generic gloss filler words that make weak image search queries on their own. */
+const GENERIC_SEARCH_WORDS = new Set(
+  (
+    'act action state quality condition process manner method way instance event period time amount degree number ' +
+    'thing person someone something make become having being characterized showing expressing relating related ' +
+    'pertaining concerning consisting involving causing caused full lacking without once especially usually often ' +
+    'particular specific general certain given situation circumstance bearing nature disposition'
+  ).split(/\s+/),
+);
+
+/** Whether `text` shares the lemma or a close morphological derivative ("ephemeral" / "ephemerality"). */
+function sharesOrRelatedWord(text: string, word: string): boolean {
+  if (sharesWord(text, word)) return true;
+  const w = String(word || '').trim().toLowerCase();
+  if (!w || !/^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}'-]+$/u.test(w)) return false;
+  const target = stem(w);
+  if (target.length < 5) return false;
+  const root = target.replace(/(?:ous|ive|ity|ion|ate|al|ic|ly|ry)$/, '');
+  return (stripHtml(text).toLowerCase().match(/\p{L}+/gu) || []).some((t) => {
+    const s = stem(t);
+    if (nearWord(s, target)) return true;
+    if (t.length >= target.length && t.startsWith(target)) return true;
+    return root.length >= 5 && t.startsWith(root) && Math.abs(t.length - w.length) <= 5;
   });
-  const senseWords = contentTokens(glossBody(gloss), pool.lemma);
-  const named = (commons.query?.pages || [])
-    .map((page, i) => {
-      const file = String(page.title || '').replace(/^File:/i, '');
-      const info = page.imageinfo?.[0];
-      const name = commonsFileTitle(file);
-      if (!file || !info || !sharesWord(name, pool.lemma) || CHROME_FILE.test(name) || badMatch(BAD_FILE, name, pool.lemma)) return null;
-      const categories = stripHtml(info.extmetadata?.Categories?.value || '');
-      // "Apathy rapper", an album cover: a picture of a person or a work named with the word.
-      if (badMatch(BAD_DESCRIPTION, `${name} ${categories}`, pool.lemma) || PERSON_CATEGORY.test(categories)) return null;
-      const image = imageFromInfo(file, name, info);
-      if (!image) return null;
-      const score = overlap(contentTokens(name, pool.lemma), senseWords) - (page.index ?? i) / 100;
-      return { file, image, score, chart: badMatch(BAD_CATEGORY, categories, pool.lemma) };
-    })
-    .filter((x): x is NonNullable<typeof x> => !!x)
-    .sort((x, y) => y.score - x.score)
-    .slice(0, 4);
-  named.forEach((x, k) => found.push({ file: x.file, source: 'search', ref: 10 + k, image: x.image, chart: x.chart }));
-  pool.pictures = pool.pictures.filter((p) => p.source !== 'search').concat(found);
+}
+
+/** Distinctive unstemmed content words from glosses, in order, for direct Wikipedia concept lookup. */
+function extractGlossWords(glosses: string[], lemma = '', limit = 6): string[] {
+  const lemmaStems = new Set(
+    String(lemma || '')
+      .toLowerCase()
+      .split(/[^\p{L}]+/u)
+      .filter(Boolean)
+      .map(stem),
+  );
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const g of glosses.slice(0, 3)) {
+    const plain = stripHtml(g);
+    if (plain.length < 3 || CODE_GLOSS.test(plain) || BAD_LABELS.test(glossLabels(g))) continue;
+    for (const raw of glossBody(g).toLowerCase().match(/\p{L}[\p{L}'\u2019-]*/gu) || []) {
+      const w = raw.replace(/['\u2019]s$/, '').replace(/['\u2019-]+$/g, '');
+      if (w.length < 3 || STOP.has(w) || GENERIC_SEARCH_WORDS.has(w)) continue;
+      const s = stem(w);
+      if (lemmaStems.has(s) || seen.has(s)) continue;
+      seen.add(s);
+      out.push(w);
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
+}
+
+/** Extract 1-2 concise unstemmed English keyword queries from glosses for Tier 2b / Tier 3 fallback. */
+export function extractGlossQueries(glosses: string[], lemma = ''): string[] {
+  const lemmaStems = new Set(
+    String(lemma || '')
+      .toLowerCase()
+      .split(/[^\p{L}]+/u)
+      .filter(Boolean)
+      .map(stem),
+  );
+  const queries: string[] = [];
+  const seenQ = new Set<string>();
+  const addQ = (q: string) => {
+    const clean = q.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!clean || clean.length < 3 || seenQ.has(clean)) return;
+    seenQ.add(clean);
+    queries.push(clean);
+  };
+  const extractWords = (text: string): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of stripHtml(text).toLowerCase().match(/\p{L}[\p{L}'\u2019-]*/gu) || []) {
+      const w = raw.replace(/['\u2019]s$/, '').replace(/['\u2019-]+$/g, '');
+      if (w.length < 3 || STOP.has(w) || GENERIC_SEARCH_WORDS.has(w)) continue;
+      const s = stem(w);
+      if (lemmaStems.has(s) || seen.has(s)) continue;
+      seen.add(s);
+      out.push(w);
+    }
+    return out;
+  };
+  const usable = glosses.filter((g) => {
+    const plain = stripHtml(g);
+    return plain.length >= 3 && !CODE_GLOSS.test(plain) && !BAD_LABELS.test(glossLabels(g));
+  });
+  // Build up to 3 concise queries: combined multi-word keywords from each gloss first (so Wikipedia's
+  // BM25 search matches any synonym in a single request, e.g. "eagerness liveliness enthusiasm" -> Enthusiasm),
+  // followed by crisp synonym clauses (e.g. "strabismus", "omnipresent") if needed.
+  const allDistinct: string[] = [];
+  const seenDistinct = new Set<string>();
+  const singles: string[] = [];
+  for (const g of usable.slice(0, 3)) {
+    const body = glossBody(g);
+    const words = extractWords(body);
+    for (const w of words) {
+      if (!seenDistinct.has(stem(w))) {
+        seenDistinct.add(stem(w));
+        allDistinct.push(w);
+      }
+    }
+    if (words.length >= 2) addQ(words.slice(0, 3).join(' '));
+    else if (words.length === 1) singles.push(words[0]);
+    const short = shortGlossTitle(g);
+    if (short && !lemmaStems.has(stem(short.toLowerCase())) && !GENERIC_SEARCH_WORDS.has(short.toLowerCase())) {
+      singles.push(short);
+    }
+    const clauses = body.split(/[;]/).map((c) => c.trim()).filter(Boolean);
+    for (const c of clauses.slice(1)) {
+      const cw = extractWords(c);
+      if (cw.length >= 1 && cw.length <= 2) singles.push(cw.join(' '));
+    }
+  }
+  if (allDistinct.length >= 4) addQ(allDistinct.slice(2, 5).join(' '));
+  for (const s of singles) addQ(s);
+  return queries.slice(0, 3);
+}
+
+/** Local rate-limit & backoff guard for keyless Openverse API (20 req/min anonymous budget). */
+let openverseBlockedUntil = 0;
+const openverseRecentCalls: number[] = [];
+const OPENVERSE_MAX_PER_MIN = 15;
+const OPENVERSE_BACKOFF_MS = 65_000;
+const OPENVERSE_TIMEOUT_MS = 6000;
+const OPENVERSE_BAD_EXT = /\.(svg|pdf|djvu|tif|tiff|ogg|oga|ogv|mp3|mp4|wav|flac|webm|mid|midi)(?:[?#]|$)/i;
+
+interface OpenverseResult {
+  id?: string;
+  title?: string;
+  url?: string;
+  thumbnail?: string;
+  foreign_landing_url?: string;
+  creator?: string;
+  license?: string;
+  width?: number;
+  height?: number;
+  filetype?: string;
+}
+
+function openverseCredit(creator?: string, license?: string): string {
+  const who = shortArtist(String(creator || ''));
+  const lic = String(license || '').trim().toLowerCase();
+  const licLabel = !lic ? '' : lic === 'cc0' ? 'CC0' : lic === 'pdm' ? 'Public Domain' : `CC ${lic.toUpperCase()}`;
+  return [who, licLabel, 'Openverse'].filter(Boolean).join(' \u00b7 ');
+}
+
+function canCallOpenverse(): boolean {
+  const now = Date.now();
+  if (now < openverseBlockedUntil) return false;
+  while (openverseRecentCalls.length && now - openverseRecentCalls[0] > 60_000) openverseRecentCalls.shift();
+  return openverseRecentCalls.length < OPENVERSE_MAX_PER_MIN;
+}
+
+async function searchOpenverse(
+  queries: string[],
+  lemma: string,
+  wanted?: Wanted,
+): Promise<{ pictures: PoolPicture[]; ok: boolean }> {
+  let anyAnswered = false;
+  const { http, headers } = client();
+  for (const q of queries) {
+    if (!q || (wanted && !wanted()) || !canCallOpenverse()) break;
+    openverseRecentCalls.push(Date.now());
+    const url = buildOpenverseSearchUrl(q);
+    try {
+      const res = await http.requestJson<{ results?: OpenverseResult[] }>(url, {
+        headers,
+        timeoutMs: OPENVERSE_TIMEOUT_MS,
+        slot: 'later',
+        hedge: false,
+        wanted,
+      });
+      anyAnswered = true;
+      const items = Array.isArray(res?.results) ? res.results : [];
+      const found: PoolPicture[] = [];
+      for (const item of items) {
+        const rawUrl = String(item?.url || '').trim();
+        const rawThumb = String(item?.thumbnail || '').trim();
+        const thumb = /^https?:\/\//i.test(rawThumb) ? rawThumb : /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+        const full = /^https?:\/\//i.test(rawUrl) ? rawUrl : thumb;
+        if (!thumb || !full) continue;
+        if (OPENVERSE_BAD_EXT.test(full) || String(item?.filetype || '').toLowerCase() === 'svg') continue;
+        if ((typeof item?.width === 'number' && item.width < 100) || (typeof item?.height === 'number' && item.height < 100)) continue;
+        const title = stripHtml(String(item?.title || '')).slice(0, 80) || lemma;
+        if (badMatch(BAD_FILE, title, lemma) || BOOK_PICTURE.test(title)) continue;
+        const pageUrl = /^https?:\/\//i.test(String(item?.foreign_landing_url || '')) ? String(item.foreign_landing_url) : full;
+        const image: SenseImage = {
+          url: full,
+          thumb,
+          width: typeof item?.width === 'number' ? item.width : undefined,
+          height: typeof item?.height === 'number' ? item.height : undefined,
+          title,
+          pageUrl,
+          credit: openverseCredit(item?.creator, item?.license),
+        };
+        found.push({ file: pageUrl, source: 'openverse', ref: found.length, image });
+        if (found.length >= 2) break;
+      }
+      if (found.length) return { pictures: found, ok: true };
+    } catch (err) {
+      const msg = String((err as Error)?.message || err || '');
+      if (/\b(429|503)\b/.test(msg)) {
+        openverseBlockedUntil = Date.now() + OPENVERSE_BACKOFF_MS;
+        logFailure(url, err);
+        break;
+      }
+      if (!isCancelled(err)) logFailure(url, err);
+    }
+  }
+  return { pictures: [], ok: anyAnswered };
+}
+
+/**
+ * Adds pictures from a broadened multi-tier fallback search to the pool:
+ * - Tier 2a: Wikipedia full-text search + Commons `filetype:bitmap` search for the headword.
+ * - Tier 2b: Gloss-keyword Wikipedia + Commons search when headword search yields no clean hit.
+ * - Tier 3: Keyless Openverse CC photo search as a last resort (with 429 backoff).
+ * Uses whichever source succeeded (never drops results because another source timed out or was busy).
+ */
+async function searchPictures(pool: PicturePool, glosses: string | string[], wanted?: Wanted): Promise<boolean> {
+  type Page = { title: string; index?: number; imageinfo?: ImageInfo[] };
+  type WikiSearchRes = { query?: { pages?: WikipediaPage[] }; error?: { code?: string } };
+  type CommonsSearchRes = { query?: { pages?: Page[] }; error?: { code?: string } };
+  const glossList = (Array.isArray(glosses) ? glosses : [glosses]).filter((g) => stripHtml(g).length > 0);
+  const hasGloss = glossList.length > 0;
+  const senseWords = contentTokens(glossList.map((g) => glossBody(g)).join(' '), pool.lemma);
+  const lang = pool.lang === 'en' ? 'en' : pool.lang;
+  const found: PoolPicture[] = [];
+  const seenFiles = new Set<string>();
+  const pushFound = (pic: PoolPicture) => {
+    const k = pic.file.toLowerCase();
+    if (seenFiles.has(k)) return;
+    seenFiles.add(k);
+    found.push(pic);
+  };
+  let anyAnswered = false;
+
+  const collectWiki = async (
+    wiki: WikiSearchRes | null,
+    matchFn: (page: WikipediaPage) => number,
+    refBase: number,
+  ) => {
+    if (!wiki || wiki.error) return;
+    anyAnswered = true;
+    const scored = (wiki.query?.pages || [])
+      .map((page, i) => {
+        if (!acceptConceptPage(page)) return null;
+        const s = matchFn(page);
+        if (s <= 0) return null;
+        return { page, score: s - (page.index ?? i) / 100 };
+      })
+      .filter((x): x is { page: WikipediaPage; score: number } => !!x)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3);
+    if (!scored.length) return;
+    const infos = await imageInfos(scored.map((x) => String(x.page.pageimage)), wanted);
+    scored.forEach(({ page }, k) => {
+      const file = String(page.pageimage).replace(/_/g, ' ');
+      const info = infos.get(file.toLowerCase());
+      const image = imageFromInfo(file, page.title, info);
+      if (!image) return;
+      const categories = stripHtml(info?.extmetadata?.Categories?.value || '');
+      const portrait = PERSON_CATEGORY.test(categories);
+      const chart = badMatch(BAD_CATEGORY, categories, pool.lemma);
+      pushFound({ file, source: 'search', ref: refBase + k, image, portrait, chart });
+    });
+  };
+
+  const collectCommons = (
+    commons: CommonsSearchRes | null,
+    matchFn: (name: string, desc: string) => number,
+    refBase: number,
+  ) => {
+    if (!commons || commons.error) return;
+    anyAnswered = true;
+    const named = (commons.query?.pages || [])
+      .map((page, i) => {
+        const file = String(page.title || '').replace(/^File:/i, '');
+        const info = page.imageinfo?.[0];
+        const name = commonsFileTitle(file);
+        if (!file || !info || NON_IMAGE_EXT.test(file) || CHROME_FILE.test(name) || BOOK_PICTURE.test(name) || badMatch(BAD_FILE, name, pool.lemma)) {
+          return null;
+        }
+        const categories = stripHtml(info.extmetadata?.Categories?.value || '');
+        const desc = stripHtml(info.extmetadata?.ImageDescription?.value || '');
+        // Check BAD_DESCRIPTION on the filename, and only unambiguous non-subject categories on Commons Categories.
+        if (badMatch(BAD_DESCRIPTION, name, pool.lemma) || badMatch(BAD_COMMONS_CATEGORY, categories, pool.lemma) || PERSON_CATEGORY.test(categories)) {
+          return null;
+        }
+        const matchScore = matchFn(name, desc);
+        if (matchScore <= 0) return null;
+        const image = imageFromInfo(file, name, info);
+        if (!image) return null;
+        return { file, image, score: matchScore - (page.index ?? i) / 100, chart: badMatch(BAD_CATEGORY, categories, pool.lemma) };
+      })
+      .filter((x): x is NonNullable<typeof x> => !!x)
+      .sort((x, y) => y.score - x.score)
+      .slice(0, 4);
+    named.forEach((x, k) => pushFound({ file: x.file, source: 'search', ref: refBase + k, image: x.image, chart: x.chart }));
+  };
+
+  // Tier 2a: Headword Wikipedia + Commons bitmap search (never fail if only one responds).
+  const [wiki, commons] = await Promise.all([
+    getJson<WikiSearchRes>(buildWikipediaSearchUrl(pool.lemma, lang), TIMEOUT_MS, false, wanted),
+    getJson<CommonsSearchRes>(buildCommonsSearchUrl(pool.lemma), TIMEOUT_MS, false, wanted),
+  ]);
+  await collectWiki(
+    wiki,
+    (page) => {
+      const base = titleParts(page.title).base;
+      const direct = sharesOrRelatedWord(base, pool.lemma) ? 10 : 0;
+      const glossHit = senseWords.length ? overlap(contentTokens(`${page.title} ${page.description || ''}`, pool.lemma), senseWords) : 0;
+      return direct + glossHit * 2;
+    },
+    0,
+  );
+  collectCommons(
+    commons,
+    (name, desc) => {
+      const direct = sharesOrRelatedWord(name, pool.lemma) ? 4 : 0;
+      const glossHit = senseWords.length ? overlap(contentTokens(`${name} ${desc}`, pool.lemma), senseWords) : 0;
+      return direct + glossHit * 2;
+    },
+    10,
+  );
+
+  const hasClean = () => found.some((p) => !!p.image && !p.portrait && !p.chart);
+
+  // Tier 2b-i: Direct English Wikipedia concept-title batch lookup on distinctive gloss words
+  // (single fast non-search request; resolves redirects like Eagerness -> Enthusiasm, Optimistic -> Optimism).
+  const glossWords = extractGlossWords(glossList, pool.lemma, 6);
+  if (!hasClean() && glossWords.length && !(wanted && !wanted())) {
+    const titles = glossWords.map(wikiTitle).filter(Boolean);
+    const q = await titleQuery(buildWikipediaBriefTitlesUrl(titles, 'en'), false, wanted);
+    if (q) {
+      anyAnswered = true;
+      const conceptPages: WikipediaPage[] = [];
+      const seenTitles = new Set<string>();
+      for (const t of titles) {
+        const page = resolveTitle(q, t);
+        if (!page || !acceptConceptPage(page)) continue;
+        if (seenTitles.has(page.title)) continue;
+        seenTitles.add(page.title);
+        conceptPages.push(page);
+        if (conceptPages.length >= 2) break;
+      }
+      if (conceptPages.length) {
+        const infos = await imageInfos(conceptPages.map((p) => String(p.pageimage)), wanted);
+        conceptPages.forEach((page, k) => {
+          const file = String(page.pageimage).replace(/_/g, ' ');
+          const info = infos.get(file.toLowerCase());
+          const image = imageFromInfo(file, page.title, info);
+          if (!image) return;
+          const categories = stripHtml(info?.extmetadata?.Categories?.value || '');
+          const portrait = PERSON_CATEGORY.test(categories);
+          const chart = badMatch(BAD_CATEGORY, categories, pool.lemma);
+          pushFound({ file, source: 'search', ref: 15 + k, image, portrait, chart });
+        });
+      }
+    }
+  }
+
+  // Tier 2b-ii: Broadened gloss-keyword search on English Wikipedia + Commons when direct lookup yielded no clean hit.
+  const glossQueries = extractGlossQueries(glossList, pool.lemma);
+  if (!hasClean() && glossQueries.length && !(wanted && !wanted())) {
+    for (let qi = 0; qi < glossQueries.length && !hasClean(); qi++) {
+      const q = glossQueries[qi];
+      const qTokens = contentTokens(q, pool.lemma);
+      if (!qTokens.length) continue;
+      const [gWiki, gCommons] = await Promise.all([
+        getJson<WikiSearchRes>(buildWikipediaSearchUrl(q, 'en'), TIMEOUT_MS, false, wanted),
+        getJson<CommonsSearchRes>(buildCommonsSearchUrl(q), TIMEOUT_MS, false, wanted),
+      ]);
+      await collectWiki(
+        gWiki,
+        (page) => {
+          const tTokens = contentTokens(`${page.title} ${page.description || ''}`, pool.lemma);
+          const titleHit = nearOverlap(contentTokens(titleParts(page.title).base, pool.lemma), qTokens);
+          const descHit = nearOverlap(tTokens, qTokens);
+          return titleHit * 4 + descHit * 2;
+        },
+        20 + qi * 10,
+      );
+      if (!hasClean()) {
+        collectCommons(
+          gCommons,
+          (name, desc) => {
+            const nameHit = nearOverlap(contentTokens(name, pool.lemma), qTokens);
+            const descHit = nearOverlap(contentTokens(desc, pool.lemma), qTokens);
+            return nameHit * 3 + descHit;
+          },
+          40 + qi * 10,
+        );
+      }
+    }
+  }
+
+  // Tier 3: Keyless Openverse CC photo fallback — ONLY when Tiers 1 & 2 yielded zero clean images.
+  if (!hasClean() && !(wanted && !wanted())) {
+    const ovQueries =
+      lang !== 'en' && glossQueries.length
+        ? [glossQueries[0], pool.lemma]
+        : [pool.lemma, ...glossQueries.slice(0, 1)];
+    const ov = await searchOpenverse(ovQueries, pool.lemma, wanted);
+    if (ov.ok) anyAnswered = true;
+    for (const p of ov.pictures) pushFound(p);
+  }
+
+  if (!hasClean() && wanted && !wanted()) return false;
+  if (!anyAnswered && !found.length) {
+    pool.searchFailed = true;
+    return false;
+  }
+  pool.pictures = pool.pictures.filter((p) => p.source !== 'search' && p.source !== 'openverse').concat(found);
   pool.searched = true;
+  pool.searchFailed = false;
+  if (hasGloss) pool.searchedWithGloss = true;
   return true;
 }
 
 /**
- * The picture a card shows: the one its saved sense would show in a lookup, else the word's best
- * picture (`poolFallback`), searching for the word when the pool has none.
+ * The fallback picture for a card or definition when Tier 1 found no sense match: uses the word's
+ * best curated image (`poolFallback`), else runs Tiers 2-3 (`searchPictures`), never blocked by
+ * an earlier single-source failure (`pool.failed`) and re-running with new gloss hints if the pool
+ * was previously cached empty without glosses.
  */
 async function cardPicture(
   pool: PicturePool,
   key: string,
   hidden: Set<string>,
-  sense: string,
+  glosses: string | string[],
   matched: SenseImage | null,
   wanted?: Wanted,
+  again = false,
 ): Promise<SenseImage | null> {
   if (matched) return matched;
-  const clean = poolFallback(pool, hidden, sense, false);
+  const clean = poolFallback(pool, hidden, glosses, false);
   if (clean) return clean;
-  // A pool missing answers may still have pictures to come (a card retries), so it is not searched.
-  if (!pool.searched && !pool.failed && !(wanted && !wanted()) && (await searchPictures(pool, sense, wanted))) {
+  const glossList = (Array.isArray(glosses) ? glosses : [glosses]).filter((g) => stripHtml(g).length > 0);
+  const hasGloss = glossList.length > 0;
+  const retryWithGloss = !!pool.searched && !pool.searchedWithGloss && hasGloss && !pool.pictures.some((p) => p.image && !p.portrait && !p.chart);
+  const needsSearch = (!pool.searched && (!pool.searchFailed || again)) || retryWithGloss;
+  if (needsSearch && !(wanted && !wanted()) && (await searchPictures(pool, glossList, wanted))) {
     writePool(key, pool);
-    const found = poolFallback(pool, hidden, sense, false);
+    const found = poolFallback(pool, hidden, glosses, false);
     if (found) return found;
   }
-  return poolFallback(pool, hidden, sense, true);
+  return poolFallback(pool, hidden, glosses, true);
 }
 
 // ---------------------------------------------------------------- building a pool
@@ -2152,23 +2552,30 @@ async function buildPool(
     senseItems: [],
     article: null,
     glossArticles: [],
+    glossHints: [],
     etymology: [],
     pictures: [],
     complete: false,
     failed: false,
+    failedSources: [],
   };
-  const step = async (fill: () => Promise<boolean>) => {
+  const markFailed = (source: string) => {
+    pool.failed = true;
+    pool.failedSources = pool.failedSources || [];
+    if (!pool.failedSources.includes(source)) pool.failedSources.push(source);
+  };
+  const step = async (source: string, fill: () => Promise<boolean>) => {
     try {
-      if (!(await fill())) pool.failed = true;
+      if (!(await fill())) markFailed(source);
     } catch {
-      pool.failed = true;
+      markFailed(source);
     }
-    if (!(await fillImages(pool, (p) => poolTitle(pool, p), wanted))) pool.failed = true;
+    if (!(await fillImages(pool, (p) => poolTitle(pool, p), wanted))) markFailed('images');
     progress(pool);
   };
   const wikitext = wikitextFor(lemma, wanted);
   // The page's own pictures get their file details while its sense lines' items are looked up.
-  const wiktionary = step(async () => {
+  const wiktionary = step('wiktionary', async () => {
     const { text, ok } = await wikitext;
     if (text) {
       pool.wiktionary = extractWiktionaryImages(text, code);
@@ -2178,7 +2585,7 @@ async function buildPool(
     return ok;
   });
   // Definition lines tied to a Wikidata item show that item's image.
-  const senseItems = step(async () => {
+  const senseItems = step('senseItems', async () => {
     const { text } = await wikitext;
     const items = text ? extractSenseItems(text, code) : [];
     if (!items.length) return true;
@@ -2191,7 +2598,7 @@ async function buildPool(
     }
     return ok;
   });
-  const lexemes = step(async () => {
+  const lexemes = step('lexemes', async () => {
     const { senses, ok } = await lexemesFor(lemma, code, wanted);
     pool.lexemes = senses;
     senses.forEach((l, k) => addPicture(pool, l.file, 'lexeme', k));
@@ -2200,7 +2607,7 @@ async function buildPool(
   // The image of the item the article titled with the word belongs to is asked for at once, by
   // the article's title, rather than after the article has named its item.
   const titledImages = articleItemImages(lemma.trim(), code, wanted);
-  const article = step(async () => {
+  const article = step('article', async () => {
     const q = await titleQuery(buildWikipediaTitleUrl(lemma.trim(), code === 'en' ? 'en' : code), false, wanted);
     if (!q) return false;
     const page = resolveTitle(q, lemma.trim()) || null;
@@ -2231,10 +2638,10 @@ async function buildPool(
     if (ranked[0]) addPicture(pool, ranked[0], 'article', 0);
     return true;
   });
-  const glossTitles = code === 'en' ? Promise.resolve() : addGlossArticles(pool, hints, step, wanted);
+  const glossTitles = code === 'en' ? Promise.resolve() : addGlossArticles(pool, hints, (fill) => step('glossArticles', fill), wanted);
   // The disambiguation page's articles start at once too. They mostly serve senses after the
   // first, so their requests to Wikipedia queue behind the others when the host is busy.
-  const related = code === 'en' ? step(() => addRelatedArticles(pool, article, wanted)) : Promise.resolve();
+  const related = code === 'en' ? step('related', () => addRelatedArticles(pool, article, wanted)) : Promise.resolve();
   await Promise.all([wiktionary, senseItems, lexemes, article, glossTitles, related]);
   pool.complete = true;
   return pool;
@@ -2312,14 +2719,17 @@ async function addGlossArticles(
   step: (fill: () => Promise<boolean>) => Promise<void>,
   wanted?: Wanted,
 ): Promise<void> {
-  const titles = Array.from(new Set(hints.map((h) => h.toLowerCase()).filter(Boolean))).slice(0, 3);
+  const known = new Set((pool.glossHints || []).map((h) => h.toLowerCase()));
+  const titles = Array.from(new Set(hints.map((h) => h.toLowerCase()).filter((h) => h && !known.has(h)))).slice(0, 3);
   if (!titles.length) return;
   await step(async () => {
     const q = await batchedTitleQuery('wikipedia-brief:en', (t) => buildWikipediaBriefTitlesUrl(t, 'en'), titles, BATCH_MAX, TIMEOUT_MS, wanted);
     if (!q) return false;
+    pool.glossHints = Array.from(new Set([...(pool.glossHints || []), ...titles]));
     titles.forEach((t) => {
       const page = resolveTitle(q, t);
       if (!page || !acceptConceptPage(page)) return;
+      if (pool.glossArticles.some((p) => p.title.toLowerCase() === t)) return;
       const k = pool.glossArticles.length;
       pool.glossArticles.push({ ...page, title: t });
       addPicture(pool, page.pageimage as string, 'article', 1000 + k);
@@ -2492,9 +2902,11 @@ async function hiddenFor(lemma: string, lang: string): Promise<Set<string>> {
   return set;
 }
 
-/** The Commons file name of a picture, from its file page URL. */
+/** The Commons file name of a picture, or its pageUrl for non-Commons sources (e.g. Openverse). */
 function fileOfImage(img: Pick<SenseImage, 'pageUrl'>): string {
-  const tail = String(img.pageUrl || '').split('/File:')[1] || '';
+  const raw = String(img.pageUrl || '').trim();
+  const tail = raw.split('/File:')[1] || '';
+  if (!tail) return raw;
   try {
     return decodeURIComponent(tail).replace(/_/g, ' ');
   } catch {
@@ -2628,12 +3040,50 @@ export async function fetchSenseImages(
     // Joined a pool whose requests were dropped while nobody wanted it: build it again (most of
     // its answers are kept, so this costs the dropped requests only).
     if (cutPools.has(pool) && !signal?.aborted) pool = await getPool(word, lang, hints, progress, wanted);
+    // Bug 6E: a foreign word's pool cached while glosses were empty may now have short English gloss hints.
+    if (code !== 'en' && hints.length && !signal?.aborted) {
+      const known = new Set((pool.glossHints || []).map((h) => h.toLowerCase()));
+      const fresh = hints.filter((h) => !known.has(h.toLowerCase()));
+      if (fresh.length) {
+        await addGlossArticles(
+          pool,
+          fresh,
+          async (fill) => {
+            if (await fill()) await fillImages(pool, (p) => poolTitle(pool, p), wanted);
+          },
+          wanted,
+        );
+        writePool(poolKey(word, lang), pool);
+      }
+    }
     const usesWholeWord = !list.some((s) => stripHtml(s.meaning));
-    const out: Array<SenseImage | null> = usesWholeWord ? list.map((): null => null) : assignPictures(pool, list, { max, hidden });
+    const glosses = list.map((s) => s.meaning).filter((m) => stripHtml(m).length > 0);
+    const out: Array<SenseImage | null> = usesWholeWord
+      ? list.map((): null => null)
+      : assignPictures(pool, list, { max: opts?.wordPicture ? 1 : max, hidden });
     if (usesWholeWord) out[0] = wholeWordPicture(pool, hidden);
-    // A card that scrolled away keeps what fits its sense; it asks again when it comes back.
-    if (opts?.wordPicture && list.length === 1 && !signal?.aborted) {
-      out[0] = await cardPicture(pool, poolKey(word, lang), hidden, list[0].meaning, out[0], wanted);
+    if (opts?.wordPicture) {
+      // Flashcards may pass up to 3 senses so a concrete noun sense matches even when sense 0 is abstract/verb.
+      const matchedIdx = out.findIndex(Boolean);
+      const matched = matchedIdx >= 0 ? out[matchedIdx] : null;
+      if (matchedIdx > 0) {
+        out[matchedIdx] = null;
+        out[0] = matched;
+      }
+      // A card that scrolled away keeps what fits its sense; it asks again when it comes back.
+      if (!signal?.aborted) {
+        out[0] = await cardPicture(pool, poolKey(word, lang), hidden, glosses, matched, wanted, opts?.again === true);
+      }
+    } else if (!out.some(Boolean) && !signal?.aborted) {
+      // Definitions guarantee: when Tier 1 concrete matching returns all nulls (e.g. verbs, adjectives,
+      // abstract words), fall back through Tiers 2-3 and attach the best image to the primary sense.
+      let primaryIdx = list.findIndex((s) => {
+        const plain = stripHtml(s.meaning);
+        return plain.length > 0 && !CODE_GLOSS.test(plain);
+      });
+      if (primaryIdx < 0) primaryIdx = list.findIndex((s) => stripHtml(s.meaning).length > 0);
+      if (primaryIdx < 0) primaryIdx = 0;
+      out[primaryIdx] = await cardPicture(pool, poolKey(word, lang), hidden, glosses, null, wanted, opts?.again === true);
     }
     return out;
   } catch {
@@ -2645,30 +3095,50 @@ export async function fetchSenseImages(
  * One picture for a word (the notebook's card): the one its saved sense would show in a lookup,
  * or, without a saved sense, the best picture for the word as a whole. The part of speech is
  * used when the card knows it; otherwise any part of speech may match. When nothing fits the
- * sense, the word's best picture shows anyway (`cardPicture`); null only when the word has none.
+ * sense, the word's best picture shows anyway (`cardPicture`); null only when offline or zero hits.
  */
 export async function fetchWordImage(
   lemma: string,
-  opts?: { lang?: string; gloss?: string; pos?: string; onUpdate?: (img: SenseImage | null) => void; signal?: AbortSignal; again?: boolean },
+  opts?: {
+    lang?: string;
+    gloss?: string;
+    pos?: string;
+    senses?: Array<string | { meaning: string; partOfSpeech?: string }>;
+    onUpdate?: (img: SenseImage | null) => void;
+    signal?: AbortSignal;
+    again?: boolean;
+  },
 ): Promise<SenseImage | null> {
   const gloss = String(opts?.gloss || '').trim();
   const update = opts?.onUpdate;
-  const [img] = await fetchSenseImages(lemma, [{ meaning: gloss, partOfSpeech: opts?.pos || '' }], {
+  let senseInputs: Array<{ meaning: string; partOfSpeech?: string }>;
+  if (opts?.senses?.length) {
+    senseInputs = opts.senses.slice(0, 3).map((s, idx) =>
+      typeof s === 'string'
+        ? { meaning: s.trim(), partOfSpeech: idx === 0 ? opts?.pos || '' : '' }
+        : { meaning: String(s?.meaning || '').trim(), partOfSpeech: s?.partOfSpeech ?? (idx === 0 ? opts?.pos || '' : '') },
+    );
+  } else {
+    senseInputs = [{ meaning: gloss, partOfSpeech: opts?.pos || '' }];
+  }
+  const list = await fetchSenseImages(lemma, senseInputs, {
     max: 1,
     lang: opts?.lang,
-    onUpdate: update ? (list) => update(list[0] || null) : undefined,
+    onUpdate: update ? (imgs) => update(imgs.find(Boolean) || null) : undefined,
     signal: opts?.signal,
     again: opts?.again,
     wordPicture: true,
   });
-  return img || null;
+  return list.find(Boolean) || null;
 }
 
-/** For tests: forget every cached request, pool and hidden list. */
+/** For tests: forget every cached request, pool, Openverse backoff and hidden list. */
 export function clearSenseImageCache(): void {
   jsonCache.clear();
   interest.clear();
   infoCache.clear();
   poolCache.clear();
   hiddenCache.clear();
+  openverseBlockedUntil = 0;
+  openverseRecentCalls.length = 0;
 }

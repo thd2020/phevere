@@ -17,6 +17,7 @@ import { analyzeMorphemes, derivationStem, morphBreakdown, wordOrigin, type Morp
 import { cachedEtymon } from './notebook-etymology';
 import { loadPicture } from './picture-load';
 import { clean, type Family, type NotebookAnalysis, type NotebookEntry, type NotebookView, type TreeNode, type WordInfo } from './notebook-shared';
+import { registerCardImagePump } from './notebook-cards';
 import { t, tHtml, type MessageKey } from './i18n/runtime';
 
 export * from './notebook-shared';
@@ -158,6 +159,7 @@ export type WordImageFetcher = (
   onPicture?: (img: Img) => void,
   signal?: AbortSignal,
   again?: boolean,
+  senses?: string[],
 ) => Promise<Img>;
 
 /** Card pictures being chosen at once, across every list on the page. */
@@ -170,12 +172,16 @@ interface CardState {
   fetch: WordImageFetcher;
   /** A card whose search ended without a picture waits until then before it asks again. */
   retryAt?: number;
+  /** When the card exhausted its in-view retries and turned empty; re-entering after a minute retries again. */
+  emptyAt?: number;
   /** The running search for the card's picture, aborted when the card scrolls away. */
   ctl?: AbortController | null;
 }
 const cardState = new WeakMap<any, CardState>();
 /** A card whose search found nothing is asked again when it comes back into view after this. */
 const CARD_RETRY_MS = 20_000;
+/** An `is-empty` card that leaves and re-enters the viewport after this long gets a fresh retry. */
+const CARD_REENTER_RETRY_MS = 60_000;
 
 /**
  * A card behind the top card of a closed pile cannot be seen, so it waits until its pile opens
@@ -213,6 +219,7 @@ function showPicture(box: any, img: Img): void {
 }
 
 function placePicture(box: any, img: NonNullable<Img>, src: string): void {
+  box.classList?.remove?.('is-empty');
   let el = box.querySelector('img');
   if (el && el.getAttribute('src') === src) return;
   if (!el) {
@@ -240,20 +247,35 @@ function pumpCards(): void {
   }
 }
 
+/**
+ * Triggers pending card picture loads (called directly when piles open or Expand All toggles,
+ * uncovering cards that were already registered while hidden inside a closed pile).
+ */
+export function pumpWordImages(): void {
+  pumpCards();
+}
+
+registerCardImagePump(pumpWordImages);
+
 /** Searches a card may make again after one ended without a picture while it stayed on screen. */
-const CARD_RETRIES = 2;
+const CARD_RETRIES = 3;
 const cardTries = new WeakMap<any, number>();
 
 /**
  * Lets a card whose search ended without a picture ask again: at once when it comes back into
- * view after being cut off, otherwise after CARD_RETRY_MS while it is on screen, twice at most.
+ * view after being cut off, otherwise after CARD_RETRY_MS while it is on screen, up to CARD_RETRIES
+ * times; after that, `emptyAt` lets it retry again when it re-enters the viewport after a minute.
  */
 function markRetry(box: any, cutOff = false): void {
   const st = cardState.get(box);
   if (!st || box.querySelector('img')) return;
   const tries = cardTries.get(box) || 0;
-  if (!cutOff && tries >= CARD_RETRIES) return;
+  if (!cutOff && tries >= CARD_RETRIES) {
+    st.emptyAt = Date.now();
+    return;
+  }
   if (!cutOff) cardTries.set(box, tries + 1);
+  st.emptyAt = undefined;
   box.removeAttribute('data-img-done');
   st.retryAt = cutOff ? 0 : Date.now() + CARD_RETRY_MS;
   if (cutOff) return;
@@ -262,6 +284,23 @@ function markRetry(box: any, cutOff = false): void {
     cardQueue.add(box);
     pumpCards();
   }, CARD_RETRY_MS + 50);
+}
+
+function parseCardSenses(box: any, gloss?: string): string[] | undefined {
+  const raw = box.getAttribute?.('data-img-senses');
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const list = parsed.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 3);
+        if (list.length) return list;
+      }
+    } catch {
+      const parts = String(raw).split('|').map((s) => s.trim()).filter(Boolean).slice(0, 3);
+      if (parts.length) return parts;
+    }
+  }
+  return gloss ? [gloss] : undefined;
 }
 
 function startCard(box: any): void {
@@ -284,8 +323,18 @@ function startCard(box: any): void {
   const lemma = box.getAttribute('data-img-lemma') || '';
   const gloss = box.getAttribute('data-img-gloss') || undefined;
   const pos = box.getAttribute('data-img-pos') || undefined;
+  const senses = parseCardSenses(box, gloss);
   void st
-    .fetch(lemma, box.getAttribute('data-img-lang') || undefined, gloss, pos, (img) => showPicture(box, img), ctl?.signal, (cardTries.get(box) || 0) > 0)
+    .fetch(
+      lemma,
+      box.getAttribute('data-img-lang') || undefined,
+      gloss,
+      pos,
+      (img) => showPicture(box, img),
+      ctl?.signal,
+      (cardTries.get(box) || 0) > 0,
+      senses,
+    )
     .then((img) => {
       if (img && img.thumb) {
         showPicture(box, img);
@@ -320,9 +369,12 @@ function stopCard(box: any): void {
  */
 export function fillWordImages(root: any, fetchImage: WordImageFetcher): void {
   // Boxes already waiting for a picture keep their place in the queue; the card table calls
-  // this again each time it draws more cards.
+  // this again each time it draws more cards or uncovers cards in a pile that just opened.
   const boxes: any[] = Array.from(root?.querySelectorAll?.('[data-img-lemma]:not([data-img-done])') || []).filter((b) => !cardState.has(b));
-  if (!boxes.length) return;
+  if (!boxes.length) {
+    pumpCards();
+    return;
+  }
   for (const b of boxes) cardState.set(b, { visible: false, near: false, fetch: fetchImage });
   const IO = (globalThis as any).IntersectionObserver;
   if (!IO) {
@@ -334,14 +386,30 @@ export function fillWordImages(root: any, fetchImage: WordImageFetcher): void {
     return;
   }
   const track = (key: 'visible' | 'near') => (items: any[]) => {
+    const now = Date.now();
     for (const it of items) {
       const st = cardState.get(it.target);
       if (!st) continue;
+      const wasInView = st.visible || st.near;
       st[key] = it.isIntersecting;
+      const inView = st.visible || st.near;
       // A card more than a screen away stops its search, so the cards on screen go first.
-      if (!st.visible && !st.near) stopCard(it.target);
+      if (!inView) stopCard(it.target);
+      // Bug 6E: an empty card that left and re-entered view after a minute retries instead of staying empty forever.
+      if (
+        !wasInView &&
+        inView &&
+        st.emptyAt &&
+        now - st.emptyAt >= CARD_REENTER_RETRY_MS &&
+        !it.target.querySelector?.('img')
+      ) {
+        st.emptyAt = undefined;
+        st.retryAt = 0;
+        it.target.classList?.remove?.('is-empty');
+        it.target.removeAttribute?.('data-img-done');
+      }
       if (it.target.hasAttribute('data-img-done')) continue;
-      if (st.visible || st.near) cardQueue.add(it.target);
+      if (inView) cardQueue.add(it.target);
       else cardQueue.delete(it.target);
     }
     pumpCards();
@@ -353,11 +421,12 @@ export function fillWordImages(root: any, fetchImage: WordImageFetcher): void {
     near.observe(b);
   }
   // A pile opening or the table being scattered uncovers cards without moving them in or out of
-  // view; look again when the table is clicked.
+  // view; capture phase ensures this still runs even when attachCardTable stops bubble propagation.
   if (root?.addEventListener && !pumpRoots.has(root)) {
     pumpRoots.add(root);
-    root.addEventListener('click', () => setTimeout(pumpCards, 50));
+    root.addEventListener('click', () => setTimeout(pumpCards, 50), { capture: true });
   }
+  pumpCards();
 }
 
 const pumpRoots = new WeakSet<object>();

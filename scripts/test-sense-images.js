@@ -74,6 +74,8 @@ assert.ok(infoUrl.includes('iiurlwidth=330') && infoUrl.includes('Categories'));
 const lexUrl = decodeURIComponent(si.buildLexemeQueryUrl(['crane', 'bank'], 'en'));
 assert.ok(lexUrl.startsWith('https://query.wikidata.org/sparql?format=json&query='));
 assert.ok(lexUrl.includes('VALUES ?lemma { "crane"@en "bank"@en }') && lexUrl.includes('wdt:P5137') && lexUrl.includes('wdt:P18'));
+assert.ok(decodeURIComponent(si.buildCommonsSearchUrl('squint')).includes('squint filetype:bitmap'), 'Commons search appends filetype:bitmap');
+assert.strictEqual(si.buildOpenverseSearchUrl('ephemeral'), 'https://api.openverse.org/v1/images/?q=ephemeral&page_size=5&mature=false');
 
 // ---------------------------------------------------------------- Wiktionary pictures
 
@@ -399,12 +401,16 @@ function stubHttp(log, opts = {}) {
         return { query: { pages } };
       }
       if (u.hostname === 'en.wikipedia.org' && q.get('generator') === 'search') {
-        // The search for a card no source had a picture for: an article on the word, then one about a band.
-        if (opts.search === 'none') return { batchcomplete: true };
+        // The search for a word no curated source had a picture for: an article on the word, then one about a band.
+        if (opts.search === 'none' || opts.search === 'openverse') return { batchcomplete: true };
         const word = q.get('gsrsearch');
         const name = word.charAt(0).toUpperCase() + word.slice(1);
         const page = (title, description, image, index) => ({ title, index, description, pageimage: image, thumbnail: { source: `https://upload.wikimedia.org/x/330px-${image}`, width: 330, height: 220 } });
-        if (opts.search === 'commons') return { query: { pages: [page(`${name} (band)`, 'American rock band', `${name} live.jpg`, 1)] } };
+        if (opts.search === 'gloss') {
+          if (/strabismus|cross-eyed/i.test(word)) return { query: { pages: [page('Strabismus', 'Eyes not aligning when looking at something', 'Strabismus_eye.jpg', 1)] } };
+          return { batchcomplete: true };
+        }
+        if (opts.search === 'commons' || opts.search === 'commons-category') return { query: { pages: [page(`${name} (band)`, 'American rock band', `${name} live.jpg`, 1)] } };
         return { query: { pages: [page(`${name} (band)`, 'American rock band', `${name} live.jpg`, 2), page(name, 'Small mechanical device', `${name} on a desk.jpg`, 1)] } };
       }
       if (u.hostname === 'en.wikipedia.org') {
@@ -413,15 +419,30 @@ function stubHttp(log, opts = {}) {
         return fx.wikipediaTitle[name] ? JSON.parse(JSON.stringify({ query: { ...fx.wikipediaTitle[name].query, normalized: [{ from: t, to: name }] } })) : { query: { pages: [{ title: t, missing: true }] } };
       }
       if (u.hostname === 'commons.wikimedia.org' && q.get('generator') === 'search') {
-        // The search for a card no source had a picture for: a sound, then two pictures.
-        if (opts.search === 'none') return { batchcomplete: true };
-        const word = q.get('gsrsearch');
-        const file = (title, mime, i) => ({
+        // The search for a word no curated source had a picture for: a sound, then two pictures.
+        if (opts.search === 'none' || opts.search === 'openverse' || opts.search === 'gloss') return { batchcomplete: true };
+        const word = q.get('gsrsearch').replace(/\s+filetype:\S+/gi, '').trim();
+        const file = (title, mime, i, categories = '') => ({
           title,
           index: i + 1,
-          imageinfo: [{ url: `https://upload.wikimedia.org/x/${title}`, thumburl: `https://upload.wikimedia.org/x/330px-${title}`, thumbwidth: 330, thumbheight: 220, width: 900, mime, descriptionurl: `https://commons.wikimedia.org/wiki/${title.replace(/ /g, '_')}`, extmetadata: {} }],
+          imageinfo: [{ url: `https://upload.wikimedia.org/x/${title}`, thumburl: `https://upload.wikimedia.org/x/330px-${title}`, thumbwidth: 330, thumbheight: 220, width: 900, mime, descriptionurl: `https://commons.wikimedia.org/wiki/${title.replace(/ /g, '_')}`, extmetadata: categories ? { Categories: { value: categories } } : {} }],
         });
+        if (opts.search === 'commons-category') {
+          return { query: { pages: [file(`File:${word} closeup.jpg`, 'image/jpeg', 0, 'Photographs taken in New York City|Books in London')] } };
+        }
         return { query: { pages: [file(`File:En-us-${word}.ogg`, 'audio/ogg', 0), file('File:Street scene.jpg', 'image/jpeg', 1), file(`File:${word} in a garden.jpg`, 'image/jpeg', 2)] } };
+      }
+      if (u.hostname === 'api.openverse.org') {
+        if (opts.openverse429) throw new Error('HTTP 429');
+        if (opts.search === 'openverse') {
+          return {
+            results: [
+              { id: 'svg1', title: 'Vector graphic', url: 'https://example.org/icon.svg', thumbnail: 'https://api.openverse.org/v1/images/svg1/thumb/', foreign_landing_url: 'https://example.org/svg1', creator: 'Bot', license: 'cc0', width: 500, height: 500, filetype: 'svg' },
+              { id: 'img1', title: 'Ephemeral blossom', url: 'https://live.staticflickr.com/1/blossom.jpg', thumbnail: 'https://api.openverse.org/v1/images/img1/thumb/', foreign_landing_url: 'https://flickr.com/photos/alice/1', creator: 'Alice', license: 'by-sa', width: 800, height: 600, filetype: 'jpg' },
+            ],
+          };
+        }
+        return { results: [] };
       }
       if (u.hostname === 'commons.wikimedia.org') {
         const pages = q.get('titles').split('|').map((t) => {
@@ -486,42 +507,121 @@ function memoryStore() {
   const fourth = load({ isCoreConfigured: () => true, getHttp: () => ({ requestJson: async () => { throw new Error('should not fetch'); } }), getLookupCache: () => store });
   assert.ok((await fourth.fetchSenseImages('crane', craneSenses, { lang: 'en' }))[2], 'Undo is saved');
 
-  // A card always shows a picture when the word has one. A sense no picture fits takes the
-  // word's best one (the picture on its Wiktionary entry before a Wikidata lexeme's), while a
-  // lookup of that sense still shows none.
+  // Both definitions AND flashcards guarantee >=1 image when any picture exists in the pool:
+  // a verb-only lookup falls back to the word's best curated image on sense 0 without extra network calls,
+  // while polysemous noun entries still keep high precision (only concrete senses pictured).
   {
     const verb = [{ meaning: 'To stretch out the neck to see better.', partOfSpeech: 'verb' }];
-    same(await mod.fetchSenseImages('crane', verb, { lang: 'en' }), [null], 'lookup: no picture on the verb');
     const n = log.length;
+    const defFallback = await mod.fetchSenseImages('crane', verb, { lang: 'en' });
+    assert.strictEqual(defFallback[0] && defFallback[0].title, 'Common crane (1)', 'lookup: verb-only entry falls back to word image');
     const card = await mod.fetchWordImage('crane', { lang: 'en', gloss: verb[0].meaning, pos: 'verb' });
     assert.strictEqual(card && card.title, 'Common crane (1)', 'card: the best picture of the word');
     assert.strictEqual(log.length, n, 'from the pool, no request');
+    // Multi-sense flashcard: sense 0 is a verb, sense 1 is a concrete noun — matches the concrete noun sense.
+    const multiCard = await mod.fetchWordImage('crane', {
+      lang: 'en',
+      gloss: verb[0].meaning,
+      pos: 'verb',
+      senses: [verb[0].meaning, 'A mechanical lifting machine or device, often used for lifting heavy loads.'],
+    });
+    assert.strictEqual(multiCard && multiCard.title, 'crane', 'multi-sense card matches concrete noun sense');
   }
 
-  // A word no source has a picture for is searched once: Wikipedia's article named with the word
-  // comes first (not the band), then a Commons file named with the word (not a sound or a street
-  // scene). A lookup never searches, and the search is kept with the pool.
+  // A word no curated source has a picture for runs Tier 2 search for BOTH definitions and flashcards,
+  // and caches the search result with the pool.
   {
     const log9 = [];
     const s9 = memoryStore();
     const m9 = load({ isCoreConfigured: () => true, getHttp: () => stubHttp(log9), getLookupCache: () => s9 });
-    same(await m9.fetchSenseImages('gizmo', [{ meaning: 'A small gadget.', partOfSpeech: 'noun' }], { lang: 'en' }), [null], 'lookup: none');
-    assert.ok(!log9.some((r) => r.url.includes('generator=search')), 'a lookup never searches');
-    const card = await m9.fetchWordImage('gizmo', { lang: 'en', gloss: 'A small gadget.' });
-    assert.strictEqual(card && card.title, 'Gizmo', 'card: the lead image of the article on the word');
+    const defImg = await m9.fetchSenseImages('gizmo', [{ meaning: 'A small gadget.', partOfSpeech: 'noun' }], { lang: 'en' });
+    assert.strictEqual(defImg[0] && defImg[0].title, 'Gizmo', 'lookup: falls back to Tier 2 article image');
     const searches = () => log9.filter((r) => r.url.includes('generator=search')).length;
-    assert.strictEqual(searches(), 2, 'one search on each site');
-    await m9.fetchWordImage('gizmo', { lang: 'en', gloss: 'A small gadget.' });
+    assert.strictEqual(searches(), 2, 'one search on each Wikimedia site');
+    const card = await m9.fetchWordImage('gizmo', { lang: 'en', gloss: 'A small gadget.' });
+    assert.strictEqual(card && card.title, 'Gizmo', 'card reuses the cached search picture');
     assert.strictEqual(searches(), 2, 'not searched again');
     const later = load({ isCoreConfigured: () => true, getHttp: () => ({ requestJson: async () => { throw new Error('should not fetch'); } }), getLookupCache: () => s9 });
     assert.ok(await later.fetchWordImage('gizmo', { lang: 'en' }), 'the search is saved with the pool');
-    // Only an article about something else: a Commons file named with the word.
+    // Only an article about something else: a Commons bitmap file named with the word.
     const m11 = load({ isCoreConfigured: () => true, getHttp: () => stubHttp([], { search: 'commons' }), getLookupCache: () => null });
     const file = await m11.fetchWordImage('gizmo', { lang: 'en', gloss: 'A small gadget.' });
     assert.strictEqual(file && file.title, 'gizmo in a garden', 'card: the Commons file named with the word');
-    // Nothing anywhere: the card keeps its letter.
+    // Nothing anywhere: returns null gracefully.
     const m10 = load({ isCoreConfigured: () => true, getHttp: () => stubHttp([], { search: 'none' }), getLookupCache: () => null });
     assert.strictEqual(await m10.fetchWordImage('gizmo', { lang: 'en', gloss: 'A small gadget.' }), null, 'no picture anywhere');
+  }
+
+  // Bug 6A: a single timed-out/failed source (e.g. Wikidata SPARQL) must NOT block searchPictures.
+  {
+    const m6a = load({
+      isCoreConfigured: () => true,
+      getHttp: () => stubHttp([], { fail: (u) => u.includes('wikidata.org') }),
+      getLookupCache: () => null,
+    });
+    const card = await m6a.fetchWordImage('gizmo', { lang: 'en', gloss: 'A small gadget.' });
+    assert.strictEqual(card && card.title, 'Gizmo', 'Bug 6A: searchPictures still runs when Wikidata failed');
+    const def = await m6a.fetchSenseImages('gizmo', [{ meaning: 'A small gadget.', partOfSpeech: 'noun' }], { lang: 'en' });
+    assert.strictEqual(def[0] && def[0].title, 'Gizmo', 'Bug 6A: definition fallback still runs when Wikidata failed');
+  }
+
+  // Bug 6B: one failing search host (Commons down) does not drop Wikipedia hits, and city/book Commons categories do not reject valid photos.
+  {
+    const m6b1 = load({
+      isCoreConfigured: () => true,
+      getHttp: () => stubHttp([], { fail: (u) => u.includes('commons.wikimedia.org') && u.includes('generator=search') }),
+      getLookupCache: () => null,
+    });
+    const hit = await m6b1.fetchWordImage('gizmo', { lang: 'en', gloss: 'A small gadget.' });
+    assert.strictEqual(hit && hit.title, 'Gizmo', 'Bug 6B: Wikipedia search hit survives Commons search failure');
+
+    const m6b2 = load({
+      isCoreConfigured: () => true,
+      getHttp: () => stubHttp([], { search: 'commons-category' }),
+      getLookupCache: () => null,
+    });
+    const catHit = await m6b2.fetchWordImage('gizmo', { lang: 'en', gloss: 'A small gadget.' });
+    assert.strictEqual(catHit && catHit.title, 'gizmo closeup', 'Bug 6B: Commons location/meta categories do not reject valid photos');
+  }
+
+  // Bug 6B (Tier 2b gloss-keyword search) + Bug 6E (empty-gloss cache poisoning):
+  // First fetch with empty gloss finds nothing; later fetch with gloss keywords re-runs search and finds the image.
+  {
+    const m6e = load({
+      isCoreConfigured: () => true,
+      getHttp: () => stubHttp([], { search: 'gloss' }),
+      getLookupCache: () => memoryStore(),
+    });
+    assert.strictEqual(await m6e.fetchWordImage('squint', { lang: 'en', gloss: '' }), null, 'empty gloss finds nothing');
+    const afterGloss = await m6e.fetchWordImage('squint', { lang: 'en', gloss: 'Strabismus; cross-eyedness.' });
+    assert.strictEqual(afterGloss && afterGloss.title, 'Strabismus', 'Bug 6E: arriving glosses re-run search and recover from empty cache');
+  }
+
+  // Tier 3: Openverse fallback when Tiers 1 & 2 return zero images (filtering SVGs, formatting credit), and 429 backoff.
+  {
+    const ovLog = [];
+    const mOv = load({
+      isCoreConfigured: () => true,
+      getHttp: () => stubHttp(ovLog, { search: 'openverse' }),
+      getLookupCache: () => null,
+    });
+    const img = await mOv.fetchWordImage('ephemeral', { lang: 'en', gloss: 'Lasting for a short time.' });
+    assert.ok(img && img.title === 'Ephemeral blossom', 'Tier 3: Openverse fallback returns non-SVG image');
+    assert.strictEqual(img.credit, 'Alice · CC BY-SA · Openverse', 'Tier 3: Openverse credit formatted');
+    assert.strictEqual(img.thumb, 'https://api.openverse.org/v1/images/img1/thumb/');
+
+    const log429 = [];
+    const m429 = load({
+      isCoreConfigured: () => true,
+      getHttp: () => stubHttp(log429, { search: 'none', openverse429: true }),
+      getLookupCache: () => null,
+    });
+    await m429.fetchWordImage('ephemeral', { lang: 'en', gloss: 'Short-lived.' });
+    const afterFirst = log429.filter((r) => r.url.includes('api.openverse.org')).length;
+    assert.strictEqual(afterFirst, 1, 'Openverse called once before 429');
+    await m429.fetchWordImage('alacrity', { lang: 'en', gloss: 'Eagerness.' });
+    const afterSecond = log429.filter((r) => r.url.includes('api.openverse.org')).length;
+    assert.strictEqual(afterSecond, 1, 'Openverse 429 backoff prevents spamming subsequent words');
   }
 
   // Offline: no picture, nothing saved.
