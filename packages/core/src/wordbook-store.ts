@@ -292,11 +292,12 @@ export async function rebuildWordSchedule(
   if (!saved) saved = await findByLemma(key);
 
   if (saved) {
-    const otherHomograph = await db.queryOne(`SELECT id FROM vocab WHERE lower(lemma) = ? AND id != ? LIMIT 1`, [key, saved.id]);
-    const hasForeignWordId = records.some((r) => r.wordId && r.wordId !== saved!.id);
-    const scopedRecords =
-      opts.vocabId || otherHomograph || hasForeignWordId
-        ? records.filter((r) => r.wordId === saved!.id || (!r.wordId && isEnglishSourceLang(saved!.sourceLang)))
+    const otherRows = await db.queryAll(`SELECT id FROM vocab WHERE lower(lemma) = ? AND id != ?`, [key, saved.id]);
+    const otherIds = new Set(otherRows.map((r) => String(r.id)));
+    const scopedRecords = opts.vocabId
+      ? records.filter((r) => r.wordId === saved!.id || (!r.wordId && isEnglishSourceLang(saved!.sourceLang)))
+      : otherIds.size > 0
+        ? records.filter((r) => (r.wordId ? !otherIds.has(r.wordId) : isEnglishSourceLang(saved!.sourceLang)))
         : records;
     if (!scopedRecords.length) return false;
     const { schedule: s, known } = replaySchedule(scopedRecords);
