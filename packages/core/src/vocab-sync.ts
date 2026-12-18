@@ -18,7 +18,8 @@ import type { SyncChange, SyncResult } from './holarky-account';
 import type { HttpClient } from './http';
 import { getHttp, getVocabDb, isCoreConfigured } from './runtime';
 import { ensureVocabReady, notifyVocabChanged, registerLemmaMigration, registerSaveHook, rowToEntry, type VocabEntry } from './vocab-store';
-import { plainPluralOf, stripGlossText } from './lookup-policy';
+import { isStubOrCrossRefGloss, plainPluralOf, stripGlossText } from './lookup-policy';
+import { rebuildWordSchedule } from './wordbook-store';
 import { tidySenseText } from './sense-text';
 import { sameSense } from './definition-merge';
 import { normalizeVocabLemma, typoDistance } from './vocab-lemma';
@@ -202,6 +203,20 @@ async function applyRemote(
   const definition = englishRow(e.sourceLang) && typeof e.definition === 'string' ? tidyDefinition(e.definition) : e.definition;
   await writeRow({ ...(withoutProgress(e) as VocabEntry), definition, ...progress, device, context, id: change.id, updatedAt: change.updatedAt });
   if (tomb) await db.runWrite(`DELETE FROM vocab_deleted WHERE id = ?`, [change.id]);
+  // Out-of-order sync or word reviewed in a book before being saved: replay existing answer history
+  // onto the newly arrived row so it does not appear as reps = 0.
+  if (!local && !hasProgress(progress)) {
+    const lemmaKey = e.lemma.trim().toLowerCase();
+    const hist = await db.queryAll(`SELECT DISTINCT word_id FROM answer_history WHERE lemma = ?`, [lemmaKey]);
+    if (hist.length) {
+      const hasDirectId = hist.some((r) => r.word_id === change.id);
+      const hasBookOrUnscoped = hist.some((r) => !r.word_id);
+      const belongsHere = hasDirectId || (hasBookOrUnscoped && englishRow(e.sourceLang));
+      if (belongsHere) {
+        await rebuildWordSchedule(lemmaKey, undefined, { vocabId: change.id, sourceLang: e.sourceLang });
+      }
+    }
+  }
   return true;
 }
 
@@ -572,12 +587,12 @@ export function withVocabLock<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** The meaning's lines that are not "plural of", "simple past of" or a reference. */
+/** The meaning's lines that are not "plural of", "simple past of", a stub/cross-ref or a reference. */
 function ownLines(definition: string): string[] {
   return stripCitationLines(definition)
     .split('\n')
     .map((l) => l.trim())
-    .filter((l) => l && !formOfGlossLemma(l));
+    .filter((l) => l && !formOfGlossLemma(l) && !isStubOrCrossRefGloss(l));
 }
 
 /** `base` with the lines of `extra` it does not already have, compared loosely. */
@@ -610,7 +625,11 @@ async function foldStoredForm(formId: string, expected: string, target: string, 
     const hostRow = await db.queryOne(`SELECT * FROM vocab WHERE lower(lemma) = lower(?) AND id != ? ORDER BY id ASC LIMIT 1`, [lemma, formId]);
     if (!hostRow) {
       const own = ownLines(form.definition || '');
-      await db.runWrite(`UPDATE vocab SET lemma = ?, definition = ?, reading = '', updated_at = ? WHERE id = ?`, [lemma, own.join('\n'), now, formId]);
+      if (own.length) {
+        await db.runWrite(`UPDATE vocab SET lemma = ?, definition = ?, reading = '', updated_at = ? WHERE id = ?`, [lemma, own.join('\n'), now, formId]);
+      } else {
+        await db.runWrite(`UPDATE vocab SET lemma = ?, definition = '', reading = '', sources = NULL, updated_at = ? WHERE id = ?`, [lemma, now, formId]);
+      }
     } else {
       const host = rowToEntry(hostRow);
       const hostStarted = hasProgress(host);
@@ -815,9 +834,10 @@ registerLemmaMigration(async () => {
   await tidyStoredDefinitions();
   // The network part runs behind the list, later and slowly; rows it changes repaint through notifyVocabChanged.
   if (isCoreConfigured()) {
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       void resolveStoredForms().catch((err) => console.warn('[vocab] forms check skipped', err));
     }, ONLINE_CHECK_DELAY_MS);
+    (timer as { unref?: () => void }).unref?.();
   }
 });
 

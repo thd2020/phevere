@@ -13,6 +13,7 @@ import { clean, dayStart, DAY, type NotebookEntry } from './notebook-shared';
 import { dedupeLemmas, interleaveNew, isLearnable, isNewWord, memoryLevel, newWordAllowance, newWordsToday, reviewStateFor, type QueuePlan, type ReviewState, type StudyPace } from './review-quiz';
 import { analyzeMorphemes, derivationStem } from './morphology';
 import { bookWordKey, DEFAULT_DAILY_NEW, isUserBookId, type BookWordProgress, type UserBook, type WordbookSub } from './wordbook-store';
+import { historyByWord, type AnswerRecord } from './answer-history';
 import { setMadeBookNames, shortBookTitle } from './book-names';
 import { sourceGroupOf, type SourceGroupKey } from './source-context';
 import { t } from './i18n/runtime';
@@ -242,12 +243,64 @@ export interface BookProgress {
   dailyNew: number;
 }
 
-function startedOn(e: WordsEntry, today: number): boolean {
-  if (e.saved) return false;
-  return !isNewWord(e) && Number(e.createdAt || 0) >= today;
+/**
+ * Number of words in `scopeWords` whose first-ever graded answer (`!first.prior`) occurred today
+ * (`first.answeredAt >= dayStart(now)`), matching `learn-progress.ts`. Because `answer_history`
+ * syncs across PC, Mac and Phone, every device computes the exact same daily progress.
+ */
+export function startedTodayFromHistory(
+  history: AnswerRecord[],
+  scopeWords: Iterable<string>,
+  now = Date.now(),
+): number {
+  const today = dayStart(now);
+  const keys = new Set<string>();
+  for (const w of scopeWords) {
+    const k = bookWordKey(w);
+    if (k) keys.add(k);
+  }
+  if (!keys.size || !history.length) return 0;
+  const graded = history.filter((r) => r.grade != null && keys.has(bookWordKey(r.lemma)));
+  const byWord = historyByWord(graded);
+  let count = 0;
+  for (const list of byWord.values()) {
+    const first = list[0];
+    if (first && !first.prior && first.answeredAt >= today) count += 1;
+  }
+  return count;
 }
 
-export function bookProgress(bookId: string, ctx: WordsContext, now = Date.now()): BookProgress {
+/**
+ * Number of learnable My words whose first-ever graded answer occurred today (`startedTodayFromHistory`).
+ */
+export function mineStartedTodayFromHistory(
+  history: AnswerRecord[],
+  mine: NotebookEntry[],
+  now = Date.now(),
+): number {
+  return startedTodayFromHistory(
+    history,
+    mine.filter(isLearnable).map((e) => e.lemma),
+    now,
+  );
+}
+
+function startedOn(e: WordsEntry, today: number, bookProg?: BookWordProgress): boolean {
+  if (isNewWord(e)) return false;
+  if (!e.saved) return Number(e.createdAt || 0) >= today;
+  // Saved word also in a book: check book_words.createdAt (first book review), same-day save+review,
+  // or first-ever review today so saving a book word never drops it from today's started count.
+  if (bookProg && Number(bookProg.createdAt || 0) >= today) return true;
+  if (Number(e.createdAt || 0) >= today) return true;
+  return Number(e.reps || 0) === 1 && Number(e.lastReview || 0) >= today && Number(e.lapses || 0) === 0;
+}
+
+export function bookProgress(
+  bookId: string,
+  ctx: WordsContext,
+  now = Date.now(),
+  history?: AnswerRecord[] | null,
+): BookProgress {
   const today = dayStart(now);
   const end = today + DAY;
   const sub = ctx.subs.find((s) => s.bookId === bookId);
@@ -258,15 +311,18 @@ export function bookProgress(bookId: string, ctx: WordsContext, now = Date.now()
   let fresh = 0;
   let due = 0;
   const words = ctx.books.get(bookId) || [];
+  const useHistory = Array.isArray(history);
   for (const w of words) {
+    const k = bookWordKey(w);
     const e = bookEntry(w, ctx);
     const st = wordStatus(e);
     if (st === 'known') known += 1;
     else if (st === 'learning') learning += 1;
     else fresh += 1;
-    if (startedOn(e, today)) started += 1;
+    if (!useHistory && startedOn(e, today, ctx.progress.get(k))) started += 1;
     if (st !== 'new' && !e.known && e.reviewDue != null && Number(e.reviewDue) < end) due += 1;
   }
+  if (useHistory) started = startedTodayFromHistory(history, words, now);
   return {
     bookId,
     total: words.length,
@@ -301,6 +357,8 @@ export interface ScopeReviewOptions {
   mineStartedToday?: number;
   /** The learner's pace (`studyPace`): today's new words then fit beside today's reviews. */
   pace?: StudyPace | null;
+  /** Synced answer history, when available: yields exact cross-device startedToday counts. */
+  history?: AnswerRecord[] | null;
 }
 
 /** Roots and stems of a word, for spotting family links ("nation" in "nationality", spect in inspect). */
@@ -363,12 +421,20 @@ function wordsBelow(bookId: string): Set<string> {
  * that, words of a family you have started, and words more of your books list, move a little
  * forward. Each book's daily goal sets how many words the pool gives.
  */
-export function pickNewBookWords(bookIds: string[], ctx: WordsContext, now = Date.now(), dueCount = 0, reasons?: Map<string, NewWordReason>, cap = Infinity): WordsEntry[] {
+export function pickNewBookWords(
+  bookIds: string[],
+  ctx: WordsContext,
+  now = Date.now(),
+  dueCount = 0,
+  reasons?: Map<string, NewWordReason>,
+  cap = Infinity,
+  history?: AnswerRecord[] | null,
+): WordsEntry[] {
   let quota = 0;
   let goals = 0;
   const cands = new Map<string, { e: WordsEntry; rank: number }>();
   for (const id of bookIds) {
-    const p = bookProgress(id, ctx, now);
+    const p = bookProgress(id, ctx, now, history);
     quota += p.newToday;
     goals += p.dailyNew;
     if (!p.newToday) continue;
@@ -432,7 +498,7 @@ export function scopeReviewPlan(scope: WordsScope, ctx: WordsContext, opts: Scop
   let mineWaiting = 0;
   const withMine = scope === 'mine' || scope === 'all';
   const bookIds = scope === 'mine' ? [] : scope === 'all' ? ctx.subs.map((s) => s.bookId) : [scope];
-  const progress = bookIds.map((id) => bookProgress(id, ctx, now));
+  const progress = bookIds.map((id) => bookProgress(id, ctx, now, opts.history));
   const mineGoal = withMine ? opts.mineGoal ?? DEFAULT_DAILY_NEW : 0;
   const bookGoals = progress.reduce((s, p) => s + p.dailyNew, 0);
   // The day's room for new words, shared by goal; without a pace each part keeps its own rule.
@@ -441,7 +507,8 @@ export function scopeReviewPlan(scope: WordsScope, ctx: WordsContext, opts: Scop
   const bookRoom = Number.isFinite(room) ? room - mineRoom : Infinity;
   if (withMine) {
     const goal = mineGoal;
-    mineLeft = Math.max(0, goal - (opts.mineStartedToday ?? 0));
+    const mineStarted = opts.mineStartedToday ?? (opts.history ? mineStartedTodayFromHistory(opts.history, ctx.mine, now) : 0);
+    mineLeft = Math.max(0, goal - mineStarted);
     const allowed = Math.min(mineLeft, newWordAllowance(goal, due.length), mineRoom);
     const waiting = dedupeLemmas(
       ctx.mine
@@ -452,7 +519,7 @@ export function scopeReviewPlan(scope: WordsScope, ctx: WordsContext, opts: Scop
     mineWaiting = waiting.length;
     mineFresh = waiting.slice(0, allowed);
   }
-  const bookFresh = pickNewBookWords(bookIds, ctx, now, due.length, undefined, bookRoom);
+  const bookFresh = pickNewBookWords(bookIds, ctx, now, due.length, undefined, bookRoom, opts.history);
   const fresh = dedupeLemmas([...due, ...mineFresh, ...bookFresh]).slice(due.length);
   const bookQuota = progress.reduce((s, p) => s + p.newToday, 0);
   // Held back by the reviews (they come once the reviews are done) or by the learner's usual day

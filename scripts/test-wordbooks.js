@@ -20,6 +20,7 @@ const bundle = esbuild.buildSync({
       export * from './src/wordbook-store';
       export * from './src/wordbook-sync';
       export { syncProgress } from './src/progress-sync';
+      export { listAnswerHistory } from './src/answer-history';
       export { wordbookLibraryHtml, wordbookListHtml, sortBookEntries, wordbookHeaderHtml, wordsScopeSwitchHtml, bookMenuItems, bookRemovalPrompt, bookPickItems } from './src/wordbook-views';
       export { configureCore } from './src/runtime';
       export { addVocab, listVocab, reviewVocab, findByLemma } from './src/vocab-store';
@@ -197,12 +198,17 @@ async function main() {
   const lookups = core.reviewNeedsMeaning(state, core.scopeEntries('starter', ctx), 5);
   assert.ok(lookups.includes('epsilon') && lookups.includes('gamma') && !lookups.includes('delta'), 'only words without a meaning are looked up');
 
-  // Saving a studied book word moves its progress onto the new vocab row.
+  // Saving a studied book word moves its progress onto the new vocab row AND keeps it counted in startedToday.
   const saved = await core.saveBookWord('gamma');
   assert.ok(saved.reps > 0 && saved.stability > 0, 'progress carried to My words');
   ctx = await ctxOf();
   assert.ok(ctx.saved.has('gamma'));
   assert.equal(core.bookProgress('zhongkao', ctx, now).learning, 1, 'still learning in the book');
+  assert.equal(core.bookProgress('starter', ctx, now).startedToday, 1, 'saved book word still counts toward starter startedToday');
+  assert.equal(core.bookProgress('starter', ctx, now).newToday, 2, 'does not double-offer an extra new word after saving');
+  const histNow = await core.listAnswerHistory();
+  assert.equal(core.bookProgress('starter', ctx, now, histNow).startedToday, 1, 'history-backed bookProgress agrees');
+  assert.equal(core.startedTodayFromHistory(histNow, bookA, now), 1, 'startedTodayFromHistory counts gamma');
 
   // Removing a shipped book keeps its words' progress, which belongs to the word: adding the
   // book again shows it, and the confirmation says so.
@@ -303,6 +309,31 @@ async function main() {
   assert.match(listHtml, /data-act="nb-copy" data-q="Abate" title="Copy" aria-label="Copy Abate">/);
   assert.ok(listHtml.indexOf('data-act="nb-copy" data-q="Abate"') < listHtml.indexOf('data-act="lookup" data-q="Abate"'));
   assert.doesNotMatch(core.wordbookHeaderHtml('starter', ctx), /wb-goal|wb-unsub/, 'no goal chips or Remove link in a book header');
+
+  // ---- Corrupted book_words detection and healing (Issue #3) ----
+  {
+    const c = device(SQL, 'heal').core;
+    await c.cacheBookWordMeaning('might', { definition: 'imp. of May .' });
+    await c.cacheBookWordMeaning('congress', { definition: 'A meeting of individuals; sexual intercourse. [Obs.]' });
+    await c.cacheBookWordMeaning('scale', { definition: 'Same as 1st Scale.' });
+    await c.cacheBookWordMeaning('harbour', { definition: 'A sheltered place for ships.' });
+
+    const bad = (await c.listCorruptedBookWords(20)).map((r) => r.lemma).sort();
+    assert.deepEqual(bad, ['congress', 'might', 'scale'], 'listCorruptedBookWords finds stub/cross-ref/[Obs.] rows and skips healthy ones');
+
+    // Corrupted cached meaning is replaced automatically even without { replace: true }.
+    const healed = await c.cacheBookWordMeaning('might', { definition: 'Used to express possibility.', reading: '/maɪt/' });
+    assert.equal(healed, true);
+    const mightRow = (await c.listBookProgress()).find((p) => p.lemma === 'might');
+    assert.equal(mightRow.definition, 'Used to express possibility.');
+    assert.equal(mightRow.reading, '/maɪt/');
+
+    // Healthy cached meaning is NOT downgraded to a stub and NOT overwritten without { replace: true }.
+    assert.equal(await c.cacheBookWordMeaning('might', { definition: 'imp. of May .' }), false, 'never downgrades healthy meaning to stub');
+    assert.equal(await c.cacheBookWordMeaning('might', { definition: 'Alternative wording.' }), false, 'keeps healthy meaning unless replace: true');
+    assert.equal(await c.cacheBookWordMeaning('might', { definition: 'Great and impressive power or strength.' }, { replace: true }), true, 'replace: true upgrades healthy meaning');
+    assert.equal((await c.listBookProgress()).find((p) => p.lemma === 'might').definition, 'Great and impressive power or strength.');
+  }
 
   console.log('test-wordbooks: all passed');
 }

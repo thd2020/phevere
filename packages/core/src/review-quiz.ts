@@ -10,7 +10,7 @@
  */
 import { clean, dayStart, DAY, type NotebookEntry } from './notebook-shared';
 import { vocabSenses } from './vocab-view';
-import { isGrammaticalFormOfGloss } from './lookup-policy';
+import { isGrammaticalFormOfGloss, isStubOrCrossRefGloss } from './lookup-policy';
 import { predictedRecall, type ReviewGrade } from './review-schedule';
 import { vocabHeadwordLang } from './vocab-lang';
 import { classify, sanitize, trimEdges } from './text-normalize';
@@ -783,14 +783,17 @@ export function sameWordEntries(a: NotebookEntry, b: NotebookEntry): boolean {
 }
 /** Citations and reference lines that sources sometimes return in place of a sense. */
 const CITATION = /↑|\bISBN\b|\bOCLC\b|\bUnabridged\b|Dictionary\.com|Merriam-Webster|English Dictionary|Historical Principles|\beditors?\b|\b\d{4}\s*[–-]\s*present\b|^\s*\d{3,4}\s*[,:]|\bRetrieved\b|\bp\.\s*\d|https?:\/\/|mw-parser-output|\{[^}]*:[^}]*\}/i;
-/** Senses a learner is unlikely to need first: dialect, obsolete, archaic and rare uses. */
-const MARGINAL = /^\(([^)]*\b(?:obsolete|archaic|dialect(?:al)?|rare|nonstandard|regional|historical|dated|uncommon)\b[^)]*)\)/i;
+/** GCIDE / Webster 1913 obsolete tags ("[Obs.]", "Obs.") that should never appear as quiz prompts. */
+const GCIDE_OBS = /\[[^\]]*\bobs\.?\b[^\]]*\]|(?:^|[.;]\s*)obs\.(?:\s|$)/i;
+/** Senses a learner is unlikely to need first: dialect, obsolete, archaic and rare uses (leading or mid-string). */
+const MARGINAL =
+  /\([^)]*\b(?:obsolete|archaic|dialect(?:al)?|rare|nonstandard|regional|historical|dated|uncommon)\b[^)]*\)|\[[^\]]*\b(?:obs\.?|obsolete|archaic|rare|dial\.?|dialect(?:al)?|prov\.?|nonstandard|dated)\b[^\]]*\]|(?:^|[.;]\s*)obs\.(?:\s|$)/i;
 
-/** A sense a question can be built on: a real gloss, not a citation, a "plural of" line or a fragment. */
+/** A sense a question can be built on: a real gloss, not a citation, a stub/cross-ref, a "plural of" line or a GCIDE [Obs.] gloss. */
 export function usableSense(text: string, lemma = ''): boolean {
   const t = clean(text);
   if (t.length < 2 || t.length > 400) return false;
-  if (CITATION.test(t) || isGrammaticalFormOfGloss(t)) return false;
+  if (CITATION.test(t) || isGrammaticalFormOfGloss(t) || isStubOrCrossRefGloss(t) || GCIDE_OBS.test(t)) return false;
   if (/^(?:alternative|obsolete|archaic|nonstandard|rare)\s+(?:form|spelling)\s+of\b|^misspelling of\b/i.test(t)) return false;
   const quotes = (t.match(/[“”"«»]/g) || []).length;
   if (quotes >= 8) return false;

@@ -19,13 +19,16 @@ const bundle = esbuild.buildSync({
       export { reviewHtml, MARK_MS } from './src/notebook-review';
       export { accountPanelHtml, deleteEmailMatches } from './src/account-view';
       export { configureCore } from './src/runtime';
-      export { addVocab, listVocab, getVocab, reviewVocab, updateVocabNote } from './src/vocab-store';
+      export { addVocab, listVocab, getVocab, findByLemma, reviewVocab, updateVocabNote, refreshFromLookup, listCorruptedVocab, onVocabChanged } from './src/vocab-store';
       export { syncVocab } from './src/vocab-sync';
       export { listAnswerHistory, replaySchedule, historyByWord, skillMastery, skillFor, localLemma, recordLemmaAliases } from './src/answer-history';
-      export { reviewBookWord, setBookWordKnown, listBookProgress, rebuildWordSchedule, subscribeWordbook, listWordbookSubs } from './src/wordbook-store';
-      export { syncProgress } from './src/progress-sync';
+      export { reviewBookWord, setBookWordKnown, listBookProgress, rebuildWordSchedule, subscribeWordbook, listWordbookSubs, cacheBookWordMeaning, listCorruptedBookWords } from './src/wordbook-store';
+      export { startedTodayFromHistory, mineStartedTodayFromHistory } from './src/wordbooks';
+      export { syncProgress, getSyncedReviewGoal, setSyncedReviewGoal } from './src/progress-sync';
       export { syncWordbooks } from './src/wordbook-sync';
-      export { syncProgressForAccount } from './src/account';
+      export { AccountController, syncProgressForAccount } from './src/account';
+      export { isStubOrCrossRefGloss, isGrammaticalFormOfGloss } from './src/lookup-policy';
+      export { lookupSettled, vocabPayloadFromResult, savedSenses, isCorruptedVocabDefinition } from './src/vocab-payload';
       export { HolarkyAccountError } from './src/holarky-account';
       export { VOCAB_SCHEMA_SQL, vocabColumnMigrations } from './src/schema';
     `,
@@ -929,6 +932,7 @@ async function main() {
     for (const c of changes) {
       const prev = records.get(c.id);
       if (paid && prev && !c.id.startsWith('state:')) continue; // append-only
+      if (paid && prev && c.id.startsWith('state:') && c.updatedAt <= prev.updatedAt) continue; // state:* LWW
       if (!paid && prev && c.updatedAt <= prev.updatedAt) continue;
       records.set(c.id, { ...c, data: paid ? c.data : strip(c.data), seq: ++server.seq });
     }
@@ -1215,6 +1219,306 @@ async function main() {
   const rowsD = D.db.exec(`SELECT id FROM vocab WHERE lemma = 'quill'`)[0].values.map((r) => r[0]);
   assert.deepEqual(rowsD, [onC.id], 'one row left on D');
   assert.deepEqual(sched(await D.c.getVocab(onC.id)), dSched, 'D keeps its progress on the merged row');
+
+  // ---- Issue #3: GCIDE stubs, obsolete markers, lookupSettled, refreshFromLookup ----
+  {
+    const stubs = [
+      'A. & n. from Squint, v.',
+      'v. t. & i. from Endorse.',
+      'imp. of May .',
+      'imp. & p. p. of Bend.',
+      'p. p. of Go.',
+      'p. pr. & vb. n. of Run.',
+      'pl. of Foot.',
+      'vb. n. of Swim.',
+      'superl. of Good.',
+      'compar. of Good.',
+      'Same as Indorse.',
+      'See Indorse.',
+      'Compare Endorse.',
+      'Cf. Endorse.',
+      'Var. of Indorse.',
+      'Alt. of Indorse.',
+      'Synonym of endorse.',
+      'This term needs a definition.',
+      'Translation from EN to ZH',
+      '[Obs.] Same as Indorse.',
+      '(archaic) Synonym of endorse.',
+    ];
+    for (const s of stubs) {
+      assert.equal(core.isStubOrCrossRefGloss(s), true, `stub/cross-ref detected: ${s}`);
+      assert.equal(core.usableSense(s, 'endorse'), false, `usableSense rejects stub: ${s}`);
+    }
+    const realDefs = [
+      'To look with eyes partly closed in order to see more clearly. See also peer.',
+      'See to it that everything is arranged before the guests arrive.',
+      'No longer produced or used; out of date.',
+      'Alternative spelling of papier-mâché. [Torn-up paper mixed with paste.]',
+    ];
+    for (const s of realDefs) {
+      assert.equal(core.isStubOrCrossRefGloss(s), false, `real definition kept: ${s}`);
+    }
+
+    // usableSense & bestSense reject [Obs.] / Obs. and demote mid-string (obsolete)/(archaic).
+    assert.equal(core.usableSense('A hostile meeting; sexual intercourse. [Obs.]', 'congress'), false);
+    assert.equal(core.usableSense('Obs. Great bodily strength.', 'might'), false);
+    assert.equal(
+      core.bestSense({
+        lemma: 'congress',
+        definition: 'A hostile meeting; (obsolete) sexual intercourse.\nA formal meeting or series of meetings for discussion between delegates.',
+      }),
+      'A formal meeting or series of meetings for discussion between delegates.',
+    );
+    assert.equal(
+      core.bestSense({
+        lemma: 'might',
+        definition: 'imp. of May .\nGreat and impressive power or strength.',
+      }),
+      'Great and impressive power or strength.',
+    );
+
+    // vocabPayloadFromResult and savedSenses drop stubs and prefer modern senses over obsolete/archaic/[Obs.].
+    const payload = core.vocabPayloadFromResult(
+      {
+        word: 'squint',
+        detectedLanguage: 'en',
+        definitions: [
+          { partOfSpeech: 'noun', meaning: 'A. & n. from Squint, v.', source: "Webster's Unabridged 1913 (GCIDE)" },
+          { partOfSpeech: 'verb', meaning: '(obsolete) To glance sideways.', source: 'Wiktionary' },
+          { partOfSpeech: 'verb', meaning: 'To look with the eyes partly closed.', source: 'Free Dictionary API' },
+          { partOfSpeech: 'noun', meaning: 'A condition in which the eyes do not align. [Obs.]', source: "Webster's Unabridged 1913 (GCIDE)" },
+        ],
+      },
+      'squint',
+    );
+    assert.equal(payload.definition, 'To look with the eyes partly closed.');
+    assert.deepEqual(payload.sources, ['Free Dictionary API']);
+
+    // lookupSettled ignores failed auxiliary non-dictionary sources (translation, tatoeba, etymology, cmu).
+    assert.equal(
+      core.lookupSettled({
+        word: 'sanguine',
+        definitions: [{ partOfSpeech: 'adjective', meaning: 'Optimistic or positive.', source: 'Free Dictionary API' }],
+        metadata: {
+          expectedSources: ['freeDictionary', 'wiktionary', 'datamuse'],
+          sourceStatus: {
+            freeDictionary: 'ok',
+            wiktionary: 'ok',
+            datamuse: 'miss',
+            translation: 'fail',
+            tatoeba: 'fail',
+            etymology: 'fail',
+            cmu: 'fail',
+          },
+        },
+      }),
+      true,
+      'failed Google Translate / Tatoeba / etymology / cmu does not block lookupSettled',
+    );
+    assert.equal(
+      core.lookupSettled({
+        word: 'sanguine',
+        definitions: [{ partOfSpeech: 'adjective', meaning: 'Blood-red.', source: "Webster's Unabridged 1913 (GCIDE)" }],
+        metadata: {
+          expectedSources: ['freeDictionary', 'wiktionary'],
+          sourceStatus: { freeDictionary: 'ok', wiktionary: 'fail' },
+        },
+      }),
+      false,
+      'failed expected dictionary source still blocks lookupSettled',
+    );
+    assert.equal(
+      core.lookupSettled({
+        word: 'sanguine',
+        definitions: [{ partOfSpeech: 'adjective', meaning: 'Blood-red.', source: "Webster's Unabridged 1913 (GCIDE)" }],
+        metadata: {
+          expectedSources: ['freeDictionary', 'wiktionary'],
+          sourceStatus: { freeDictionary: 'ok' },
+        },
+      }),
+      false,
+      'pending expected dictionary source blocks lookupSettled',
+    );
+
+    // isCorruptedVocabDefinition & refreshFromLookup replacing Webster-1913-only rows with modern online senses.
+    const E = device('e');
+    const webster = "Webster's Unabridged 1913 (GCIDE)";
+    assert.equal(core.isCorruptedVocabDefinition({ definition: '' }), true);
+    assert.equal(core.isCorruptedVocabDefinition({ definition: 'A. & n. from Squint, v.', sources: ['Wiktionary'] }), true);
+    assert.equal(core.isCorruptedVocabDefinition({ definition: 'Same as Indorse.', sources: [webster] }), true);
+    assert.equal(core.isCorruptedVocabDefinition({ definition: 'Plural of mouse.', sources: ['Wiktionary'] }), true);
+    assert.equal(core.isCorruptedVocabDefinition({ definition: 'Blood-red; hopeful.', sources: [webster] }), true);
+    assert.equal(core.isCorruptedVocabDefinition({ definition: 'Optimistic or positive.', sources: ['Free Dictionary API', 'Wiktionary'] }), false);
+
+    await E.c.addVocab({ lemma: 'squint', sourceLang: 'en', definition: 'A. & n. from Squint, v.', sources: [webster] });
+    await E.c.addVocab({ lemma: 'sanguine', sourceLang: 'en', definition: 'Having the color of blood.', sources: [webster] });
+    await E.c.addVocab({ lemma: 'endorse', sourceLang: 'en', definition: 'To approve.', sources: ['Oxford Dictionary API'] });
+    await E.c.addVocab({ lemma: 'harbour', sourceLang: 'en', definition: 'A sheltered port.', sources: ['Free Dictionary API', 'Wiktionary'] });
+
+    const corrupted = (await E.c.listCorruptedVocab(20)).map((r) => r.lemma).sort();
+    assert.deepEqual(corrupted, ['sanguine', 'squint'], 'listCorruptedVocab finds stub and Webster-only rows');
+
+    const healedSquint = await E.c.refreshFromLookup(['squint'], {
+      sourceLang: 'en',
+      definition: 'To look with the eyes partly closed.',
+      sources: ['Free Dictionary API', 'Wiktionary'],
+    });
+    assert.equal(healedSquint?.definition, 'To look with the eyes partly closed.', 'Webster stub replaced by modern online senses');
+
+    const healedSanguine = await E.c.refreshFromLookup(['sanguine'], {
+      sourceLang: 'en',
+      definition: 'Optimistic or positive, especially in an apparently bad situation.',
+      sources: ['Free Dictionary API', 'Wiktionary'],
+    });
+    assert.equal(healedSanguine?.definition, 'Optimistic or positive, especially in an apparently bad situation.', 'Webster-1913-only row upgraded by modern online senses');
+
+    // Healthy keyed premium dictionary (Oxford) stays protected when incoming lookup lacks Oxford.
+    const oxBlocked = await E.c.refreshFromLookup(['endorse'], {
+      sourceLang: 'en',
+      definition: 'To support publicly.',
+      sources: ['Free Dictionary API', 'Wiktionary'],
+    });
+    assert.equal(oxBlocked, null, 'healthy Oxford row protected when lookup lacks Oxford');
+
+    // Healthy modern row is never downgraded to Webster-only or a stub.
+    const noDowngrade = await E.c.refreshFromLookup(['harbour'], {
+      sourceLang: 'en',
+      definition: 'Same as Harbor.',
+      sources: [webster],
+    });
+    assert.equal(noDowngrade, null, 'healthy online row never downgraded to Webster/stub');
+  }
+
+  // ---- Issue #5: startedTodayFromHistory, state:reviewGoal sync, rebuildWordSchedule homographs, AccountController mid-sync ----
+  {
+    const F = device('f');
+    const G = device('g');
+    server.ns.delete('phevere/vocab');
+    server.ns.delete('phevere/progress');
+    const todayNow = new Date(2026, 10, 5, 14, 0, 0).getTime();
+
+    // 1. startedTodayFromHistory matches identically across devices after syncProgress.
+    const w1 = await F.c.addVocab({ lemma: 'alacrity', definition: 'Brisk and cheerful readiness.' });
+    const w2 = await F.c.addVocab({ lemma: 'brevity', definition: 'Concise and exact use of words.' });
+    const w3 = await F.c.addVocab({ lemma: 'candor', definition: 'The quality of being open and honest.' });
+    await F.c.reviewVocab(w1.id, 3, todayNow - 2 * DAY, { kind: 'meaning-choice', correct: true, ms: 2000 }); // started 2 days ago
+    await F.c.reviewVocab(w1.id, 3, todayNow, { kind: 'word-choice', correct: true, ms: 2100 }); // reviewed again today (NOT new today)
+    await F.c.reviewVocab(w2.id, 3, todayNow, { kind: 'meaning-choice', correct: true, ms: 1800 }); // first-ever graded today
+    await F.c.reviewVocab(w3.id, 3, todayNow + 1000, { kind: 'meaning-choice', correct: true, ms: 1900 }); // first-ever graded today
+
+    await F.c.syncVocab(account);
+    await F.c.syncProgress(account);
+    await G.c.syncVocab(account);
+    await G.c.syncProgress(account);
+
+    const histF = await F.c.listAnswerHistory();
+    const histG = await G.c.listAnswerHistory();
+    const mineF = await F.c.listVocab(100);
+    const mineG = await G.c.listVocab(100);
+    assert.equal(F.c.mineStartedTodayFromHistory(histF, mineF, todayNow), 2, 'F counts exactly 2 new words started today');
+    assert.equal(G.c.mineStartedTodayFromHistory(histG, mineG, todayNow), 2, 'G agrees 100% after syncProgress');
+    assert.equal(G.c.startedTodayFromHistory(histG, ['alacrity', 'brevity', 'candor'], todayNow), 2);
+
+    // 2. state:reviewGoal syncs via phevere/progress with LWW semantics and notifies UI.
+    let gNotified = 0;
+    const offG = G.c.onVocabChanged(() => {
+      gNotified += 1;
+    });
+    await F.c.setSyncedReviewGoal(15, todayNow);
+    const pushGoal = await F.c.syncProgress(account);
+    assert.equal(pushGoal.status, 'synced');
+    assert.equal(pushGoal.pushed, 1, 'pushed state:reviewGoal');
+    const pullGoal = await G.c.syncProgress(account);
+    assert.equal(pullGoal.status, 'synced');
+    assert.equal(pullGoal.goalChanged, true, 'G reports goalChanged');
+    assert.equal(pullGoal.dailyGoal, 15, 'G receives dailyGoal = 15');
+    assert.deepEqual(await G.c.getSyncedReviewGoal(), { goal: 15, updatedAt: todayNow });
+    assert.ok(gNotified >= 1, 'onVocabChanged fired on remote goal update');
+    // Second sync is a no-op (not re-pushed).
+    assert.deepEqual(await G.c.syncProgress(account), { status: 'synced', pushed: 0, received: 0, rebuilt: 0 });
+    // Newer update on G wins over F; older update does not overwrite.
+    await G.c.setSyncedReviewGoal(25, todayNow + 5000);
+    await G.c.syncProgress(account);
+    const pullNewer = await F.c.syncProgress(account);
+    assert.equal(pullNewer.goalChanged, true);
+    assert.equal(pullNewer.dailyGoal, 25);
+    assert.deepEqual(await F.c.getSyncedReviewGoal(), { goal: 25, updatedAt: todayNow + 5000 });
+    offG();
+
+    // 3. Bug 5.7: rebuildWordSchedule updates by id (homograph isolation) and fires onVocabChanged only on modification.
+    const enGive = await F.c.addVocab({ lemma: 'give', sourceLang: 'en', definition: 'To transfer.' });
+    const daGive = await F.c.addVocab({ lemma: 'give', sourceLang: 'da', definition: 'At overdrage.' });
+    await F.c.reviewVocab(enGive.id, 3, todayNow, { kind: 'meaning-choice', correct: true, ms: 2000 });
+    // Corrupt English give schedule and rebuild; Danish give must remain reps = 0.
+    F.db.run(`UPDATE vocab SET reps = 0, stability = NULL WHERE id = ?`, [enGive.id]);
+    let fChanged = 0;
+    const offF = F.c.onVocabChanged(() => {
+      fChanged += 1;
+    });
+    assert.equal(await F.c.rebuildWordSchedule('give'), true, 'rebuilt modified English give');
+    assert.equal(fChanged, 1, 'notifyVocabChanged fired once on modification');
+    assert.equal((await F.c.getVocab(enGive.id)).reps, 1, 'English give restored');
+    assert.equal((await F.c.getVocab(daGive.id)).reps, 0, 'Danish give untouched');
+    // Rebuilding again when already up to date is a no-op and does not fire notifyVocabChanged.
+    assert.equal(await F.c.rebuildWordSchedule('give'), false, 'no-op rebuild returns false');
+    assert.equal(fChanged, 1, 'notifyVocabChanged not fired on no-op');
+    offF();
+
+    // 4. AccountController queues one follow-up sync when triggered mid-sync, and flushSync flushes promptly.
+    const H = device('h');
+    server.ns.delete('phevere/vocab');
+    server.ns.delete('phevere/progress');
+    const hWord = await H.c.addVocab({ lemma: 'zenith', definition: 'The highest point.' });
+    let releaseFirst = null;
+    let progressSyncCalls = 0;
+    const controlledAccount = {
+      getUser: async () => ({ id: 'u-ctrl', email: 'u@example.com', name: 'U', avatarUrl: null, emailVerified: true }),
+      refreshUser: async () => ({ id: 'u-ctrl', email: 'u@example.com', name: 'U', avatarUrl: null, emailVerified: true }),
+      onChange: () => () => {},
+      getEntitlements: async () => ({ allTiers: true, collections: { 'phevere/progress': { access: true, keptUntil: null } } }),
+      async sync(ns, cursor, changes) {
+        if (ns === 'phevere/progress') {
+          progressSyncCalls += 1;
+          if (progressSyncCalls === 1) {
+            await new Promise((resolve) => {
+              releaseFirst = resolve;
+            });
+          }
+        }
+        return serverSync(ns, cursor, JSON.parse(JSON.stringify(changes)));
+      },
+    };
+    const metaMap = new Map();
+    const ctrl = new H.c.AccountController({
+      account: controlledAccount,
+      meta: { get: (k) => metaMap.get(k) ?? null, set: (k, v) => metaMap.set(k, v), remove: (k) => metaMap.delete(k) },
+      onState: () => {},
+      editDelayMs: 60_000,
+      periodMs: 600_000,
+    });
+    // Initialise without auto-sync racing our test by starting sync manually after setting user via init.
+    // Wait until the first progress sync blocks on releaseFirst.
+    const initDone = ctrl.init();
+    while (!releaseFirst) await new Promise((r) => setTimeout(r, 5));
+    await initDone;
+    assert.equal(ctrl.getState().syncing, true, 'first sync is currently in flight');
+    // Grade an answer mid-sync! onVocabChanged -> requestSync() must queue syncAgain instead of dropping it.
+    await H.c.reviewVocab(hWord.id, 3, todayNow, { kind: 'meaning-choice', correct: true, ms: 2000 });
+    assert.equal(H.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 1, 'answer is unsynced while sync #1 runs');
+    releaseFirst();
+    // Wait for both sync #1 and the queued follow-up sync #2 to settle.
+    while (ctrl.getState().syncing) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(progressSyncCalls, 2, 'follow-up sync ran immediately after mid-sync edit');
+    assert.equal(H.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 0, 'mid-sync answer was pushed in follow-up sync');
+
+    // flushSync cancels the 60s debounce timer and syncs immediately.
+    await H.c.reviewVocab(hWord.id, 4, todayNow + 10_000, { kind: 'recall', correct: true, ms: 1800 });
+    assert.equal(H.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 1);
+    await ctrl.flushSync(3000);
+    assert.equal(progressSyncCalls, 3, 'flushSync ran immediately without waiting for 60s debounce');
+    assert.equal(H.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 0, 'answer flushed before quit');
+    ctrl.dispose();
+  }
 
   console.log('test-review: ok');
 }

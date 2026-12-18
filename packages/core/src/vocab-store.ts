@@ -9,25 +9,28 @@ import { vocabHeadwordLang } from './vocab-lang';
 import { scheduleReview, type ReviewGrade } from './review-schedule';
 import { sourceContextFromJson, sourceContextToJson, type SourceContext } from './source-context';
 import { logGradedAnswer, type AnswerDetails } from './answer-history';
+import { isStubOrCrossRefGloss } from './lookup-policy';
+import { isCorruptedVocabDefinition } from './vocab-payload';
 
-type VocabChangeListener = () => void;
+export type VocabChangeReason = 'local' | 'remote';
+type VocabChangeListener = (reason: VocabChangeReason) => void;
 const changeListeners = new Set<VocabChangeListener>();
 
-/** Called after any local notebook edit (not after sync applies remote edits). Returns an unsubscribe. */
+/** Called after any local notebook edit or remote progress rebuild. Returns an unsubscribe. */
 export function onVocabChanged(listener: VocabChangeListener): () => void {
   changeListeners.add(listener);
   return () => changeListeners.delete(listener);
 }
 
-/** Word book edits (wordbook-store.ts) use the same signal, so they sync and repaint too. */
-export function notifyVocabChanged(): void {
-  notifyChanged();
+/** Word book edits (wordbook-store.ts) and progress rebuilds use the same signal, so they sync and repaint too. */
+export function notifyVocabChanged(reason: VocabChangeReason = 'local'): void {
+  notifyChanged(reason);
 }
 
-function notifyChanged(): void {
+function notifyChanged(reason: VocabChangeReason = 'local'): void {
   for (const listener of changeListeners) {
     try {
-      listener();
+      listener(reason);
     } catch {
       /* a listener must not break a save */
     }
@@ -110,10 +113,15 @@ async function headwordFor(input: VocabAddInput): Promise<VocabAddInput> {
   if (lang !== 'en' || !word || /\s/.test(word)) return input;
   const target = await headwordResolver(word, lang).catch(() => word);
   if (!target || target.toLowerCase() === word.toLowerCase()) return input;
-  // The form's IPA is not the lemma's, and "plural of goose" is not a meaning; the lemma's fill in.
+  // The form's IPA is not the lemma's, and "plural of goose" / GCIDE stubs are not a meaning; the lemma's fill in.
   const meaning = String(input.definition || '')
     .split('\n')
-    .filter((l) => l.trim() && !/^(?:(?:simple|the)\s+)?(?:plural|past|present|third-person|comparative|superlative|alternative|misspelling)\b[^.]*\bof\s+\S+\.?$/i.test(l.trim()))
+    .filter(
+      (l) =>
+        l.trim() &&
+        !isStubOrCrossRefGloss(l) &&
+        !/^(?:(?:simple|the)\s+)?(?:plural|past|present|third-person|comparative|superlative|alternative|misspelling)\b[^.]*\bof\s+\S+\.?$/i.test(l.trim()),
+    )
     .join('\n');
   return { ...input, lemma: target, reading: undefined, definition: meaning || undefined };
 }
@@ -275,8 +283,12 @@ export async function fillEmptyDefinitions(
   return null;
 }
 
-/** Dictionaries one device may have and another not: offline packs, and services that need keys. */
-const DEVICE_SOURCE = /wordnet|webster|gcide|cedict|freedict|jmdict|kengdic|offline|oxford|collins|wordsapi|youdao/i;
+/** Keyed premium dictionaries that only a configured device can query. */
+const KEYED_PREMIUM_SOURCE = /oxford|collins|wordsapi|youdao/i;
+/** Offline dictionary packs installed on a device (upgradable whenever modern online senses arrive). */
+const OFFLINE_SOURCE = /wordnet|webster|gcide|cedict|freedict|jmdict|kengdic|offline/i;
+/** Modern online dictionary sources whose definitions may upgrade offline/Webster-1913 rows. */
+const MODERN_ONLINE_SOURCE = /free\s*dictionary|wiktionary|datamuse|kaikki|jisho|openrussian|oxford|collins|wordsapi|youdao/i;
 
 /**
  * Brings a saved row up to date with a finished lookup of its word: the definition, its sources,
@@ -284,9 +296,10 @@ const DEVICE_SOURCE = /wordnet|webster|gcide|cedict|freedict|jmdict|kengdic|offl
  * lookup says. A row often gets its definition from an early result, before the slower
  * dictionaries answer, and `addVocab` never replaces one. The definition is always the
  * dictionaries' (the learner writes the note), the note and context stay, and a row that already
- * matches is not written. A row that took senses from a dictionary this lookup did not have (an
- * offline pack or a keyed service set up only on the device that saved it, such as Webster 1913 on
- * another PC) is left as it is, so that device's senses are not lost. Returns the row it changed.
+ * matches is not written. Healthy rows backed by keyed premium dictionaries (Oxford/Collins/
+ * WordsAPI/Youdao) are kept when this lookup did not query them; offline / Webster 1913 (GCIDE)
+ * rows and corrupted/stub rows are upgraded whenever modern online senses arrive. Returns the row
+ * it changed.
  */
 export async function refreshFromLookup(
   lemmas: string[],
@@ -294,6 +307,11 @@ export async function refreshFromLookup(
 ): Promise<VocabEntry | null> {
   const definition = String(input.definition || '').trim();
   if (!definition) return null;
+  const incomingSources = input.sources || [];
+  const incomingCorrupted = isCorruptedVocabDefinition({ definition, sources: incomingSources });
+  const incomingFirstLine = definition.split('\n').map((l) => l.trim()).find(Boolean) || '';
+  const incomingIsStub = isStubOrCrossRefGloss(incomingFirstLine);
+  const hasModernOnline = incomingSources.some((s) => MODERN_ONLINE_SOURCE.test(s));
   const seen = new Set<string>();
   for (const raw of lemmas) {
     const lemma = (raw || '').trim();
@@ -301,15 +319,22 @@ export async function refreshFromLookup(
     seen.add(lemma.toLowerCase());
     const existing = await findByLemma(lemma, input.sourceLang);
     if (!existing) continue;
-    if ((existing.sources || []).some((s) => DEVICE_SOURCE.test(s) && !(input.sources || []).includes(s))) return null;
+    const existingCorrupted = isCorruptedVocabDefinition(existing);
+    const existingSources = existing.sources || [];
+    if (!existingCorrupted && incomingCorrupted) return null;
+    if (existing.definition?.trim() && incomingIsStub) return null;
+    if (!existingCorrupted) {
+      if (existingSources.some((s) => KEYED_PREMIUM_SOURCE.test(s) && !incomingSources.includes(s))) return null;
+      if (!hasModernOnline && existingSources.some((s) => OFFLINE_SOURCE.test(s) && !incomingSources.includes(s))) return null;
+    }
     const reading = String(input.reading || '').trim() || existing.reading || '';
     const pos = input.partOfSpeech || existing.partOfSpeech || '';
-    const sources = input.sources?.length ? input.sources : existing.sources || [];
+    const sources = incomingSources.length ? incomingSources : existingSources;
     if (
       existing.definition === definition &&
       (existing.reading || '') === reading &&
       (existing.partOfSpeech || '') === pos &&
-      JSON.stringify(existing.sources || []) === JSON.stringify(sources)
+      JSON.stringify(existingSources) === JSON.stringify(sources)
     ) {
       return null;
     }
@@ -321,6 +346,21 @@ export async function refreshFromLookup(
     return getVocab(existing.id);
   }
   return null;
+}
+
+/** Saved rows whose definition is empty, a stub/cross-ref/obsolete-first gloss, or Webster-1913-only. */
+export async function listCorruptedVocab(limit = 80): Promise<VocabEntry[]> {
+  await ensureVocabReady();
+  const rows = await getVocabDb().queryAll(`SELECT * FROM vocab ORDER BY updated_at DESC`);
+  const out: VocabEntry[] = [];
+  for (const row of rows) {
+    const entry = rowToEntry(row);
+    if (isCorruptedVocabDefinition(entry)) {
+      out.push(entry);
+      if (out.length >= limit) break;
+    }
+  }
+  return out;
 }
 
 export async function listEmptyDefinitions(limit = 80): Promise<VocabEntry[]> {

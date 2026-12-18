@@ -1,5 +1,7 @@
 # Learning in Phevere: what works and what Phevere does
 
+2026-12-18: saved definitions and word books filter out obsolete Webster 1913 cross-reference stubs (and repair older corrupted entries automatically once online); synced accounts keep My words daily goals and today's started count aligned across devices and flush pending progress on quit or background.
+
 ## What the research says
 
 Testing beats rereading. In [Karpicke and Roediger 2008](https://pubmed.ncbi.nlm.nih.gov/18276894/), once students could recall a word, more study did nothing for recall a week later, while more testing had a large effect. In [Roediger and Karpicke 2006](https://doi.org/10.1111/j.1467-9280.2006.01693.x) rereading won at five minutes and lost at two days and a week, even though it made students more confident. The old Review screen showed the word and then the meaning, which is closer to rereading than to a test.

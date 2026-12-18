@@ -1,21 +1,44 @@
 import type { DictionaryResult, Definition } from './dictionary';
-import { isGrammaticalFormOfGloss, stripGlossText } from './lookup-policy';
+import { isGrammaticalFormOfGloss, isStubOrCrossRefGloss, stripGlossText } from './lookup-policy';
 import { inferVocabGlossLang } from './vocab-lang';
 import { splitByGlossLanguage } from './lexicon-parts';
 import { tidySenseText } from './sense-text';
 import type { VocabAddInput } from './vocab-store';
 
+/** Obsolete or archaic sense markers from Wiktionary "(obsolete)"/"(archaic)" and GCIDE "[Obs.]"/"Obs.". */
+const OBSOLETE_OR_ARCHAIC =
+  /(?:^|\s)\([^)]*\b(?:obsolete|archaic)\b[^)]*\)|\[[^\]]*\b(?:obs\.?|obsolete|archaic)\b[^\]]*\]|(?:^|[.;]\s*)obs\.(?:\s|$)/i;
+/** GCIDE / Webster 1913 specific obsolete tags never emitted by modern online dictionaries. */
+const GCIDE_OBS_MARKER = /\[[^\]]*\bobs\.?\b[^\]]*\]|(?:^|[.;]\s*)obs\.(?:\s|$)/i;
+/** Leading "(obsolete)" / "(archaic)" tag at the start of a gloss. */
+const LEADING_OBSOLETE = /^\([^)]*\b(?:obsolete|archaic)\b[^)]*\)/i;
+/** Non-dictionary auxiliary sources whose failure must never block refreshing saved definitions. */
+const AUXILIARY_STATUS_KEYS = /^(?:translation|tatoeba|etymology|ety[-_]|cmu|phraseFrequency)$/i;
+/** Sources belonging exclusively to the 1913 Webster / GCIDE offline pack. */
+const GCIDE_ONLY_SOURCE = /webster|gcide/i;
+
+function sensePlainText(d: { meaning?: string; definition?: string }): string {
+  return stripGlossText(d.meaning || d.definition || '');
+}
+
 /**
  * The senses a saved word keeps, in the order its lookup shows them: senses glossed in English
  * first, then the first gloss in another language (Chinese Wiktionary's 老态龙钟的 for "decrepit"),
- * `max` in all. Glosses in other languages sit in a section after the English senses in the lookup,
- * so a saved row never leads with one.
+ * `max` in all. Grammatical stubs and cross-references are dropped unless nothing else remains, and
+ * non-obsolete modern senses are preferred over `(obsolete)`/`(archaic)`/`[Obs.]` ones.
  */
 export function savedSenses<T extends { source?: string; sources?: string[]; meaning?: string; definition?: string }>(defs: T[], max = 4): T[] {
-  const { main, other } = splitByGlossLanguage(defs);
-  const foreign = other.flatMap((o) => o.defs);
-  if (!foreign.length) return main.slice(0, max);
-  return main.length >= max ? [...main.slice(0, max - 1), foreign[0]] : [...main, ...foreign].slice(0, max);
+  const nonStub = defs.filter((d) => !isStubOrCrossRefGloss(sensePlainText(d)));
+  const usable = nonStub.length ? nonStub : defs;
+  const pickModern = (list: T[]): T[] => {
+    const modern = list.filter((d) => !OBSOLETE_OR_ARCHAIC.test(sensePlainText(d)));
+    return modern.length ? modern : list;
+  };
+  const { main, other } = splitByGlossLanguage(usable);
+  const mainPicked = pickModern(main);
+  const foreignPicked = pickModern(other.flatMap((o) => o.defs));
+  if (!foreignPicked.length) return mainPicked.slice(0, max);
+  return mainPicked.length >= max ? [...mainPicked.slice(0, max - 1), foreignPicked[0]] : [...mainPicked, ...foreignPicked].slice(0, max);
 }
 
 function usableVocabDef(d: Definition): boolean {
@@ -25,19 +48,49 @@ function usableVocabDef(d: Definition): boolean {
   return !/lookup timed out/i.test(m);
 }
 
-/** "US /…/ · UK /…/", one entry when both accents read the same. */
+/**
+ * Whether a stored notebook or book-word definition is empty, contaminated by a stub/cross-ref/
+ * form-of/placeholder or GCIDE `[Obs.]` gloss, or backed solely by Webster 1913 (GCIDE) so that
+ * online modern dictionaries should upgrade it.
+ */
+export function isCorruptedVocabDefinition(entry: { definition?: string | null; sources?: string[] | null }): boolean {
+  const raw = String(entry?.definition || '').trim();
+  if (!raw) return true;
+  const lines = raw
+    .split('\n')
+    .map((l) => stripGlossText(l))
+    .filter(Boolean);
+  if (!lines.length) return true;
+  const first = lines[0];
+  if (first === 'No definition available.' || /lookup timed out/i.test(first)) return true;
+  if (isStubOrCrossRefGloss(first)) return true;
+  if (isGrammaticalFormOfGloss(first) && first.length <= 64 && !/\[[^\]]{16,}\]/.test(first)) return true;
+  if (GCIDE_OBS_MARKER.test(first)) return true;
+  const srcs = (entry?.sources || []).map((s) => String(s || '').trim()).filter(Boolean);
+  if (srcs.length > 0 && srcs.every((s) => GCIDE_ONLY_SOURCE.test(s))) return true;
+  if (LEADING_OBSOLETE.test(first) && (!srcs.length || lines.slice(1).some((l) => !OBSOLETE_OR_ARCHAIC.test(l)))) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Whether a lookup is finished enough to replace a saved word's definition (`refreshFromLookup`):
- * it has dictionary senses, not only a translation, and every dictionary it waited for answered
- * without failing. An early result, or one from a lookup that timed out, only fills empty rows.
+ * it has dictionary senses, not only a translation, and every dictionary definition source it
+ * waited for (`expectedSources`) answered without failing. Auxiliary non-dictionary sources
+ * (`translation`, `tatoeba`, `etymology`, `cmu`) are ignored so a failed Google Translate or
+ * Tatoeba request never blocks refreshing saved definitions.
  */
 export function lookupSettled(result: DictionaryResult | null | undefined): boolean {
   const usable = (result?.definitions || []).some((d) => d.source !== 'Fallback' && d.source !== 'Timeout' && String(d.meaning || '').trim());
   const meta = (result?.metadata || {}) as { sourceStatus?: Record<string, string>; expectedSources?: string[] };
   const status = meta.sourceStatus;
   if (!usable || !status || typeof status !== 'object') return false;
-  if (Object.values(status).some((v) => v === 'fail')) return false;
-  return (meta.expectedSources || []).every((k) => !!status[k] && status[k] !== 'fail');
+  const expected = (meta.expectedSources || []).filter((k) => k && !AUXILIARY_STATUS_KEYS.test(k));
+  if (expected.length) {
+    return expected.every((k) => !!status[k] && status[k] !== 'fail');
+  }
+  return !Object.entries(status).some(([k, v]) => !AUXILIARY_STATUS_KEYS.test(k) && v === 'fail');
 }
 
 function vocabReading(result: DictionaryResult): string | undefined {
@@ -87,11 +140,13 @@ export function savedDefinition(defs: Array<{ meaning?: string }>, sourceLang?: 
  */
 export function vocabPayloadFromResult(result: DictionaryResult | null, lemma: string): VocabAddInput {
   const defs = (result?.definitions || []).filter(usableVocabDef);
-  const substantive = defs.filter((d) => {
+  const nonStub = defs.filter((d) => !isStubOrCrossRefGloss(stripGlossText(d.meaning || '')));
+  const pool = nonStub.length ? nonStub : defs;
+  const substantive = pool.filter((d) => {
     const m = stripGlossText(d.meaning || '');
     return !isGrammaticalFormOfGloss(m) || m.length > 64;
   });
-  const useDefs = savedSenses(substantive.length ? substantive : defs);
+  const useDefs = savedSenses(substantive.length ? substantive : pool);
   const defJoined = savedDefinition(useDefs, result?.detectedLanguage);
   const tx = (result?.translations || [])[0];
   const sourceList: string[] = [];

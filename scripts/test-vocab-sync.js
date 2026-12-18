@@ -22,8 +22,10 @@ const bundle = esbuild.buildSync({
   stdin: {
     contents: `
       export { configureCore } from './src/runtime';
-      export { addVocab, listVocab, removeVocab, updateVocabNote, findByLemma } from './src/vocab-store';
-      export { syncVocab } from './src/vocab-sync';
+      export { addVocab, listVocab, removeVocab, updateVocabNote, findByLemma, reviewVocab } from './src/vocab-store';
+      export { syncVocab, foldStoredForms, foldSavedWord } from './src/vocab-sync';
+      export { syncProgress } from './src/progress-sync';
+      export { reviewBookWord } from './src/wordbook-store';
       export { VOCAB_SCHEMA_SQL } from './src/schema';
     `,
     resolveDir: path.join(root, 'packages', 'core'),
@@ -268,6 +270,100 @@ async function main() {
   // A word saved before languages were kept (no language) is found as the language of its letters.
   const old = await A.core.addVocab({ lemma: 'brook2' });
   assert.strictEqual((await A.core.findByLemma('brook2', 'en'))?.id, old.id);
+
+  // 10. Issue #3: folding a form whose definition is a GCIDE stub ("A. & n. from Squint, v.") clears
+  //     the stub instead of carrying it onto the target lemma.
+  if (!(API && TOKEN)) {
+    const D = await makeDevice(SQL, 'd', accountA);
+    const sqForm = await D.core.addVocab({
+      lemma: 'squinting',
+      sourceLang: 'en',
+      definition: 'A. & n. from Squint, v.\nPresent participle of squint.',
+      sources: ["Webster's Unabridged 1913 (GCIDE)"],
+    });
+    await D.core.foldSavedWord(sqForm);
+    const squintRow = await D.core.findByLemma('squint', 'en');
+    assert.ok(squintRow, 'squinting folded to squint');
+    assert.strictEqual(squintRow.definition || '', '', 'GCIDE stub cleared instead of kept on folded row');
+
+    // Folding into an existing target row also refuses to append GCIDE stubs.
+    const host = await D.core.addVocab({
+      lemma: 'endorse',
+      sourceLang: 'en',
+      definition: 'To declare one’s public approval or support of.',
+    });
+    const form2 = await D.core.addVocab({
+      lemma: 'endorsing',
+      sourceLang: 'en',
+      definition: 'Same as Indorsing.\nPresent participle of endorse.',
+    });
+    await D.core.foldSavedWord(form2);
+    const afterHost = await D.core.findByLemma('endorse', 'en');
+    assert.strictEqual(afterHost.id, host.id);
+    assert.strictEqual(afterHost.definition, 'To declare one’s public approval or support of.', 'stub not appended to host');
+
+    // 11. Issue #5 Bug 5.6: out-of-order sync (answer_history arrives before vocab row, or word
+    //     reviewed in a book before being saved to My words) replays schedule onto the new vocab row.
+    const multiServer = (() => {
+      const spaces = new Map();
+      let seq = 0;
+      return {
+        sync(ns, cursor, changes) {
+          if (!spaces.has(ns)) spaces.set(ns, new Map());
+          const records = spaces.get(ns);
+          for (const c of changes) {
+            const prev = records.get(c.id);
+            if (ns === 'phevere/progress' && prev && !c.id.startsWith('state:')) continue;
+            if (ns !== 'phevere/progress' && prev && c.updatedAt <= prev.updatedAt) continue;
+            const data = c.deleted ? null : c.data;
+            if (ns === 'phevere/vocab' && data) {
+              for (const k of ['reviewDue', 'reviewInterval', 'ease', 'reps', 'stability', 'difficulty', 'state', 'lapses', 'lastReview', 'learningSteps']) {
+                delete data[k];
+              }
+            }
+            records.set(c.id, { ...c, data, seq: ++seq });
+          }
+          const out = [...records.values()].filter((r) => r.seq > cursor).sort((a, b) => a.seq - b.seq);
+          return { changes: out.map(({ seq: _s, ...r }) => r), cursor: out.length ? out[out.length - 1].seq : cursor, more: false };
+        },
+      };
+    })();
+    const multiAcct = {
+      getUser: async () => ({ id: 'u-ooo' }),
+      sync: async (ns, c, ch) => multiServer.sync(ns, c, JSON.parse(JSON.stringify(ch))),
+    };
+    const dev1 = await makeDevice(SQL, 'o1', multiAcct);
+    const dev2 = await makeDevice(SQL, 'o2', multiAcct);
+    const t0 = Date.now() - 60_000;
+    const savedLantern = await dev1.core.addVocab({ lemma: 'lantern', definition: 'A portable lamp.', sourceLang: 'en' });
+    await dev1.core.reviewVocab(savedLantern.id, 3, t0, { kind: 'meaning-choice', correct: true, ms: 2500 });
+    await dev1.core.reviewVocab(savedLantern.id, 3, t0 + 10 * 60_000, { kind: 'word-choice', correct: true, ms: 2200 });
+    await dev1.core.syncVocab(multiAcct);
+    await dev1.core.syncProgress(multiAcct);
+
+    // Device 2 pulls progress FIRST (before vocab!), then pulls vocab.
+    await dev2.core.syncProgress(multiAcct);
+    await dev2.core.syncVocab(multiAcct);
+    const onDev2 = await dev2.core.findByLemma('lantern', 'en');
+    assert.ok(onDev2, 'lantern arrived on dev2');
+    assert.strictEqual(onDev2.reps, 2, 'Bug 5.6: out-of-order vocab insert replays existing answer_history');
+    assert.ok(onDev2.stability > 0, 'FSRS stability restored on newly inserted vocab row');
+
+    // Homograph safety: a Danish "give" arriving after English "give" was reviewed stays reps = 0.
+    await tick();
+    const tGive = Date.now();
+    const giveEn1 = await dev1.core.addVocab({ lemma: 'give', definition: 'To transfer.', sourceLang: 'en' });
+    await dev1.core.reviewVocab(giveEn1.id, 3, tGive + 10, { kind: 'meaning-choice', correct: true, ms: 2000 });
+    await dev1.core.addVocab({ lemma: 'give', definition: 'At give.', sourceLang: 'da' });
+    await dev1.core.syncVocab(multiAcct);
+    await dev1.core.syncProgress(multiAcct);
+    await dev2.core.syncVocab(multiAcct);
+    await dev2.core.syncProgress(multiAcct);
+    const dev2En = await dev2.core.findByLemma('give', 'en');
+    const dev2Da = await dev2.core.findByLemma('give', 'da');
+    assert.strictEqual(dev2En.reps, 1, 'English give keeps its review');
+    assert.strictEqual(dev2Da.reps, 0, 'Danish give does not steal English give schedule');
+  }
 
   console.log(`test-vocab-sync: ok (${API && TOKEN ? 'live server' : 'in-memory server'})`);
 }

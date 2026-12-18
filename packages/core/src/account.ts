@@ -107,6 +107,9 @@ export class AccountController {
   private editTimer: ReturnType<typeof setTimeout> | null = null;
   private periodTimer: ReturnType<typeof setInterval> | null = null;
   private unsubscribers: (() => void)[] = [];
+  private syncAgain = false;
+  private syncPromise: Promise<void> | null = null;
+  private disposed = false;
 
   constructor(opts: AccountControllerOptions) {
     this.opts = opts;
@@ -139,7 +142,11 @@ export class AccountController {
     this.unsubscribers.push(
       account.onChange((next) => this.set({ user: next, ...(next ? (next.role ? { role: next.role } : {}) : { role: undefined }) })),
     );
-    this.unsubscribers.push(onVocabChanged(() => this.requestSync()));
+    this.unsubscribers.push(
+      onVocabChanged((reason) => {
+        if (reason !== 'remote') this.requestSync();
+      }),
+    );
     const period = this.opts.periodMs ?? 15 * 60 * 1000;
     this.periodTimer = setInterval(() => void this.syncNow(), period);
     (this.periodTimer as { unref?: () => void }).unref?.();
@@ -153,8 +160,16 @@ export class AccountController {
   }
 
   dispose(): void {
-    if (this.editTimer) clearTimeout(this.editTimer);
-    if (this.periodTimer) clearInterval(this.periodTimer);
+    this.disposed = true;
+    this.syncAgain = false;
+    if (this.editTimer) {
+      clearTimeout(this.editTimer);
+      this.editTimer = null;
+    }
+    if (this.periodTimer) {
+      clearInterval(this.periodTimer);
+      this.periodTimer = null;
+    }
     for (const off of this.unsubscribers) off();
     this.unsubscribers = [];
   }
@@ -252,14 +267,19 @@ export class AccountController {
     }
   }
 
-  /** Schedules a sync shortly after a local notebook edit. */
+  /** Schedules a sync shortly after a local notebook edit; queues a follow-up if a sync is already running. */
   requestSync(delayMs = this.opts.editDelayMs ?? 5000): void {
-    if (!this.state.user) return;
+    if (!this.state.user || this.disposed) return;
+    if (this.state.syncing) {
+      this.syncAgain = true;
+      return;
+    }
     if (this.editTimer) clearTimeout(this.editTimer);
     this.editTimer = setTimeout(() => {
       this.editTimer = null;
       void this.syncNow();
     }, delayMs);
+    (this.editTimer as { unref?: () => void }).unref?.();
   }
 
   private syncProgressIfAllowed(account: HolarkyAccount): Promise<number> {
@@ -272,33 +292,82 @@ export class AccountController {
     );
   }
 
-  /** Syncs now. Never throws: failures land in state.lastError. */
-  async syncNow(): Promise<void> {
-    const account = this.opts.account;
-    if (!account || !this.state.user || this.state.syncing) return;
-    this.set({ syncing: true });
-    try {
-      const result = await syncVocab(account);
-      // Word book subscriptions travel in their own namespace. A server that does not know it yet
-      // must not stop the notebook from syncing.
-      const books = await syncWordbooks(account).catch((err) => {
-        this.opts.log?.('word book sync failed', String(err));
-        return { pushed: 0, received: 0 };
-      });
-      // Normal user accounts sync saved words and word-book subscriptions only; learning progress
-      // stays local unless the server explicitly enables progress sync for the account.
-      const progress = await this.syncProgressIfAllowed(account);
-      await this.opts.meta.set(META_LAST_SYNC, String(result.at));
-      this.set({ lastSyncAt: result.at, lastError: null });
-      if (result.received || result.merged || books.received || progress) this.opts.onNotebookChanged?.(result);
-    } catch (err) {
-      this.opts.log?.('notebook sync failed', String(err));
-      const signedOut = err instanceof HolarkyAccountError && err.code === 'signed_out';
-      this.set({ lastError: signedOut ? t('settings.account.error.signedOut') : describeError(err, 'settings.account.error.syncFailed') });
-      if (signedOut) this.set({ user: null, role: undefined });
-    } finally {
-      this.set({ syncing: false });
+  /**
+   * Cancels any pending debounce timer and runs an immediate sync, bounded by `timeoutMs`, so app
+   * shutdown (e.g. Electron's `before-quit`) flushes newly graded answers before exiting.
+   */
+  async flushSync(timeoutMs = 3000): Promise<void> {
+    if (!this.opts.account || !this.state.user || this.disposed) return;
+    if (this.editTimer) {
+      clearTimeout(this.editTimer);
+      this.editTimer = null;
     }
+    const work = this.syncNow();
+    if (!(timeoutMs > 0)) {
+      await work;
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        work,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+          (timer as { unref?: () => void }).unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** Syncs now. Never throws: failures land in state.lastError. Queues one follow-up if triggered mid-sync. */
+  syncNow(): Promise<void> {
+    const account = this.opts.account;
+    if (!account || !this.state.user || this.disposed) return Promise.resolve();
+    if (this.state.syncing) {
+      this.syncAgain = true;
+      return this.syncPromise ?? Promise.resolve();
+    }
+    if (this.editTimer) {
+      clearTimeout(this.editTimer);
+      this.editTimer = null;
+    }
+    const run = (async () => {
+      this.set({ syncing: true });
+      try {
+        do {
+          this.syncAgain = false;
+          try {
+            const result = await syncVocab(account);
+            // Word book subscriptions travel in their own namespace. A server that does not know it yet
+            // must not stop the notebook from syncing.
+            const books = await syncWordbooks(account).catch((err) => {
+              this.opts.log?.('word book sync failed', String(err));
+              return { pushed: 0, received: 0 };
+            });
+            // Normal user accounts sync saved words and word-book subscriptions only; learning progress
+            // stays local unless the server explicitly enables progress sync for the account.
+            const progress = await this.syncProgressIfAllowed(account);
+            await this.opts.meta.set(META_LAST_SYNC, String(result.at));
+            this.set({ lastSyncAt: result.at, lastError: null });
+            if (result.received || result.merged || books.received || progress) this.opts.onNotebookChanged?.(result);
+          } catch (err) {
+            this.opts.log?.('notebook sync failed', String(err));
+            const signedOut = err instanceof HolarkyAccountError && err.code === 'signed_out';
+            this.set({ lastError: signedOut ? t('settings.account.error.signedOut') : describeError(err, 'settings.account.error.syncFailed') });
+            if (signedOut) this.set({ user: null, role: undefined });
+            this.syncAgain = false;
+            break;
+          }
+        } while (this.syncAgain && this.state.user && !this.disposed);
+      } finally {
+        this.syncPromise = null;
+        this.set({ syncing: false });
+      }
+    })();
+    this.syncPromise = run;
+    return run;
   }
 }
 
@@ -306,8 +375,8 @@ export type ProgressSyncCapable = Pick<HolarkyAccount, 'getUser' | 'sync' | 'get
 
 /**
  * Checks whether the server enables progress sync for this account and, if so, syncs answer
- * history. Returns how many answers arrived from other devices. Normal user accounts keep
- * learning progress local.
+ * history. Returns how many answers (plus any remote goal update) arrived from other devices.
+ * Normal user accounts keep learning progress local.
  */
 export async function syncProgressForAccount(
   account: ProgressSyncCapable,
@@ -328,7 +397,7 @@ export async function syncProgressForAccount(
   try {
     const res = await syncProgress(account);
     if (res.status !== 'synced') return 0;
-    return res.received;
+    return res.received + (res.goalChanged ? 1 : 0);
   } catch (err) {
     log?.('progress sync failed', String(err));
     return 0;

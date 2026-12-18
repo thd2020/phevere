@@ -14,11 +14,11 @@ import {
 
 /** Inflection glosses (“plural of cat”), not English “a form of roleplaying”. */
 export const GRAMMATICAL_FORM_OF =
-  /^(?:the\s+)?(?:plural|past(?:\s+tense)?|simple\s+past|present(?:\s+participle)?|gerund|(?:past|present)\s+participle|third-person\s+singular(?:\s+simple\s+present)?|alternative\s+(?:form|spelling)|(?:common\s+)?misspelling|obsolete\s+(?:form|spelling)|archaic\s+(?:form|spelling)|inflection|conjugated\s+form)\s+of\b/i;
+  /^(?:the\s+)?(?:plural|past(?:\s+tense)?|simple\s+past(?:\s+and\s+past\s+participle)?|present(?:\s+participle)?|gerund|(?:past|present)\s+participle|third-person\s+singular(?:\s+simple\s+present)?|(?:comparative|superlative)(?:\s+(?:degree|form))?|alternative\s+(?:form|spelling)|(?:common\s+)?misspelling|obsolete\s+(?:form|spelling)|archaic\s+(?:form|spelling)|inflection|conjugated\s+form)\s+of\b/i;
 
 /** Same prefixes, for turning “participle of X” into a link (capture phrase + lemma). */
 export const GRAMMATICAL_FORM_OF_LINK =
-  /\b((?:the\s+)?(?:plural|past(?:\s+tense)?|simple\s+past|present(?:\s+participle)?|gerund|(?:past|present)\s+participle|third-person\s+singular(?:\s+simple\s+present)?|alternative\s+(?:form|spelling)|(?:common\s+)?misspelling|obsolete\s+(?:form|spelling)|archaic\s+(?:form|spelling)|inflection|conjugated\s+form)\s+of)\s+([A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'-]*)/gi;
+  /\b((?:the\s+)?(?:plural|past(?:\s+tense)?|simple\s+past(?:\s+and\s+past\s+participle)?|present(?:\s+participle)?|gerund|(?:past|present)\s+participle|third-person\s+singular(?:\s+simple\s+present)?|(?:comparative|superlative)(?:\s+(?:degree|form))?|alternative\s+(?:form|spelling)|(?:common\s+)?misspelling|obsolete\s+(?:form|spelling)|archaic\s+(?:form|spelling)|inflection|conjugated\s+form)\s+of)\s+([A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'-]*)/gi;
 
 /** An element whose class marks a box pointing to a sister project (Wikipedia, Commons, Wikispecies…). */
 const SISTER_CLASS = /\bclass\s*=\s*["'][^"']*\b(?:sister-project|interproject-box|interProject|sister-[a-z]+)\b/i;
@@ -96,6 +96,60 @@ export function plainPluralOf(senses: string[]): string | null {
 
 export function isGrammaticalFormOfGloss(meaning: string): boolean {
   return GRAMMATICAL_FORM_OF.test(stripGlossText(meaning));
+}
+
+/**
+ * Leading register/usage brackets like "(obsolete)", "[Obs.]" that may precede a stub or cross-ref.
+ */
+const LEADING_REGISTER_TAGS = /^(?:\([^)]{1,60}\)\s*|\[[^\]]{1,40}\]\s*)+/;
+
+/** GCIDE / Webster 1913 grammatical abbreviations: "a. & n. from ...", "imp. & p. p. of ...", "p. pr. & vb. n. of ...". */
+const GCIDE_TOKEN =
+  '(?:(?:1st|2d|3d)\\s+|(?:a|adj|adv|n|v|t|i|imp|pret|pres|ind|subj|p|pp|pr|pl|sing|vb|superl|compar|comp|dim|fem|masc|contr|obs|arch|var|alt|pers|pass|act|refl)\\.)';
+const GCIDE_STUB = new RegExp(
+  `^${GCIDE_TOKEN}(?:\\s*(?:&|and|or|,)\\s*${GCIDE_TOKEN}|\\s+${GCIDE_TOKEN}){0,8}\\s+(?:from|of)\\s+`,
+  'i',
+);
+
+/** Bare cross-references that carry no definition of their own ("Same as Indorse.", "See Squint.", "Cf. ..."). */
+const BARE_SAME_AS = /^same\s+as\s+/i;
+const BARE_SEE = /^see\s+(?:also\s+|under\s+|notes?\s+under\s+)?(?!(?:to|that|if|whether|how|what|why|when|where|through)\b)/i;
+const BARE_COMPARE = /^(?:compare(?:\s+with)?|cf\.)\s+/i;
+const BARE_SYNONYM = /^synonyms?\s+of\s+/i;
+const PLACEHOLDER_NEED_DEF = /^this\s+term\s+needs\s+a\s+definition\b/i;
+const PLACEHOLDER_TRANSLATION = /^translation\s+from\s+[a-z-]{2,}\s+to\s+[a-z-]{2,}\.?$/i;
+
+/** A substantive bracketed gloss attached to a cross-ref ("[Torn-up paper mixed with paste.]"), not a register tag ("[Obs.]"). */
+function hasSubstantiveBracketGloss(text: string): boolean {
+  const m = /\[([^\]]{16,})\]/.exec(text);
+  if (!m) return false;
+  const inner = m[1].trim();
+  if (/^(?:obs|archaic|rare|colloq|prov|dial|scot|fig|lit|slang|cant|low|vulgar)\b/i.test(inner)) return false;
+  return inner.split(/\s+/).length >= 3;
+}
+
+/**
+ * True when a gloss IS a grammatical stub, bare cross-reference, or placeholder rather than a real
+ * definition:
+ * - GCIDE / Webster 1913 stubs ("a. & n. from Squint, v.", "imp. of May .", "p. pr. & vb. n. of ...")
+ * - Bare cross-references ("Same as Indorse.", "See Squint.", "Compare ...", "Cf. ...", "Var. of ...", "Alt. of ...")
+ * - Bare synonym / placeholder stubs ("Synonym of ...", "This term needs a definition.", "Translation from XX to YY")
+ *
+ * A real definition that merely mentions "See also ..." at the end returns false.
+ */
+export function isStubOrCrossRefGloss(text: string): boolean {
+  const raw = stripGlossText(text).replace(/\s+([,.;:!?])/g, '$1').trim();
+  if (!raw) return false;
+  const core = raw.replace(LEADING_REGISTER_TAGS, '').trim();
+  if (!core) return true;
+  if (PLACEHOLDER_NEED_DEF.test(core) || PLACEHOLDER_TRANSLATION.test(core)) return true;
+  if (hasSubstantiveBracketGloss(core)) return false;
+  if (GCIDE_STUB.test(core) && core.length <= 100) return true;
+  if (BARE_SAME_AS.test(core) && core.length <= 90 && !/,\s*(?:except|but)\b/i.test(core)) return true;
+  if (BARE_SEE.test(core) && core.length <= 100) return true;
+  if (BARE_COMPARE.test(core) && core.length <= 100) return true;
+  if (BARE_SYNONYM.test(core) && core.length <= 90 && !/:\s*\S.{14,}/.test(core)) return true;
+  return false;
 }
 
 export function sameLookupFold(a: string, b: string): boolean {
