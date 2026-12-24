@@ -18,7 +18,7 @@ import {
   t,
 } from '@phevere/core';
 import type { Database } from 'sql.js';
-import { sqlJsVocabDb, writeDirect } from './sqljs-vocab-db';
+import { flushNotebook, sqlJsVocabDb, writeDirect } from './sqljs-vocab-db';
 
 export type { OfflineCatalogItem };
 
@@ -113,6 +113,7 @@ export async function removePack(packId: string): Promise<void> {
   await sqlJsVocabDb.ready();
   await sqlJsVocabDb.runWrite(`DELETE FROM offline_entries WHERE pack_id = ?`, [packId]);
   await sqlJsVocabDb.runWrite(`DELETE FROM offline_packs WHERE id = ?`, [packId]);
+  await flushNotebook();
   await markInstalledPacksOnCore();
 }
 
@@ -181,6 +182,7 @@ async function writePack(
     (database) => fillPack(database, meta, entries, onProgress),
     (database) => fillPack(database, meta, entries),
   );
+  await flushNotebook();
   await markInstalledPacksOnCore();
   onProgress?.(entries.length, entries.length);
   return { packId: meta.id, count: entries.length };

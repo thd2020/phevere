@@ -378,11 +378,160 @@ async function audioFallback() {
   await assert.rejects(audio.speakText('hello', prefs), /unavailable/);
 }
 
+async function offlinePackDialogs() {
+  const events = {};
+  const dialogs = [];
+  const root = { innerHTML: '', addEventListener: (name, handler) => { events[name] = handler; } };
+  const document = {
+    documentElement: { dataset: {}, classList: { toggle: () => {} } },
+    body: { appendChild: (el) => { dialogs.push(el); } },
+    createElement: (tag) => {
+      const listeners = {};
+      const el = {
+        tagName: tag.toUpperCase(), className: '', innerHTML: '', open: false, removed: false,
+        addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
+        showModal: () => { el.open = true; },
+        close: () => { el.open = false; },
+        remove: () => { el.removed = true; },
+        querySelector: () => null,
+        pick: (i) => {
+          const btn = { dataset: { i: String(i) } };
+          for (const fn of listeners.click || []) fn({ target: { closest: (sel) => (sel === '[data-i]' ? btn : null) } });
+        },
+      };
+      return el;
+    },
+    getElementById: (id) => (id === 'app' ? root : null),
+    querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {},
+  };
+  const window = {
+    location: { search: '', href: 'https://example.test/', origin: 'https://example.test' },
+    // Regression guard: WebViews without WebChromeClient / WKUIDelegate silently return false.
+    confirm: () => { throw new Error('window.confirm must not be used in the mobile WebView'); },
+    addEventListener: () => {}, setTimeout, clearTimeout, requestAnimationFrame: (f) => setTimeout(f, 0), scrollTo: () => {},
+  };
+  const globals = { window, document };
+  const incoming = load('incoming-text.ts', {}, globals);
+  const prefs = { floatingStrip: false, sources: {}, sourceLang: 'auto', targetLang: 'zh', wikiLang: 'en', senseImages: false };
+  const known = {
+    ...i18n,
+    listVocab: async () => [], listEmptyDefinitions: async () => [], listEmptyReadings: async () => [],
+    findByLemma: async () => null, saveLemma: (result) => result.word, morphemeOf: () => null, primeBookLevels: async () => undefined,
+    dictionaryService: { getSupportedLanguages: () => [], getEnabledSources: () => [], getSourceStats: () => ({ sources: [] }), lookup: async (q) => ({ word: q }) },
+    wikipediaService: { search: async () => [] },
+    readNotebookView: (v) => ({ view: v === 'review' || !v ? 'list' : v, learn: v === 'review' }),
+    readCardLayouts: () => ({}), withCardLayout: (all) => all,
+    listWordbookSubs: async () => [], listUserBooks: async () => [], listBookProgress: async () => [],
+    listCorruptedVocab: async () => [], listCorruptedBookWords: async () => [],
+    lookupSettled: () => false, isCorruptedVocabDefinition: () => false,
+    getSyncedReviewGoal: async () => null, setSyncedReviewGoal: async () => {},
+    mineStartedTodayFromHistory: () => 0,
+    buildWordsContext: () => ({ mine: [], progress: new Map(), subs: [], books: new Map(), index: new Map(), saved: new Map() }),
+    readLearnPrefs: () => ({ countdown: 0, speaking: true }), writeLearnPrefs: (p) => JSON.stringify(p),
+    microphoneAvailable: async () => false, watchMicrophone: () => {},
+    closeTreeInspector: () => false, treeInspectorOpen: () => false, menuOpen: () => false, closeMenu: () => {},
+    HOLARKY_ACCOUNT: {},
+  };
+  const core = new Proxy(known, { get: (t, name) => (name in t ? t[name] : () => '') });
+  const packCalls = [];
+  let installed = false;
+  const offline = {
+    listCatalogStatus: async () => [{
+      id: 'freedict-fra-eng',
+      name: 'FreeDict French–English',
+      consent: 'Download FreeDict French–English (~210 KB)?\n\nLicense: GPL-3.0',
+      installed,
+    }],
+    downloadCatalogPack: async (id) => {
+      packCalls.push(['dl', id]);
+      installed = true;
+      return { packId: id, count: 8409 };
+    },
+    removePack: async (id) => {
+      packCalls.push(['rm', id]);
+      installed = false;
+    },
+    markInstalledPacksOnCore: async () => {},
+  };
+  const views = new Proxy({
+    esc: (s) => s,
+    emptyLibraryState: () => ({ openDetails: new Set(), packProgress: null, inspecting: null, inspectorEntering: false, packDetails: new Map() }),
+    keyPresent: () => false,
+  }, { get: (t, name) => (name in t ? t[name] : () => '') });
+  const app = load('app.ts', {
+    './lexicon-scroll': load('lexicon-scroll.ts', {}),
+    './platform/configure-core': {}, '@phevere/core': core, './incoming-text': incoming,
+    '@phevere/core/ocr-view': { OcrView: class {} }, '@phevere/core/ocr-layout': { pageLines: () => [] }, '@phevere/core/ocr-translate': { pageTarget: async () => 'en', translateUnits: async () => [] },
+    './platform/audio': {}, './platform/native': { hasNativeBridge: () => false, installNativeCallbacks: () => {}, applyInsets: () => {}, nativeCall: async () => ({}) },
+    './platform/notebook-io': {}, './platform/offline': offline,
+    './platform/prefs': { loadPrefs: () => prefs, savePrefs: () => {}, applyPrefsToCore: () => {} },
+    './platform/updates': { startPhoneUpdates: async () => ({ state: () => null, resume: () => {} }) },
+    './platform/app-icons': { appIconSource: () => () => '' },
+    './platform/sqljs-vocab-db': { flushNotebook: async () => {}, onNotebookReloaded: () => () => {} },
+    './app-update': { updateStatusText: () => '' },
+    './views': views,
+    './platform/account': new Proxy({}, { get: () => () => {} }),
+  }, globals);
+  await app.startApp();
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 10));
+  const tap = (act, data = {}) => {
+    const el = { dataset: { act, ...data }, classList: { contains: () => false }, closest: () => null };
+    events.click({ target: { closest: (sel) => (sel === '[data-act]' ? el : null) } });
+  };
+  await wait();
+
+  // Offline pack download uses the in-app <dialog>, not window.confirm.
+  tap('pack-dl', { id: 'freedict-fra-eng' });
+  await wait();
+  assert.equal(dialogs.length, 1, 'download opens the choice dialog');
+  assert.match(dialogs[0].innerHTML, /Download FreeDict French–English/);
+  assert.match(dialogs[0].innerHTML, /License: GPL-3\.0/);
+  dialogs[0].pick(1); // Cancel
+  await wait();
+  assert.deepEqual(packCalls, [], 'cancelling does not download');
+
+  tap('pack-dl', { id: 'freedict-fra-eng' });
+  await wait();
+  assert.equal(dialogs.length, 2);
+  dialogs[1].pick(0); // Download
+  await wait();
+  assert.deepEqual(packCalls, [['dl', 'freedict-fra-eng']]);
+  assert.match(root.innerHTML, /FreeDict French–English/, 'installed status is toasted');
+
+  // Offline pack removal also uses the in-app <dialog>.
+  tap('pack-rm', { id: 'freedict-fra-eng' });
+  await wait();
+  assert.equal(dialogs.length, 3);
+  dialogs[2].pick(1); // Cancel
+  await wait();
+  assert.deepEqual(packCalls, [['dl', 'freedict-fra-eng']]);
+
+  tap('pack-rm', { id: 'freedict-fra-eng' });
+  await wait();
+  assert.equal(dialogs.length, 4);
+  dialogs[3].pick(0); // Remove
+  await wait();
+  assert.deepEqual(packCalls, [['dl', 'freedict-fra-eng'], ['rm', 'freedict-fra-eng']]);
+}
+
+function noNativeBrowserDialogs() {
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {
+    const p = path.join(dir, ent.name);
+    return ent.isDirectory() ? walk(p) : p.endsWith('.ts') ? [p] : [];
+  });
+  for (const file of walk(path.join(__dirname, '..', 'apps/mobile/src'))) {
+    const text = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(text, /\bwindow\.(confirm|alert|prompt)\s*\(/, `${path.relative(process.cwd(), file)} must not call window.confirm/alert/prompt (suppressed in Android/iOS WebViews)`);
+  }
+}
+
 (async () => {
+  noNativeBrowserDialogs();
   await require('./test-notebook-csv')();
   await startupAndGestures(true);
   await startupAndGestures(false);
   await backHistory();
+  await offlinePackDialogs();
   await audioFallback();
   // IPA chips: only mnemonics in eSpeak's English table, and one stressed vowel.
   const core = '../../../packages/core/src/';

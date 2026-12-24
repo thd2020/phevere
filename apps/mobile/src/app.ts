@@ -2422,7 +2422,10 @@ function pickLocalFile(): Promise<string> {
 async function downloadPack(id: string): Promise<void> {
   const item = packs.find((p) => p.id === id);
   if (!item || lib.packProgress) return;
-  if (!window.confirm(item.consent)) return;
+  // Android WebView and iOS WKWebView suppress window.confirm unless a native delegate is wired;
+  // use the app's own dialog so the confirmation always opens and works with Back.
+  const [title, ...rest] = item.consent.split(/\n\n+/);
+  if ((await askChoice(title, rest.join('\n\n'), [t('common.download'), t('common.cancel')], 0)) !== 0) return;
   packMsg = '';
   lib.packProgress = { id, fraction: null, label: t('mobile.offline.downloading') };
   paint();
@@ -2452,7 +2455,8 @@ async function downloadPack(id: string): Promise<void> {
     packMsg = err instanceof Error ? err.message : String(err);
   }
   lib.packProgress = null;
-  paint();
+  if (packMsg) toast(packMsg);
+  else paint();
 }
 
 async function loadPackDetails(id: string): Promise<void> {
@@ -3890,13 +3894,17 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
     case 'pack-dl':
       if (target.dataset.id) await downloadPack(target.dataset.id);
       return;
-    case 'pack-rm':
-      if (target.dataset.id && window.confirm(t('mobile.offline.removePackConfirm'))) {
-        await removePack(target.dataset.id);
-        await refreshPacks();
-        paint();
-      }
+    case 'pack-rm': {
+      const id = target.dataset.id;
+      if (!id) return;
+      const item = packs.find((p) => p.id === id);
+      if ((await askChoice(t('mobile.offline.removePackConfirm'), item?.name || '', [t('common.remove'), t('common.cancel')], 1)) !== 0) return;
+      await removePack(id);
+      await refreshPacks();
+      if (lib.inspecting === id) lib.packDetails.delete(id);
+      paint();
       return;
+    }
     case 'pack-file': {
       let name = lastPickedName || 'pack.txt';
       let text = '';

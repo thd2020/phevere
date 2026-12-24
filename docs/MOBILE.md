@@ -1,5 +1,7 @@
 # Phevere on Android and iOS
 
+2026-12-25: Settings → Offline downloads and removals now confirm through the app's own dialog (fixing taps doing nothing on Android and iOS) and flush to disk before reporting completion.
+
 2026-12-24: Android release APKs now carry v1, v2, and v3 signatures with the same release certificate (upgrades stay in place), fixing installers such as vivo OriginOS that reject v2-only APKs as missing a developer certificate.
 
 2026-12-18: tapping a phone notification now opens the matching screen directly (incoming lookup, saved word, Scan, or Updates), Wikipedia articles load reliably in-app with scroll position kept across updates, and recorded audio plays faster without overlapping synthetic speech.
