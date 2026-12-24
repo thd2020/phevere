@@ -70,8 +70,16 @@ const cleanup = android.steps.find((step) => step.name === 'Remove temporary sig
 assert.equal(cleanup.if, "always() && steps.signing.outcome == 'success'");
 assert.deepEqual(workflow.permissions, { contents: 'read' });
 assert.deepEqual(android.permissions, { contents: 'write', 'id-token': 'write', attestations: 'write' });
+const verify = android.steps.find((step) => step.name === 'Verify signing identity and preserve previous APK');
+assert.match(verify.run, /verify --verbose --print-certs --min-sdk-version 23 "\$APK"/);
+assert.match(verify.run, /Verified using v1 scheme \(JAR signing\): true/);
+assert.match(verify.run, /Verified using v2 scheme \(APK Signature Scheme v2\): true/);
+assert.match(verify.run, /Verified using v3 scheme \(APK Signature Scheme v3\): true/);
 const gradle = fs.readFileSync(path.join(root, 'apps/mobile/android/app/build.gradle'), 'utf8');
 assert.match(gradle, /signingConfig signingConfigs.release/);
+assert.match(gradle, /enableV1Signing\s*=\s*true/);
+assert.match(gradle, /enableV2Signing\s*=\s*true/);
+assert.match(gradle, /enableV3Signing\s*=\s*true/);
 assert.match(gradle, /name == 'preReleaseBuild' \|\| name == 'validateSigningRelease'/);
 assert.match(gradle, /dependsOn validateReleaseCredentials/);
 console.log(`Android release configuration passed: ${rejected} invalid signing-input cases, ${selections} dispatch selections, tag selection and static release guards. Gradle/native signing not executed.`);

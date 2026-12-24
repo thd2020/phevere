@@ -16,7 +16,11 @@ public certificate metadata, not a private key.
 
 The release job restores the key to `$RUNNER_TEMP/phevere-release.jks`, builds
 with `./gradlew assembleRelease --no-daemon`, and removes the temporary key even
-after a build failure. Gradle reads credentials from environment variables.
+after a build failure. Gradle reads credentials from environment variables and
+explicitly enables APK signature schemes **v1 (JAR)**, **v2**, and **v3** (AGP
+omits v1 and v3 when `minSdk >= 24`, which causes some OEM installers such as
+vivo OriginOS to reject the APK as missing a developer certificate). The
+release workflow verifies all three schemes with `apksigner verify --min-sdk-version 23`.
 The APK is `apps/mobile/android/app/build/outputs/apk/release/app-release.apk`.
 Never commit keystores, passwords, or generated credential files.
 

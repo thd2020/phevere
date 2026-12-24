@@ -62,6 +62,10 @@ android {
             storePassword releaseSigning.ANDROID_KEYSTORE_PASSWORD
             keyAlias releaseSigning.ANDROID_KEY_ALIAS
             keyPassword releaseSigning.ANDROID_KEY_PASSWORD
+            // AGP omits v1 (JAR) and v3 when minSdk >= 24, which makes vivo/OriginOS reject the APK.
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
     packaging {

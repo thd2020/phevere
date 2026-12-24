@@ -514,7 +514,11 @@ jobs:
         run: |
           set -euo pipefail
           APKSIGNER="$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner"
-          "$APKSIGNER" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/new-apk-certificate.txt"
+          "$APKSIGNER" verify --verbose --print-certs --min-sdk-version 23 "$APK" > "$RUNNER_TEMP/new-apk-certificate.txt"
+          cat "$RUNNER_TEMP/new-apk-certificate.txt"
+          grep -Fxq 'Verified using v1 scheme (JAR signing): true' "$RUNNER_TEMP/new-apk-certificate.txt"
+          grep -Fxq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/new-apk-certificate.txt"
+          grep -Fxq 'Verified using v3 scheme (APK Signature Scheme v3): true' "$RUNNER_TEMP/new-apk-certificate.txt"
           ACTUAL_SHA256="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/new-apk-certificate.txt")"
           test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$RUNNER_TEMP/new-apk-certificate.txt")" = 1
           test "${ACTUAL_SHA256,,}" = "${EXPECTED_SHA256,,}"

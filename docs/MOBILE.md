@@ -1,5 +1,7 @@
 # Phevere on Android and iOS
 
+2026-12-24: Android release APKs now carry v1, v2, and v3 signatures with the same release certificate (upgrades stay in place), fixing installers such as vivo OriginOS that reject v2-only APKs as missing a developer certificate.
+
 2026-12-18: tapping a phone notification now opens the matching screen directly (incoming lookup, saved word, Scan, or Updates), Wikipedia articles load reliably in-app with scroll position kept across updates, and recorded audio plays faster without overlapping synthetic speech.
 
 2026-11-06: Scan shows the recognised text in place on the photo, read in the order a person reads it (columns, paragraphs, vertical Chinese). The bar over the photo switches between Picture and Text, and has Edit, Copy all and Save image; a word the recognition was unsure about has a dotted underline. ML Kit (Android) and Vision (iOS) now send each line's corner points, confidence and words, which `packages/core/src/ocr-layout.ts` lays out the same way as the desktop. See [`OCR_CONTEXT_CAPTURE.md`](OCR_CONTEXT_CAPTURE.md).
