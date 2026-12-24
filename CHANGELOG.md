@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.11] - 2026-12-25
+
+### Added
+
+- Remove individual recent lookups and clear history (2026-12-25): every row in Recent lookups on desktop and phone now has a remove (`×`) button so mistyped searches can be deleted individually, and phone Recent lookups now also includes a **Clear history** action, both with an Undo toast that restores removed entries in place.
+
+### Fixed
+
+- Offline dictionary downloads doing nothing on Android and iOS (2026-12-25): replaced browser `window.confirm` calls (silently suppressed in Android WebView and iOS WKWebView) with Phevere's in-app confirmation dialog for downloading and removing packs, raised toast notifications above the pack inspector sheet, and flushed SQLite writes to disk before reporting completion.
+- Android release APK signing compatibility on OEM installers (2026-12-24): release APKs now carry v1, v2, and v3 signatures using the same release certificate so installers such as vivo OriginOS recognize the developer certificate while keeping in-place upgrades working.
+- Imported word-book history lost when rebuilding review schedules (2026-12-18): preserved imported book review history across schedule rebuilds during cross-device sync.
+
 ## [4.3.10] - 2026-12-18
 
 ### Changed
@@ -825,7 +837,8 @@ All six downloads were replaced on the existing 2.1.0 release; the git tag is un
 - **Windows x64**, **run elevated** when using UIAutomation across the desktop (see README).
 - Install from the release asset; no separate Node.js install required.
 
-[Unreleased]: https://github.com/thd2020/phevere/compare/v4.3.10...HEAD
+[Unreleased]: https://github.com/thd2020/phevere/compare/v4.3.11...HEAD
+[4.3.11]: https://github.com/thd2020/phevere/compare/v4.3.10...v4.3.11
 [4.3.10]: https://github.com/thd2020/phevere/compare/v4.3.9...v4.3.10
 [4.3.9]: https://github.com/thd2020/phevere/compare/v4.3.8...v4.3.9
 [4.3.8]: https://github.com/thd2020/phevere/compare/v4.3.7...v4.3.8
