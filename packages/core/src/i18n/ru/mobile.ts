@@ -116,6 +116,8 @@ export default {
   'mobile.lookup.empty': 'Введите слово или выделите текст в другом приложении.',
   'mobile.lookup.recentLabel': 'Недавние запросы',
   'mobile.lookup.recent': 'Недавние',
+  'mobile.lookup.clearRecent': 'Очистить историю',
+  'mobile.lookup.recentCleared': 'Недавние запросы удалены',
   'mobile.lookup.saveToMyWords': 'Сохранить в «Мои слова»',
   'mobile.lookup.removeFromMyWords': 'Убрать из «Моих слов»',
   'mobile.result.lexicon': 'Словарь',

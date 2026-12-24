@@ -106,6 +106,8 @@ export default {
   'mobile.lookup.empty': '단어를 입력하거나 다른 앱에서 텍스트를 선택하세요.',
   'mobile.lookup.recentLabel': '최근 찾아본 단어',
   'mobile.lookup.recent': '최근',
+  'mobile.lookup.clearRecent': '기록 지우기',
+  'mobile.lookup.recentCleared': '최근 찾아본 단어를 지웠습니다',
   'mobile.lookup.saveToMyWords': '내 단어에 저장',
   'mobile.lookup.removeFromMyWords': '내 단어에서 제거',
   'mobile.result.lexicon': '사전',

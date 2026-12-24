@@ -106,6 +106,8 @@ export default {
   'mobile.lookup.empty': '単語を入力するか、ほかのアプリでテキストを選択してください。',
   'mobile.lookup.recentLabel': '検索履歴',
   'mobile.lookup.recent': '最近',
+  'mobile.lookup.clearRecent': '履歴を消去',
+  'mobile.lookup.recentCleared': '検索履歴を消去しました',
   'mobile.lookup.saveToMyWords': 'マイ単語に保存',
   'mobile.lookup.removeFromMyWords': 'マイ単語から削除',
   'mobile.result.lexicon': '辞書',

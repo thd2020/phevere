@@ -283,6 +283,9 @@ export default {
   'notebook.list.removeWordFromMyWords': '{word}をマイ単語から削除',
   'notebook.list.saveToMyWords': 'マイ単語に保存',
   'notebook.list.saveWordToMyWords': '{word}をマイ単語に保存',
+  'notebook.list.removeFromRecent': '最近の履歴から削除',
+  'notebook.list.removeWordFromRecent': '{word}を最近の履歴から削除',
+  'notebook.list.removedFromRecent': '最近の履歴から削除しました',
 
   'notebook.list.languageLabel': '言語',
   'notebook.list.allLanguages': 'すべて',

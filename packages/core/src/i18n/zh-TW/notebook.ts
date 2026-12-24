@@ -302,6 +302,9 @@ export default {
   'notebook.list.removeWordFromMyWords': '從「我的單字」移除 {word}',
   'notebook.list.saveToMyWords': '存到「我的單字」',
   'notebook.list.saveWordToMyWords': '將 {word} 存到「我的單字」',
+  'notebook.list.removeFromRecent': '從最近記錄中移除',
+  'notebook.list.removeWordFromRecent': '將 {word} 從最近記錄中移除',
+  'notebook.list.removedFromRecent': '已從最近記錄中移除',
 
   'notebook.list.languageLabel': '語言',
   'notebook.list.allLanguages': '全部',

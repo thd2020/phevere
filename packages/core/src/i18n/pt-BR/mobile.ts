@@ -106,6 +106,8 @@ export default {
   'mobile.lookup.empty': 'Digite uma palavra ou selecione um texto em outro app.',
   'mobile.lookup.recentLabel': 'Consultas recentes',
   'mobile.lookup.recent': 'Recentes',
+  'mobile.lookup.clearRecent': 'Limpar histórico',
+  'mobile.lookup.recentCleared': 'Consultas recentes apagadas',
   'mobile.lookup.saveToMyWords': 'Salvar em Minhas palavras',
   'mobile.lookup.removeFromMyWords': 'Remover de Minhas palavras',
   'mobile.result.lexicon': 'Dicionário',

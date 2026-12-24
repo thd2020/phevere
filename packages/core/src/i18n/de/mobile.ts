@@ -106,6 +106,8 @@ export default {
   'mobile.lookup.empty': 'Geben Sie ein Wort ein, oder markieren Sie Text in einer anderen App.',
   'mobile.lookup.recentLabel': 'Verlauf',
   'mobile.lookup.recent': 'Verlauf',
+  'mobile.lookup.clearRecent': 'Verlauf löschen',
+  'mobile.lookup.recentCleared': 'Verlauf gelöscht',
   'mobile.lookup.saveToMyWords': 'In Meine Wörter speichern',
   'mobile.lookup.removeFromMyWords': 'Aus Meine Wörter entfernen',
   'mobile.result.lexicon': 'Wörterbuch',

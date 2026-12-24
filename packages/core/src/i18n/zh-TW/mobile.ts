@@ -117,6 +117,8 @@ export default {
   'mobile.lookup.empty': '輸入一個單字，或在其他應用程式中選取文字。',
   'mobile.lookup.recentLabel': '最近查詢',
   'mobile.lookup.recent': '最近',
+  'mobile.lookup.clearRecent': '清除記錄',
+  'mobile.lookup.recentCleared': '已清除最近查詢',
   'mobile.lookup.saveToMyWords': '存到「我的單字」',
   'mobile.lookup.removeFromMyWords': '從「我的單字」移除',
   'mobile.result.lexicon': '釋義',

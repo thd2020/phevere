@@ -61,6 +61,7 @@ const ICON = {
   chevron: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 10 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   bookAdd: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19.5H7.5A2.5 2.5 0 0 1 5 17V4.5h9.5A2.5 2.5 0 0 1 17 7v5M5 17a2.5 2.5 0 0 1 2.5-2.5H12M18 15v6M15 18h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
+  dismiss: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
 };
 
 /** The usual copy glyph, two overlapping sheets, as Material's content_copy and SF Symbols' doc.on.doc draw it. */
@@ -442,6 +443,7 @@ export function recentListHtml(
           : `<button type="button" class="vocab-open vocab-save" data-act="wb-save" data-q="${esc(q)}" aria-pressed="false" title="${tHtml('notebook.list.saveToMyWords')}" aria-label="${tHtml('notebook.list.saveWordToMyWords', { word: q })}">${ICON.heart}</button>`}
         ${opts.bookPick ? addToBookButtonHtml(q) : ''}
         <time class="vocab-when"${item.at ? ` datetime="${new Date(item.at).toISOString()}"` : ''}>${esc(vocabWhen(item.at, now))}</time>
+        <button type="button" class="vocab-open vocab-recent-del" data-act="recent-del" data-q="${esc(q)}" title="${tHtml('notebook.list.removeFromRecent')}" aria-label="${tHtml('notebook.list.removeWordFromRecent', { word: q })}">${ICON.dismiss}</button>
       </span>
     </div>
   </article>`;

@@ -916,7 +916,10 @@ export function lookupBody(opts: {
       <p>${tHtml('mobile.lookup.empty')}</p>
     </div>
     ${recent.length ? `<section class="recent-lookups" aria-label="${tHtml('mobile.lookup.recentLabel')}">
-      <h3 class="recent-lookups__title">${tHtml('mobile.lookup.recent')}</h3>
+      <div class="recent-lookups__head">
+        <h3 class="recent-lookups__title">${tHtml('mobile.lookup.recent')}</h3>
+        <button type="button" class="recent-lookups__clear" data-act="recent-clear">${tHtml('mobile.lookup.clearRecent')}</button>
+      </div>
       <div class="vocab-list">${recentListHtml(recent, opts.savedFor || (() => undefined), Date.now(), { bookPick: opts.bookPick })}</div>
     </section>` : ''}`;
   }

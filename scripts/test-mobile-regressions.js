@@ -514,6 +514,97 @@ async function offlinePackDialogs() {
   assert.deepEqual(packCalls, [['dl', 'freedict-fra-eng'], ['rm', 'freedict-fra-eng']]);
 }
 
+async function recentLookupDeletion() {
+  const events = {};
+  const store = new Map([
+    ['phevere.recentLookups', JSON.stringify([{ q: 'alpha', at: 300 }, { q: 'typoo', at: 200 }, { q: 'beta', at: 100 }])],
+  ]);
+  const root = { innerHTML: '', addEventListener: (name, handler) => { events[name] = handler; } };
+  const document = {
+    documentElement: { dataset: {}, classList: { toggle: () => {} } },
+    getElementById: (id) => (id === 'app' ? root : null),
+    querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {},
+  };
+  const window = {
+    location: { search: '', href: 'https://example.test/', origin: 'https://example.test' },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+    },
+    addEventListener: () => {}, setTimeout, clearTimeout, requestAnimationFrame: (f) => setTimeout(f, 0), scrollTo: () => {},
+  };
+  const globals = { window, document };
+  const incoming = load('incoming-text.ts', {}, globals);
+  const prefs = { floatingStrip: false, sources: {}, sourceLang: 'auto', targetLang: 'zh', wikiLang: 'en', senseImages: false };
+  const known = {
+    ...i18n,
+    listVocab: async () => [], listEmptyDefinitions: async () => [], listEmptyReadings: async () => [],
+    findByLemma: async () => null, saveLemma: (result) => result.word, morphemeOf: () => null, primeBookLevels: async () => undefined,
+    dictionaryService: { getSupportedLanguages: () => [], getEnabledSources: () => [], getSourceStats: () => ({ sources: [] }), lookup: async (q) => ({ word: q }) },
+    wikipediaService: { search: async () => [] },
+    readNotebookView: (v) => ({ view: v === 'review' || !v ? 'list' : v, learn: v === 'review' }),
+    readCardLayouts: () => ({}), withCardLayout: (all) => all,
+    listWordbookSubs: async () => [], listUserBooks: async () => [], listBookProgress: async () => [],
+    listCorruptedVocab: async () => [], listCorruptedBookWords: async () => [],
+    lookupSettled: () => false, isCorruptedVocabDefinition: () => false,
+    getSyncedReviewGoal: async () => null, setSyncedReviewGoal: async () => {},
+    mineStartedTodayFromHistory: () => 0,
+    buildWordsContext: () => ({ mine: [], progress: new Map(), subs: [], books: new Map(), index: new Map(), saved: new Map() }),
+    readLearnPrefs: () => ({ countdown: 0, speaking: true }), writeLearnPrefs: (p) => JSON.stringify(p),
+    microphoneAvailable: async () => false, watchMicrophone: () => {},
+    closeTreeInspector: () => false, treeInspectorOpen: () => false, menuOpen: () => false, closeMenu: () => {},
+    HOLARKY_ACCOUNT: {},
+  };
+  const core = new Proxy(known, { get: (t, name) => (name in t ? t[name] : () => '') });
+  const views = new Proxy({
+    esc: (s) => s,
+    lookupBody: ({ recent }) => `[recent:${(recent || []).map((r) => r.q).join(',')}]`,
+    emptyLibraryState: () => ({ openDetails: new Set(), packProgress: null, inspecting: null, inspectorEntering: false, packDetails: new Map() }),
+    keyPresent: () => false,
+  }, { get: (t, name) => (name in t ? t[name] : () => '') });
+  const app = load('app.ts', {
+    './lexicon-scroll': load('lexicon-scroll.ts', {}),
+    './platform/configure-core': {}, '@phevere/core': core, './incoming-text': incoming,
+    '@phevere/core/ocr-view': { OcrView: class {} }, '@phevere/core/ocr-layout': { pageLines: () => [] }, '@phevere/core/ocr-translate': { pageTarget: async () => 'en', translateUnits: async () => [] },
+    './platform/audio': {}, './platform/native': { hasNativeBridge: () => false, installNativeCallbacks: () => {}, applyInsets: () => {}, nativeCall: async () => ({}) },
+    './platform/notebook-io': {}, './platform/offline': { listCatalogStatus: async () => [], markInstalledPacksOnCore: async () => {} },
+    './platform/prefs': { loadPrefs: () => prefs, savePrefs: () => {}, applyPrefsToCore: () => {} },
+    './platform/updates': { startPhoneUpdates: async () => ({ state: () => null, resume: () => {} }) },
+    './platform/app-icons': { appIconSource: () => () => '' },
+    './platform/sqljs-vocab-db': { flushNotebook: async () => {}, onNotebookReloaded: () => () => {} },
+    './app-update': { updateStatusText: () => '' },
+    './views': views,
+    './platform/account': new Proxy({}, { get: () => () => {} }),
+  }, globals);
+  await app.startApp();
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 10));
+  const tap = (act, data = {}) => {
+    const el = { dataset: { act, ...data }, classList: { contains: () => false }, closest: () => null };
+    events.click({ target: { closest: (sel) => (sel === '[data-act]' ? el : null) } });
+  };
+  const recentQs = () => JSON.parse(store.get('phevere.recentLookups') || '[]').map((r) => r.q);
+
+  // Recent lookup deletion + Undo preserves the item's original slot.
+  await wait();
+  assert.deepEqual(recentQs(), ['alpha', 'typoo', 'beta']);
+  tap('recent-del', { q: 'typoo' });
+  await wait();
+  assert.deepEqual(recentQs(), ['alpha', 'beta']);
+  assert.match(root.innerHTML, /data-act="toast-undo"/);
+  tap('toast-undo');
+  await wait();
+  assert.deepEqual(recentQs(), ['alpha', 'typoo', 'beta'], 'Undo restores the removed word in place');
+
+  // Clear history + Undo restores all recent words.
+  tap('recent-clear');
+  await wait();
+  assert.deepEqual(recentQs(), []);
+  assert.match(root.innerHTML, /data-act="toast-undo"/);
+  tap('toast-undo');
+  await wait();
+  assert.deepEqual(recentQs(), ['alpha', 'typoo', 'beta']);
+}
+
 function noNativeBrowserDialogs() {
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {
     const p = path.join(dir, ent.name);
@@ -532,6 +623,7 @@ function noNativeBrowserDialogs() {
   await startupAndGestures(false);
   await backHistory();
   await offlinePackDialogs();
+  await recentLookupDeletion();
   await audioFallback();
   // IPA chips: only mnemonics in eSpeak's English table, and one stressed vowel.
   const core = '../../../packages/core/src/';

@@ -106,6 +106,8 @@ export default {
   'mobile.lookup.empty': 'Escribe una palabra o selecciona texto en otra app.',
   'mobile.lookup.recentLabel': 'Búsquedas recientes',
   'mobile.lookup.recent': 'Recientes',
+  'mobile.lookup.clearRecent': 'Borrar historial',
+  'mobile.lookup.recentCleared': 'Búsquedas recientes borradas',
   'mobile.lookup.saveToMyWords': 'Guardar en Mis palabras',
   'mobile.lookup.removeFromMyWords': 'Quitar de Mis palabras',
   'mobile.result.lexicon': 'Léxico',

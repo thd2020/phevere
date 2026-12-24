@@ -1989,17 +1989,42 @@ html[data-notify="ios"] .toast {
 
 /* Recent lookups in the empty Lookup state: the notebook's own rows. */
 .recent-lookups { margin: 8px 0 16px; }
-.recent-lookups__title {
+.recent-lookups__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin: 0 4px 8px;
+}
+.recent-lookups__title {
+  margin: 0;
   font: 600 0.72rem/1 var(--md-font-ui, inherit);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--md-sys-color-on-surface-variant);
 }
+.recent-lookups__clear {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 6px 8px;
+  margin: -6px -4px;
+  border-radius: 999px;
+  font: 600 0.78rem/1 var(--md-font-ui, inherit);
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+}
+.recent-lookups__clear:active { background: var(--md-sys-color-surface-container); }
 /* Recent rows save in place, as a lookup does: the heart fills when the word is in My words. */
 .vocab-list .vocab-save.is-on { color: var(--md-sys-color-tertiary); }
 .vocab-list .vocab-save.is-on svg path { fill: currentColor; }
 .vocab-list .vocab-tobook svg { width: 20px; height: 20px; }
+.vocab-list .vocab-recent-del { color: var(--md-sys-color-on-surface-variant); }
+.vocab-list .vocab-recent-del:active { color: var(--md-sys-color-error); }
+.vocab-list .recent-item .vocab-row__end { gap: 0; }
+.vocab-list .recent-item :is(.vocab-play, .vocab-open) { width: 34px; }
+.vocab-list .recent-item .vocab-copy { width: 38px; margin: -2px; }
+@media (max-width: 480px) { .vocab-list .recent-item .vocab-when { display: none; } }
 
 /* Notebook A–Z rail (sort A–Z) and the letter shown while scrubbing. */
 .vocab-item { scroll-margin-top: calc(var(--pv-inset-top) + 84px); }

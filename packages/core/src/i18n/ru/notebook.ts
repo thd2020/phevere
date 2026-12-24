@@ -397,6 +397,9 @@ export default {
   'notebook.list.removeWordFromMyWords': 'Убрать {word} из «Моих слов»',
   'notebook.list.saveToMyWords': 'Сохранить в «Мои слова»',
   'notebook.list.saveWordToMyWords': 'Сохранить {word} в «Мои слова»',
+  'notebook.list.removeFromRecent': 'Удалить из недавних',
+  'notebook.list.removeWordFromRecent': 'Удалить {word} из недавних',
+  'notebook.list.removedFromRecent': 'Удалено из недавних',
 
   'notebook.list.languageLabel': 'Язык',
   'notebook.list.allLanguages': 'Все',

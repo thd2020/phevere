@@ -2634,6 +2634,25 @@ function wireNotebookActions(root: HTMLElement): void {
         el.textContent = def.classList.contains('is-clamped') ? t('desktop.words.showMore') : t('desktop.words.showLess');
         return;
       }
+      case 'recent-del': {
+        const q = (el.dataset.q || '').trim();
+        if (!q) return;
+        const key = q.toLowerCase();
+        const before = loadRecentLookups();
+        const next = before.filter((e) => e.q.toLowerCase() !== key);
+        if (next.length === before.length) return;
+        saveRecentLookups(next);
+        renderRecentLookups();
+        showUndoToast(t('notebook.list.removedFromRecent'), () => {
+          const now = loadRecentLookups();
+          const beforeKeys = new Set(before.map((e) => e.q.toLowerCase()));
+          const cur = new Map(now.map((e) => [e.q.toLowerCase(), e]));
+          const added = now.filter((e) => !beforeKeys.has(e.q.toLowerCase()));
+          saveRecentLookups([...added, ...before.map((b) => cur.get(b.q.toLowerCase()) || b)]);
+          renderRecentLookups();
+        });
+        return;
+      }
       case 'nb-del': {
         const id = el.dataset.id;
         const api = (window as any).vocabAPI;

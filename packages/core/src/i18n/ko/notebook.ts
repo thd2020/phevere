@@ -283,6 +283,9 @@ export default {
   'notebook.list.removeWordFromMyWords': '내 단어에서 {word} 제거',
   'notebook.list.saveToMyWords': '내 단어에 저장',
   'notebook.list.saveWordToMyWords': '{word}을(를) 내 단어에 저장',
+  'notebook.list.removeFromRecent': '최근 기록에서 삭제',
+  'notebook.list.removeWordFromRecent': '최근 기록에서 {word} 삭제',
+  'notebook.list.removedFromRecent': '최근 기록에서 삭제됨',
 
   'notebook.list.languageLabel': '언어',
   'notebook.list.allLanguages': '모두',

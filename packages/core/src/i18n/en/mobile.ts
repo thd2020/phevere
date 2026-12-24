@@ -158,6 +158,8 @@ export default {
   'mobile.lookup.recentLabel': 'Recent lookups',
   /** Heading over the recent lookups. */
   'mobile.lookup.recent': 'Recent',
+  'mobile.lookup.clearRecent': 'Clear history',
+  'mobile.lookup.recentCleared': 'Recent lookups cleared',
   'mobile.lookup.saveToMyWords': 'Save to My words',
   'mobile.lookup.removeFromMyWords': 'Remove from My words',
   /** A result tab: the dictionary entry. */

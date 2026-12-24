@@ -289,6 +289,9 @@ export default {
   'notebook.list.removeWordFromMyWords': 'Quitar {word} de Mis palabras',
   'notebook.list.saveToMyWords': 'Guardar en Mis palabras',
   'notebook.list.saveWordToMyWords': 'Guardar {word} en Mis palabras',
+  'notebook.list.removeFromRecent': 'Quitar de recientes',
+  'notebook.list.removeWordFromRecent': 'Quitar {word} de recientes',
+  'notebook.list.removedFromRecent': 'Quitado de recientes',
 
   'notebook.list.languageLabel': 'Idioma',
   'notebook.list.allLanguages': 'Todos',

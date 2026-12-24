@@ -319,6 +319,37 @@ function rememberRecent(q: string): void {
   recentLookups = [{ q: q.trim(), at: Date.now() }, ...recentLookups.filter((w) => w.q.trim().toLowerCase() !== key)].slice(0, RECENT_CAP);
   writeStore(RECENT_KEY, JSON.stringify(recentLookups));
 }
+
+function removeRecent(q: string): void {
+  const key = q.trim().toLowerCase();
+  if (!key) return;
+  const before = recentLookups.slice();
+  const next = before.filter((w) => w.q.trim().toLowerCase() !== key);
+  if (next.length === before.length) return;
+  recentLookups = next;
+  writeStore(RECENT_KEY, JSON.stringify(recentLookups));
+  toast(t('notebook.list.removedFromRecent'), () => {
+    const beforeKeys = new Set(before.map((w) => w.q.trim().toLowerCase()));
+    const cur = new Map(recentLookups.map((w) => [w.q.trim().toLowerCase(), w]));
+    const added = recentLookups.filter((w) => !beforeKeys.has(w.q.trim().toLowerCase()));
+    recentLookups = [...added, ...before.map((b) => cur.get(b.q.trim().toLowerCase()) || b)].slice(0, RECENT_CAP);
+    writeStore(RECENT_KEY, JSON.stringify(recentLookups));
+    paint();
+  });
+}
+
+function clearRecent(): void {
+  if (!recentLookups.length) return;
+  const before = recentLookups.slice();
+  recentLookups = [];
+  writeStore(RECENT_KEY, '[]');
+  toast(t('mobile.lookup.recentCleared'), () => {
+    const seen = new Set(recentLookups.map((w) => w.q.trim().toLowerCase()));
+    recentLookups = [...recentLookups, ...before.filter((w) => !seen.has(w.q.trim().toLowerCase()))].slice(0, RECENT_CAP);
+    writeStore(RECENT_KEY, JSON.stringify(recentLookups));
+    paint();
+  });
+}
 let notebookFilter = '';
 const NB_VIEW_KEY = 'phevere.notebookView';
 const NB_GROUP_KEY = 'phevere.notebookGroup';
@@ -3705,6 +3736,12 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       target.textContent = def.classList.contains('is-clamped') ? t('mobile.words.showMore') : t('mobile.words.showLess');
       return;
     }
+    case 'recent-del':
+      if (target.dataset.q) removeRecent(target.dataset.q);
+      return;
+    case 'recent-clear':
+      clearRecent();
+      return;
     case 'nb-del':
       if (target.dataset.id) {
         await removeVocab(target.dataset.id);

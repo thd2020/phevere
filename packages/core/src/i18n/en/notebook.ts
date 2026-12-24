@@ -383,6 +383,9 @@ export default {
   'notebook.list.removeWordFromMyWords': 'Remove {word} from My words',
   'notebook.list.saveToMyWords': 'Save to My words',
   'notebook.list.saveWordToMyWords': 'Save {word} to My words',
+  'notebook.list.removeFromRecent': 'Remove from recent',
+  'notebook.list.removeWordFromRecent': 'Remove {word} from recent',
+  'notebook.list.removedFromRecent': 'Removed from recent',
 
   /** The row of chips that filters words by their language. */
   'notebook.list.languageLabel': 'Language',

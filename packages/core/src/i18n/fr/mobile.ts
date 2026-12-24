@@ -106,6 +106,8 @@ export default {
   'mobile.lookup.empty': 'Saisissez un mot, ou sélectionnez du texte dans une autre application.',
   'mobile.lookup.recentLabel': 'Recherches récentes',
   'mobile.lookup.recent': 'Récents',
+  'mobile.lookup.clearRecent': 'Effacer l’historique',
+  'mobile.lookup.recentCleared': 'Recherches récentes effacées',
   'mobile.lookup.saveToMyWords': 'Enregistrer dans Mes mots',
   'mobile.lookup.removeFromMyWords': 'Retirer de Mes mots',
   'mobile.result.lexicon': 'Lexique',

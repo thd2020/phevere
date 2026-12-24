@@ -611,6 +611,10 @@ assert.equal((rec.match(/data-act="lookup"/g) || []).length, 6, 'row and button 
 // Each recent row carries the lookup's save control: the heart saves or removes in place.
 assert.match(rec, /class="vocab-open vocab-save is-on" data-act="nb-del" data-id="x" aria-pressed="true"/);
 assert.match(rec, /class="vocab-open vocab-save" data-act="wb-save" data-q="gargantuan" aria-pressed="false"/);
+// Each recent row also carries a remove-from-recent button so typos can be cleared individually.
+assert.match(rec, /class="vocab-open vocab-recent-del" data-act="recent-del" data-q="inspect" title="Remove from recent" aria-label="Remove inspect from recent"/);
+assert.match(rec, /class="vocab-open vocab-recent-del" data-act="recent-del" data-q="gargantuan" title="Remove from recent" aria-label="Remove gargantuan from recent"/);
+assert.equal((rec.match(/data-act="recent-del"/g) || []).length, 3, 'one Remove from recent button per recent row');
 assert.doesNotMatch(rec, /data-act="ub-pick"/, 'no "Add to word book" without books of your own');
 const recBooks = recentListHtml([{ q: 'inspect', at: now }], () => undefined, now, { bookPick: true });
 assert.match(recBooks, /data-act="ub-pick" data-q="inspect" aria-haspopup="menu"/);
