@@ -280,6 +280,7 @@ export {
   parseFreedictTei,
   parseFreedictTeiEntry,
   FreedictTeiStream,
+  decodeGcideEntities,
   parseGcideCide,
   parseWordNetData,
   parseCedict,

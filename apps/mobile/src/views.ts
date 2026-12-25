@@ -915,6 +915,16 @@ export function lookupBody(opts: {
   saveWord?: string;
 }): string {
   if (opts.looking && !opts.result) return lookupSkeleton(opts.query || '');
+  if (
+    opts.result &&
+    opts.resultTab === 'lexicon' &&
+    opts.result.metadata?.pendingDefinitions &&
+    !(opts.result.definitions || []).some(
+      (d) => d && d.source !== 'Fallback' && d.source !== 'Timeout' && d.meaning && d.meaning !== 'No definition available.',
+    )
+  ) {
+    return lookupSkeleton(opts.query || opts.result.word || '');
+  }
   if (opts.error && !opts.result) {
     return `<div class="error-message">${tHtml('mobile.lookup.failed', { word: opts.query || '' })}<small>${esc(opts.error || t('mobile.lookup.unknownError'))}</small></div>`;
   }

@@ -265,7 +265,34 @@ configureCore({ ...coreConfig, lookupCache: { get: () => null, set: () => {} } }
   };
   rest.pledge = { en: [{ partOfSpeech: 'Verb', language: 'English', definitions: [{ definition: 'To make a solemn promise.' }] }] };
   const pledged = await new DictionaryService().lookup('pledged', 'zh');
-  assert.equal(pledged.word, 'pledge', 'pledged redirects despite its adjective own sense');
+  assert.equal(pledged.word, 'pledged', 'participial adjective pledged stays on its own page');
+  assert.match(pledged.definitions[0].meaning, /Bound by a pledge/i, 'adjective sense leads over form-of gloss');
+
+  rest.paginated = {
+    en: [
+      { partOfSpeech: 'Verb', language: 'English', definitions: [{ definition: 'simple past and past participle of paginate' }] },
+      { partOfSpeech: 'Adjective', language: 'English', definitions: [{ definition: '(of text) Whose pages have been numbered.' }] },
+    ],
+  };
+  rest.paginate = {
+    en: [{ partOfSpeech: 'Verb', language: 'English', definitions: [{ definition: 'To divide (a continuous stream of text) into pages.' }] }],
+    it: [{ partOfSpeech: 'Verb', language: 'Italian', definitions: [{ definition: 'inflection of paginare' }] }],
+    la: [{ partOfSpeech: 'Verb', language: 'Latin', definitions: [{ definition: 'second-person plural present active imperative of pagino' }] }],
+    es: [{ partOfSpeech: 'Verb', language: 'Spanish', definitions: [{ definition: 'second-person singular voseo imperative of paginar' }] }],
+  };
+  const paginated = await new DictionaryService().lookup('paginated', 'zh');
+  assert.equal(paginated.word, 'paginated', 'paginated preserves its adjective entry instead of redirecting to paginate');
+  assert.match(paginated.definitions[0].meaning, /pages have been numbered/i, 'paginated adjective sense comes first');
+
+  rest.oxen = {
+    en: [
+      { partOfSpeech: 'Noun', language: 'English', definitions: [{ definition: 'plural of ox' }] },
+      { partOfSpeech: 'Adjective', language: 'English', definitions: [{ definition: 'Of, relating to, or resembling an ox; oxlike.' }] },
+    ],
+  };
+  rest.ox = { en: [{ partOfSpeech: 'Noun', language: 'English', definitions: [{ definition: 'An adult castrated male of cattle.' }] }] };
+  const oxen = await new DictionaryService().lookup('oxen', 'zh');
+  assert.equal(oxen.word, 'ox', 'noun plural oxen still redirects despite its single unrelated adjective sense');
 
   rest.superceded = { en: [{ partOfSpeech: 'Verb', language: 'English', definitions: [{ definition: 'Variant spelling of supercede.' }] }] };
   rest.supercede = { en: [{ partOfSpeech: 'Verb', language: 'English', definitions: [{ definition: 'Alternative spelling of supersede.' }] }] };
@@ -409,6 +436,161 @@ configureCore({ ...coreConfig, lookupCache: { get: () => null, set: () => {} } }
     'macron-marked Latin lookup tīnctūra falls back to tinctura definitions',
   );
   assert.equal(latinMacron.detectedLanguage, 'la');
+
+  // GCIDE `<entity/` short codes (e.g. `<eum/` in Webster 1913's "preemptive") decode both in
+  // the parser and on read from already-imported offline SQLite rows.
+  {
+    const { decodeGcideEntities, parseGcideCide } = fixture.exports;
+    assert.equal(
+      decodeGcideEntities('Of or pertaining to pre<eum/mption; having power to pre<eum/mpt; pre<eum/mpting.'),
+      'Of or pertaining to preëmption; having power to preëmpt; preëmpting.',
+    );
+    assert.equal(
+      decodeGcideEntities('<ldquo/y<rdquo/ <ae/ <AE/ <oe/ <deg/ <frac95/ <frac1x6000/ <cre/ <alpha/ <sigmat/'),
+      '“y” æ Æ œ ° 9/5 1/6000 ˘ α ς',
+    );
+    const parsedGcide = parseGcideCide(
+      '<p><ent>Preemptive</ent><hw>Pre*emp"tive</hw> <pos>a.</pos> <def>Of or pertaining to pre<eum/mption; see <i>pre<eum/mpt</i>.</def></p>',
+    );
+    assert.equal(parsedGcide.length, 1);
+    assert.match(parsedGcide[0].definition, /^Of or pertaining to preëmption; see preëmpt\s*\.$/);
+    configureCore({
+      ...coreConfig,
+      lookupCache: { get: () => null, set: () => {} },
+      lookupOffline: async (w) =>
+        w === 'preemptive'
+          ? [{
+              headword: 'Preemptive',
+              language: 'en',
+              pos: 'a',
+              definition: 'Of or pertaining to pre<eum/mption; having power to pre<eum/mpt; pre<eum/mpting.',
+              packId: 'webster-1913',
+              packName: "Webster's Unabridged 1913 (GCIDE)",
+            }]
+          : [],
+    });
+    const preRes = await new DictionaryService().lookup('preemptive', 'zh', ['Wiktionary'], { skipEtymology: true });
+    assert.ok(
+      preRes.definitions.some((d) => d.meaning.includes('preëmption') && !d.meaning.includes('<eum/')),
+      'already-imported GCIDE offline row decodes <eum/ on read',
+    );
+    configureCore({ ...coreConfig, lookupCache: { get: () => null, set: () => {} } });
+  }
+
+  // WordNet-backed language detection recognizes plain ASCII English lemmas like "paginate" without
+  // hitting Google Translate, and an unconfirmed remote foreign guess ("ro") never synthesizes a
+  // bogus "Romanian" language chip on English Free Dictionary senses while Wiktionary is in flight.
+  {
+    let translateHitsForPaginate = 0;
+    routes.json.unshift([
+      (u) => u.hostname === 'translate.googleapis.com' && u.searchParams.get('q') === 'paginate',
+      () => {
+        translateHitsForPaginate += 1;
+        return [[['paginate', 'paginate']], null, 'ro'];
+      },
+    ]);
+    const pagSvc = new DictionaryService();
+    const pagLang = await pagSvc.detectLanguage('paginate');
+    assert.equal(pagLang, 'en', 'paginate is detected locally as English via WordNet');
+    assert.equal(translateHitsForPaginate, 0, 'WordNet-known word skips remote language detection');
+
+    // Simulate a non-WordNet word misdetected as Romanian while Free Dictionary answers fast and
+    // Wiktionary arrives slightly later with [en, it, la, es].
+    let releaseWikt = false;
+    routes.json.unshift(
+      [
+        (u) => u.hostname === 'api.dictionaryapi.dev' && u.pathname.endsWith('/repaginate'),
+        () => [{ word: 'repaginate', meanings: [{ partOfSpeech: 'verb', definitions: [{ definition: 'To paginate again.' }] }] }],
+      ],
+      [
+        (u) => u.hostname === 'en.wiktionary.org' && u.pathname === '/api/rest_v1/page/definition/repaginate',
+        async () => {
+          while (!releaseWikt) await sleep(20);
+          return {
+            en: [{ partOfSpeech: 'Verb', language: 'English', definitions: [{ definition: 'To number pages anew.' }] }],
+            it: [{ partOfSpeech: 'Verb', language: 'Italian', definitions: [{ definition: 'inflection of ripaginare' }] }],
+          };
+        },
+      ],
+    );
+    const repagSvc = new DictionaryService();
+    repagSvc.detectSourceLanguage = async () => 'ro';
+    const repagUpdates = [];
+    const repagFirst = await repagSvc.lookup('repaginate', 'zh', ['Free Dictionary API', 'Wiktionary'], {
+      skipEtymology: true,
+      onUpdate: (r) => repagUpdates.push(r),
+    });
+    assert.equal(repagFirst.detectedLanguage, 'en', 'interim English Free Dictionary senses do not claim Romanian');
+    assert.ok(!(repagFirst.languages || []).some((l) => l.code === 'ro'), 'no bogus Romanian language chip on first paint');
+    releaseWikt = true;
+    await sleep(300);
+    const repagFinal = repagUpdates[repagUpdates.length - 1] || repagFirst;
+    assert.deepEqual(
+      plain(repagFinal.languages),
+      [{ code: 'en', name: 'English', current: true }, { code: 'it', name: 'Italian' }],
+      'final language chips match Wiktionary without Romanian',
+    );
+  }
+
+  // Explicit language-chip switch (assimilate -> Interlingua) stays on "assimilate" with the same
+  // language bar instead of redirecting to "assimilar", and returns promptly even when wikitext lags.
+  {
+    rest.assimilate = {
+      en: [{ partOfSpeech: 'Verb', language: 'English', definitions: [{ definition: 'To absorb into a group or system.' }] }],
+      ia: [{ partOfSpeech: 'Participle', language: 'Interlingua', definitions: [{ definition: 'past participle of <a href="/wiki/assimilar">assimilar</a>' }] }],
+      it: [{ partOfSpeech: 'Verb', language: 'Italian', definitions: [
+        { definition: 'inflection of assimilare:' },
+        { definition: 'second-person plural present indicative' },
+        { definition: 'second-person plural imperative' },
+      ] }],
+      la: [{ partOfSpeech: 'Verb', language: 'Latin', definitions: [{ definition: 'second-person plural present active imperative of assimilo' }] }],
+    };
+    rest.assimilar = {
+      ca: [{ partOfSpeech: 'Verb', language: 'Catalan', definitions: [{ definition: 'to assimilate' }] }],
+      ia: [{ partOfSpeech: 'Verb', language: 'Interlingua', definitions: [{ definition: 'to assimilate' }] }],
+      pt: [{ partOfSpeech: 'Verb', language: 'Portuguese', definitions: [{ definition: 'to assimilate' }] }],
+    };
+    routes.json.unshift([
+      (u) => u.hostname === 'en.wiktionary.org' && u.pathname === '/w/api.php' && u.searchParams.get('page') === 'assimilate',
+      async () => {
+        await sleep(1400);
+        return { parse: { wikitext: { '*': '==English==\n===Verb===\n# To absorb.\n==Interlingua==\n===Participle===\n# {{past participle of|ia|assimilar}}\n' } } };
+      },
+    ]);
+    const assimSvc = new DictionaryService();
+    const assimEn = await assimSvc.lookup('assimilate', 'zh', ['Wiktionary'], { skipEtymology: true });
+    assert.equal(assimEn.word, 'assimilate');
+    assert.deepEqual(
+      plain((assimEn.languages || []).map((l) => l.code)),
+      ['en', 'ia', 'it', 'la'],
+    );
+    const tSwitch = Date.now();
+    const assimIa = await assimSvc.lookup('assimilate', 'zh', ['Wiktionary'], {
+      skipEtymology: true,
+      sourceLanguage: 'ia',
+    });
+    const switchMs = Date.now() - tSwitch;
+    assert.equal(assimIa.word, 'assimilate', 'clicking Interlingua stays on assimilate instead of jumping to assimilar');
+    assert.equal(assimIa.detectedLanguage, 'ia');
+    assert.match(assimIa.definitions[0].meaning, /past participle of.*assimilar/i);
+    assert.deepEqual(
+      plain((assimIa.languages || []).map((l) => ({ code: l.code, current: !!l.current }))),
+      [
+        { code: 'en', current: false },
+        { code: 'ia', current: true },
+        { code: 'it', current: false },
+        { code: 'la', current: false },
+      ],
+      'language bar stays identical with Interlingua active',
+    );
+    assert.ok(switchMs < 600, `language-chip switch returns promptly (${switchMs}ms) without waiting on slow wikitext`);
+    const assimIt = await assimSvc.lookup('assimilate', 'zh', ['Wiktionary'], {
+      skipEtymology: true,
+      sourceLanguage: 'it',
+    });
+    assert.equal(assimIt.word, 'assimilate');
+    assert.match(assimIt.definitions[0].meaning, /inflection of assimilare:/i, 'parent inflection heading stays above its sub-senses');
+  }
 
   // Translation provider fixes: Youdao `from` mapping, DeepL Pro/Free endpoint + omitted auto source_lang + uppercased target_lang,
   // and updateSignature coverage of synonyms/antonyms/collocations/examples & senses beyond 6.

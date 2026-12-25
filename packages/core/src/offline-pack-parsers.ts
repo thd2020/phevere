@@ -111,6 +111,75 @@ export function parseWordNetData(content: string): ParsedOfflineEntry[] {
   return out;
 }
 
+/**
+ * GNU GCIDE (Webster 1913) SGML short entities (`<eum/` -> `ë`, `<ae/` -> `æ`,
+ * `<ldquo/` -> `“`, `<frac12/` -> `½`, Greek letters, zodiac signs, etc.).
+ * These omit the closing `>`, so they must be decoded before `<[^>]+>` tag stripping.
+ */
+const GCIDE_ENTITIES: Record<string, string> = {
+  // Latin ligatures, archaic letters, and diacritics
+  ae: 'æ', AE: 'Æ', oe: 'œ', OE: 'Œ',
+  edh: 'ð', Edh: 'Ð', yogh: 'ȝ', Yogh: 'Ȝ', thorn: 'þ', Thorn: 'Þ',
+  aum: 'ä', Aum: 'Ä', eum: 'ë', Eum: 'Ë', ium: 'ï', Ium: 'Ï',
+  oum: 'ö', Oum: 'Ö', uum: 'ü', Uum: 'Ü', yum: 'ÿ',
+  aacute: 'á', Aacute: 'Á', eacute: 'é', Eacute: 'É', iacute: 'í', Iacute: 'Í',
+  oacute: 'ó', Oacute: 'Ó', uacute: 'ú', Uacute: 'Ú', yacute: 'ý', Yacute: 'Ý',
+  aac: 'á', eac: 'é', iac: 'í', oac: 'ó', uac: 'ú',
+  agrave: 'à', Agrave: 'À', egrave: 'è', Egrave: 'È', igrave: 'ì', Igrave: 'Ì',
+  ograve: 'ò', Ograve: 'Ò', ugrave: 'ù', Ugrave: 'Ù',
+  agr: 'à', egr: 'è', igr: 'ì', ogr: 'ò', ugr: 'ù',
+  acir: 'â', Acir: 'Â', ecir: 'ê', Ecir: 'Ê', icir: 'î', Icir: 'Î',
+  ocir: 'ô', Ocir: 'Ô', ucir: 'û', Ucir: 'Û',
+  amac: 'ā', Amac: 'Ā', emac: 'ē', Emac: 'Ē', imac: 'ī', Imac: 'Ī',
+  omac: 'ō', Omac: 'Ō', umac: 'ū', Umac: 'Ū',
+  acr: 'ă', ecr: 'ĕ', icr: 'ĭ', ocr: 'ŏ', ucr: 'ŭ', cre: '˘',
+  ntil: 'ñ', Ntil: 'Ñ', atil: 'ã', otil: 'õ',
+  cced: 'ç', Cced: 'Ç',
+  ait: 'a',
+  // Punctuation, math, music, editorial, and astronomy symbols
+  ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’',
+  mdash: '—', ndash: '–', prime: '′',
+  deg: '°', sect: '§', para: '¶', pound: '£',
+  divide: '÷', times: '×', plusmn: '±', root: '√',
+  flat: '♭', sharp: '♯', natural: '♮',
+  dele: '₰', '8star': '✳',
+  // Fractions
+  frac12: '½', frac14: '¼', frac34: '¾',
+  frac13: '⅓', frac23: '⅔',
+  frac15: '⅕', frac25: '⅖', frac35: '⅗', frac45: '⅘',
+  frac16: '⅙', frac56: '⅚',
+  frac18: '⅛', frac38: '⅜', frac58: '⅝', frac78: '⅞',
+  // Greek alphabet
+  alpha: 'α', ALPHA: 'Α', beta: 'β', BETA: 'Β', gamma: 'γ', GAMMA: 'Γ',
+  delta: 'δ', DELTA: 'Δ', epsilon: 'ε', EPSILON: 'Ε', zeta: 'ζ', ZETA: 'Ζ',
+  eta: 'η', ETA: 'Η', theta: 'θ', THETA: 'Θ', iota: 'ι', IOTA: 'Ι',
+  kappa: 'κ', KAPPA: 'Κ', lambda: 'λ', LAMBDA: 'Λ', mu: 'μ', MU: 'Μ',
+  nu: 'ν', NU: 'Ν', xi: 'ξ', XI: 'Ξ', omicron: 'ο', OMICRON: 'Ο',
+  pi: 'π', PI: 'Π', rho: 'ρ', RHO: 'Ρ',
+  sigma: 'σ', SIGMA: 'Σ', sigmat: 'ς',
+  tau: 'τ', TAU: 'Τ', upsilon: 'υ', UPSILON: 'Υ', phi: 'φ', PHI: 'Φ',
+  chi: 'χ', CHI: 'Χ', psi: 'ψ', PSI: 'Ψ', omega: 'ω', OMEGA: 'Ω',
+  // Zodiac signs
+  Aries: '♈', Taurus: '♉', Gemini: '♊', Cancer: '♋',
+  Leo: '♌', Virgo: '♍', Libra: '♎', Scorpio: '♏',
+  Sagittarius: '♐', Capricorn: '♑', Aquarius: '♒', Pisces: '♓',
+};
+
+/** Decode GNU GCIDE `<entity/` short codes into Unicode characters. */
+export function decodeGcideEntities(s: string): string {
+  if (!s || !s.includes('<')) return s;
+  return s.replace(/<([a-zA-Z0-9]+)\//g, (full, code: string) => {
+    if (code.toLowerCase() === 'br' || code.toLowerCase() === 'hr') return full;
+    const hit = GCIDE_ENTITIES[code];
+    if (hit) return hit;
+    const fx = /^frac(\d+)x(\d+)$/.exec(code);
+    if (fx) return `${fx[1]}/${fx[2]}`;
+    const f2 = /^frac(\d)(\d)$/.exec(code);
+    if (f2) return `${f2[1]}/${f2[2]}`;
+    return full;
+  });
+}
+
 function decodeLiteEntities(s: string): string {
   return s
     .replace(/&amp;/g, '&')
@@ -124,7 +193,7 @@ function decodeLiteEntities(s: string): string {
 
 function stripMarkup(s: string): string {
   return decodeLiteEntities(
-    s
+    decodeGcideEntities(s)
       .replace(/<br\s*\//gi, ' ')
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ')

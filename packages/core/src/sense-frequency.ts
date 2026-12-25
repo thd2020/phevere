@@ -137,6 +137,14 @@ export function senseFrequencyReady(): boolean {
   return table !== null;
 }
 
+/** Whether `word` is an attested English lemma in WordNet 3.1 (~84k lemmas, instant once loaded). */
+export function isWordnetWord(word: string): boolean {
+  if (!table) return false;
+  const key = normalizeHeadwordKey(word);
+  if (!key) return false;
+  return table.words.has(key) || table.monoPos.has(key);
+}
+
 const WN_POS: Record<string, WnPos> = {
   noun: 'n',
   verb: 'v',

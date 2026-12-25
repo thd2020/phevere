@@ -107,7 +107,8 @@ import { groupYoudaoEtymologies, sameHeadword, serializeEtymologySources } from 
 import { languageDisplayName, t } from './i18n/runtime';
 import { mergeSimilarDefinitions, dedupeExamples, exampleKey, tidyExample, canonicalPos, sortDefinitionsByReadingOrder, stripCrossLemmaSenses, formOfSensesLast } from './definition-merge';
 import { tidySenseHtml } from './sense-text';
-import { orderSensesByFrequency, warmSenseFrequency, wordnetGrammarFor } from './sense-frequency';
+import { isWordnetWord, orderSensesByFrequency, warmSenseFrequency, wordnetGrammarFor } from './sense-frequency';
+import { decodeGcideEntities } from './offline-pack-parsers';
 import { LANGUAGE_NAMES } from './source-languages';
 import {
   Pronunciation,
@@ -254,6 +255,8 @@ type LookupOpts = {
 /** "plural of saving", "past tense of go": a sense that only points at another word. */
 function isFormOfSense(meaning: string): boolean {
   const text = stripGlossText(String(meaning || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+  // A parent sub-heading ending in ":" ("inflection of assimilare:") introduces the sub-senses below it.
+  if (/:\s*$/.test(text)) return false;
   // "Misspelling of accommodate" stays where it is: misspellingTarget reads it from the top.
   if (/^(?:a\s+)?(?:common\s+|rare\s+|nonstandard\s+)?misspelling of\s/i.test(text)) return false;
   return !!formOfGlossLemma(text) || isGrammaticalFormOfGloss(text);
@@ -1015,7 +1018,7 @@ export class DictionaryService extends BaseService {
             ? activeEntryLang
             : !hinted && r.detectedLanguage && r.detectedLanguage !== 'en' && detectedLanguage === 'en'
               ? r.detectedLanguage
-              : preferEnglishEntry && r.languages?.some((l) => l.current && l.code === 'en')
+              : preferEnglishEntry && (r.detectedLanguage === 'en' || r.languages?.some((l) => l.current && l.code === 'en'))
                 ? 'en'
                 : detectedLanguage;
         r.detectedLanguage = shown;
@@ -1034,6 +1037,9 @@ export class DictionaryService extends BaseService {
       const mergedOpts: LookupOpts = {
         ...opts,
         ...(preferEnglishEntry ? { preferEnglishEntry: true } : {}),
+        // An explicit language choice (e.g. clicking Interlingua/Italian/Latin on "assimilate")
+        // must keep that headword and its language bar instead of redirecting to another word.
+        ...(hinted ? { noFormRedirect: true } : {}),
         originalSelection: query.raw,
         onUpdate: (r) => {
           decorate(r);
@@ -1565,9 +1571,14 @@ export class DictionaryService extends BaseService {
     return { ...result, definitions };
   }
 
-  /** Translation, etymology or pronunciation still on the way; the result will be updated. */
+  /** Translation, etymology, pronunciation or primary definitions still on the way; the result will be updated. */
   private isStillFilling(result?: DictionaryResult): boolean {
-    return !!(result?.metadata?.pendingEtymology || result?.metadata?.pendingTranslation || result?.metadata?.pendingPronunciation);
+    return !!(
+      result?.metadata?.pendingDefinitions ||
+      result?.metadata?.pendingEtymology ||
+      result?.metadata?.pendingTranslation ||
+      result?.metadata?.pendingPronunciation
+    );
   }
 
   private decorateMatchedResult(
@@ -1749,6 +1760,7 @@ export class DictionaryService extends BaseService {
       // A later family source or the frequencies can add words or reorder them in the same groups.
       (r.wordFamily || []).map((g) => `${g.relation}:${g.items.length}:${g.items.slice(0, 3).map((i) => i.word).join(',')}`).join('|'),
       hasInflections(r.inflections) ? (r.inflections!.tables.length + r.inflections!.formOf.length) : 0,
+      r.metadata?.pendingDefinitions ? 1 : 0,
       r.metadata?.pendingTranslation ? 1 : 0,
       r.metadata?.pendingEtymology ? 1 : 0,
       r.metadata?.pendingPronunciation ? 1 : 0,
@@ -1982,12 +1994,15 @@ export class DictionaryService extends BaseService {
         cjk && (hit.packId === 'cc-cedict' || /cedict/i.test(hit.packName || ''))
           ? 'CC-CEDICT'
           : hit.packName || 'Offline';
-      const inline = extractInlineSenseNotes(hit.definition || '');
+      // Decode legacy GCIDE `<entity/` short codes on read as well, so already-imported
+      // Webster 1913 rows render cleanly without requiring a re-import.
+      const decoded = decodeGcideEntities(hit.definition || '');
+      const inline = extractInlineSenseNotes(decoded);
       const grammar = Array.from(new Set([...(hit.extra?.grammar || []), ...inline.grammar].filter(Boolean)));
       const labels = Array.from(new Set([...(hit.extra?.labels || []), ...inline.labels].filter(Boolean)));
       definitions.push({
         partOfSpeech: canonicalPos(hit.pos || 'definition'),
-        meaning: inline.meaning || hit.definition,
+        meaning: inline.meaning || decoded,
         ...(grammar.length ? { grammar } : {}),
         ...(labels.length ? { labels } : {}),
         source: label,
@@ -2134,6 +2149,8 @@ export class DictionaryService extends BaseService {
     let headGrammar: Record<string, string[]> | undefined;
     let entryLangs: EntryLanguage[] | undefined;
     let wikiActualLang = '';
+    let freeDictActualLang = '';
+    let offlineActualLang = '';
     let fallbackLang = '';
     let pendingEtymology = !skipEtymology;
     let pendingTranslation = true;
@@ -2208,6 +2225,8 @@ export class DictionaryService extends BaseService {
     // Offline packs (SQLite) overlap network APIs — do not wait 2s before FreeDict/Wiktionary.
     // Packs for the word's language answer first. A CJK word no pack of its language
     // knows falls through to the other CJK packs (学生 in JMdict when CC-CEDICT lacks it).
+    // When a Latin guess is unconfirmed (preferEnglishEntry), also consult English packs if the
+    // guessed language has no local pack hit so local Webster/WordNet senses are not missed.
     const offlineLang = preferCjkSources
       ? (['zh', 'ja', 'ko'].includes(sourceLanguage) ? sourceLanguage : 'zh')
       : sourceLanguage || 'en';
@@ -2220,6 +2239,9 @@ export class DictionaryService extends BaseService {
         );
         if (!offlineHits.length && preferCjkSources) {
           offlineHits = await withTimeout(getLookupOffline()(text, undefined, 16), OFFLINE_BUDGET_MS, 'offline.lookup');
+        } else if (!offlineHits.length && opts?.preferEnglishEntry && offlineLang !== 'en') {
+          offlineHits = await withTimeout(getLookupOffline()(text, 'en', 16), OFFLINE_BUDGET_MS, 'offline.lookup.en');
+          if (offlineHits.length) offlineActualLang = 'en';
         }
         this.absorbOfflineHits(definitions, sources, offlineHits, preferCjkSources);
       } catch {
@@ -2296,6 +2318,10 @@ export class DictionaryService extends BaseService {
       pronPromises.push(freeDictP);
     }
 
+    // Late wikitext enrichment hook wired once `schedule` is created below.
+    let applyLateWiktionary: ((enriched: any) => void) | null = null;
+    let pendingLateWiktionary: any = null;
+
     // Wiktionary: always useful (defs + etymology). For CJK, still query when enabled.
     if (isSourceEnabled('Wiktionary')) {
       expectedSources.push('wiktionary');
@@ -2305,14 +2331,27 @@ export class DictionaryService extends BaseService {
       // So does a title found as typed ("U.K.": Wiktionary has no "u.k.").
       const wikiWord = wikiLang === 'en' && !isCapitalised(text) && !this.typedTitles.has(text) ? lookupWord : text;
       const preferEnglish = !!opts?.preferEnglishEntry && wikiLang !== 'en';
+      const wiktSlotKey =
+        wikiLang === 'en' ? wikiWord : `${wikiWord}@${wikiLang}${preferEnglish ? '+en' : ''}${chosenOther ? '!' : ''}`;
+      const wiktBucketKey = this.sourceBucketKey(bucketWord);
+      const wiktEntryKey = this.sourceEntryKey('wiktionary', wiktSlotKey);
+      const onWiktEnriched = (enriched: any) => {
+        const bucket = this.wordBuckets.get(wiktBucketKey);
+        if (bucket && enriched && !enriched._noCache) {
+          bucket.sources[wiktEntryKey] = { status: 'ok', data: enriched, ts: Date.now() };
+          this.persistWordBucket(wiktBucketKey);
+        }
+        if (applyLateWiktionary) applyLateWiktionary(enriched);
+        else pendingLateWiktionary = enriched;
+      };
       const wiktP = this.onHost(pushCore(
         this.cachedSource(
           'wiktionary',
           // One page answers every language, each from its own section: "i.e." in Italian is not
           // the English entry kept from a moment ago.
-          wikiLang === 'en' ? wikiWord : `${wikiWord}@${wikiLang}${preferEnglish ? '+en' : ''}${chosenOther ? '!' : ''}`,
+          wiktSlotKey,
           // A language picked on the language switch is shown as it is, never swapped for English.
-          () => this.getWiktionaryData(wikiWord, wikiLang, preferEnglish, chosenOther),
+          () => this.getWiktionaryData(wikiWord, wikiLang, preferEnglish, chosenOther, onWiktEnriched),
           (data) =>
             (data.definitions?.length || 0) > 0
             || !!data.pronunciation
@@ -2506,7 +2545,16 @@ export class DictionaryService extends BaseService {
     await offlinePromise;
     // What the dictionaries the first paint waits for have brought so far (anySenses below).
     const primaryResults: any[] = [];
-    for (const p of primaryPromises) void p.then((v) => primaryResults.push(v));
+    let remainingPrimary = primaryPromises.length;
+    let onAllPrimariesSettled: (() => void) | null = null;
+    for (const p of primaryPromises) {
+      void p
+        .then((v) => primaryResults.push(v))
+        .finally(() => {
+          remainingPrimary -= 1;
+          if (remainingPrimary === 0) onAllPrimariesSettled?.();
+        });
+    }
     const hasLocal = definitions.some((d) => isLocalPackSource(d.source));
     const coreWait = () => (hasLocal ? CORE_WAIT_WITH_LOCAL_MS : budgetMs(CORE_WAIT_WITHOUT_LOCAL_MS, [FREE_DICTIONARY, WIKTIONARY]));
     if (corePromises.length) {
@@ -2547,6 +2595,9 @@ export class DictionaryService extends BaseService {
           }
           break;
         case 'freeDictionary':
+          if (typeof data?.actualLanguage === 'string' && data.actualLanguage) {
+            freeDictActualLang = data.actualLanguage;
+          }
           if (data?.pronunciations?.length) {
             pronunciations = mergePronunciations(pronunciations, data.pronunciations);
           }
@@ -2722,6 +2773,7 @@ export class DictionaryService extends BaseService {
       headGrammar = undefined;
       entryLangs = undefined;
       wikiActualLang = '';
+      freeDictActualLang = '';
       fallbackLang = '';
       cmuIpa = '';
       datamuseIpa = '';
@@ -2744,10 +2796,23 @@ export class DictionaryService extends BaseService {
       const defSeen = new Set<string>();
       const uniqueDefinitions: Definition[] = [];
       // The entry shown (the language row's current one, "Haus" in German), else the resolved/detected language.
+      // When an unconfirmed foreign guess (preferEnglishEntry) only has English-source senses so far
+      // (Free Dictionary / Datamuse / English offline pack) before Wiktionary answers, treat the
+      // interim entry as English so we never flash a bogus single-language chip like "Romanian".
+      const englishOnlyInterim =
+        !!opts?.preferEnglishEntry &&
+        !entryLangs?.length &&
+        !wikiActualLang &&
+        !fallbackLang &&
+        definitions.length > 0 &&
+        (freeDictActualLang === 'en' ||
+          offlineActualLang === 'en' ||
+          definitions.some((d) => d.source === 'Datamuse' || d.source === 'Free Dictionary API'));
       const entryCode =
         entryLangs?.find((l) => l.current)?.code ||
         wikiActualLang ||
         fallbackLang ||
+        (englishOnlyInterim ? 'en' : '') ||
         (entryLangs?.length === 1 ? entryLangs[0].code : sourceLanguage);
       const englishEntry = !entryCode || /^en(?:-|$)/i.test(entryCode);
       for (const d of definitions) {
@@ -2907,6 +2972,7 @@ export class DictionaryService extends BaseService {
           originalSelection: opts?.originalSelection || text,
           sourceStatus: { ...sourceStatus },
           expectedSources: [...expectedSources],
+          pendingDefinitions: remainingPrimary > 0 && mergedDefinitions.length === 0,
           pendingEtymology,
           etymologyUnavailable: etymologyUnavailableSources,
           pendingTranslation,
@@ -2932,6 +2998,8 @@ export class DictionaryService extends BaseService {
       }
       drain();
       const next = buildResult();
+      // Never flash a Fallback "No definition available." update while primary sources are still in flight.
+      if (remainingPrimary > 0 && !this.hasRealDefinitions(next)) return;
       const sig = this.updateSignature(next);
       if (sig === lastSent) return;
       lastSent = sig;
@@ -2941,6 +3009,24 @@ export class DictionaryService extends BaseService {
     const schedule = () => {
       if (!flushTimer) flushTimer = setTimeout(() => flush(), UPDATE_COALESCE_MS);
     };
+    onAllPrimariesSettled = () => {
+      if (!this.hasRealDefinitions(holder?.current || result)) schedule();
+    };
+    applyLateWiktionary = (enriched: any) => {
+      for (let i = finished.length - 1; i >= 0; i--) {
+        if (finished[i]?.type === 'wiktionary') finished.splice(i, 1);
+      }
+      for (let i = ingested.length - 1; i >= 0; i--) {
+        if (ingested[i]?.type === 'wiktionary') ingested.splice(i, 1);
+      }
+      finished.push({ type: 'wiktionary', data: enriched, status: 'ok' });
+      schedule();
+    };
+    if (pendingLateWiktionary) {
+      const ready = pendingLateWiktionary;
+      pendingLateWiktionary = null;
+      applyLateWiktionary(ready);
+    }
 
     // Decouple pronunciation readiness from slow non-audio sources (Datamuse, Tatoeba, Kaikki) and
     // from the secondary IPA top-up round: once Free Dictionary and Wiktionary have answered,
@@ -3165,6 +3251,7 @@ export class DictionaryService extends BaseService {
     synonyms: string[];
     antonyms: string[];
     word?: string;
+    actualLanguage?: string;
   }> {
     const empty = { definitions: [] as Definition[], examples: [] as string[], synonyms: [] as string[], antonyms: [] as string[] };
     try {
@@ -3189,14 +3276,21 @@ export class DictionaryService extends BaseService {
       };
       
       const apiLanguage = languageMap[language] || 'en';
+      let usedLanguage = apiLanguage;
       
       // Try the detected language first
       let url = `https://api.dictionaryapi.dev/api/v2/entries/${apiLanguage}/${encodeURIComponent(query)}`;
-      let response = await this.request<any[]>(url);
+      let response: any[] | null = null;
+      try {
+        response = await this.request<any[]>(url);
+      } catch (err) {
+        if (apiLanguage === 'en' || !(err instanceof DictionaryError && err.code === 'HTTP_404')) throw err;
+      }
       
       // If no results and language is not English, try English as fallback
       if ((!response || response.length === 0) && apiLanguage !== 'en') {
         console.log(`No results for text of length ${text.length} in ${apiLanguage}, trying English fallback`);
+        usedLanguage = 'en';
         url = `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(query)}`;
         response = await this.request<any[]>(url);
       }
@@ -3263,6 +3357,7 @@ export class DictionaryService extends BaseService {
         synonyms: [...new Set(synonyms)], // Remove duplicates
         antonyms: [...new Set(antonyms)],  // Remove duplicates
         word: typeof data.word === 'string' ? data.word.trim() : undefined,
+        actualLanguage: usedLanguage,
       };
 
     } catch (error) {
@@ -3461,7 +3556,23 @@ export class DictionaryService extends BaseService {
    * its senses only repeat the word, as a Romanian "decrepit" glossed "decrepit" does; detected
    * languages still give way to the English section then.
    */
-  private async getWiktionaryData(text: string, language: string, preferEnglish = false, chosen = false): Promise<{
+  private async getWiktionaryData(
+    text: string,
+    language: string,
+    preferEnglish = false,
+    chosen = false,
+    onWikitextEnriched?: (enriched: {
+      definitions: Definition[];
+      pronunciation?: string;
+      pronunciations?: Pronunciation[];
+      etymology?: string;
+      wordFamily?: WordFamilyGroup[];
+      headGrammar?: Record<string, string[]>;
+      languages?: EntryLanguage[];
+      actualLanguage?: string;
+      _noCache?: boolean;
+    }) => void,
+  ): Promise<{
     definitions: Definition[];
     pronunciation?: string;
     pronunciations?: Pronunciation[];
@@ -3689,40 +3800,100 @@ export class DictionaryService extends BaseService {
           }
         }
 
-        const wtRes = wikiPageTitle !== term ? await fetchWikitext(wikiPageTitle) : await wikiTextPromise;
-        const wikitext = wtRes.text;
-        if (!etymology && wikitext) {
-          etymology = this.extractEtymologyFromWikitext(wikitext, shownKey);
-        }
+        const buildWithWikitext = (wtRes: { text: string; timedOut: boolean }, cloneDefs: boolean) => {
+          const wikitext = wtRes.text;
+          const ety = etymology || (wikitext ? this.extractEtymologyFromWikitext(wikitext, shownKey) : undefined);
+          const wtIpa = shownKey === 'en' && wikitext ? extractIpaFromWikitext(wikitext) : [];
+          const pronunciations = mergePronunciations(
+            wtIpa,
+            pronunciation && !/US\s|UK\s/.test(pronunciation)
+              ? [{ ipa: pronunciation, accent: 'other', source: 'Wiktionary' }]
+              : undefined,
+          );
+          let defsOut = definitions;
+          let glossedOut = glossed;
+          if (cloneDefs) {
+            const map = new Map<Definition, Definition>();
+            defsOut = definitions.map((d) => {
+              const copy: Definition = {
+                ...d,
+                ...(d.examples ? { examples: [...d.examples] } : {}),
+                ...(d.labels ? { labels: [...d.labels] } : {}),
+                ...(d.grammar ? { grammar: [...d.grammar] } : {}),
+                ...(d.synonyms ? { synonyms: [...d.synonyms] } : {}),
+                ...(d.antonyms ? { antonyms: [...d.antonyms] } : {}),
+                ...(d.collocations ? { collocations: [...d.collocations] } : {}),
+              };
+              map.set(d, copy);
+              return copy;
+            });
+            glossedOut = glossed.map((part) => ({
+              ...part,
+              senses: part.senses.map((s) => (s ? map.get(s) : undefined)),
+            }));
+          }
+          const { headGrammar, headingSenses } = attachSenseNotes(wikitext, glossedOut, (pos) => this.normalizePartOfSpeech(pos));
+          const filteredDefinitions = headingSenses.size
+            ? defsOut.filter((d) => !headingSenses.has(d))
+            : defsOut;
+          const wordFamily = buildWordFamily({
+            surface: term,
+            wikitext,
+            language: shownKey,
+            definitions: filteredDefinitions,
+          });
+          return {
+            definitions: filteredDefinitions,
+            pronunciation: formatPronunciationLine(pronunciations) || pronunciation,
+            pronunciations,
+            etymology: ety,
+            wordFamily: wordFamily.length ? wordFamily : undefined,
+            headGrammar,
+            languages,
+            actualLanguage: shownKey,
+            // Avoid pinning a tagless result for 14 days when wikitext timed out or errored.
+            ...(definitions.length > 0 && !wikitext && wtRes.timedOut ? { _noCache: true } : {}),
+          };
+        };
 
-        const pronunciations = mergePronunciations(
-          // The English entry of a word looked up in another language gets its English IPA.
-          shownKey === 'en' && language !== 'en' ? extractIpaFromWikitext(wikitext) : await ipaPromise,
+        const targetWtPromise = wikiPageTitle !== term ? fetchWikitext(wikiPageTitle) : wikiTextPromise;
+        // Never hold up REST definitions & language chips for seconds on slow wikitext: give
+        // wikitext a brief grace (150ms on explicit language switches, 650ms on English lookups),
+        // then paint REST immediately and enrich in the background when wikitext lands.
+        const wtGraceMs = chosen && shownKey !== 'en' ? 150 : 650;
+        let graceTimer: ReturnType<typeof setTimeout> | undefined;
+        const settledWt = await Promise.race([
+          targetWtPromise.then((r) => {
+            if (graceTimer) clearTimeout(graceTimer);
+            return r;
+          }),
+          new Promise<null>((resolve) => {
+            graceTimer = setTimeout(() => resolve(null), wtGraceMs);
+          }),
+        ]);
+        if (settledWt) {
+          return buildWithWikitext(settledWt, false);
+        }
+        if (onWikitextEnriched) {
+          void targetWtPromise
+            .then((lateWt) => {
+              if (!lateWt.text) return;
+              onWikitextEnriched(buildWithWikitext(lateWt, true));
+            })
+            .catch((): undefined => undefined);
+        }
+        const restProns: Pronunciation[] | undefined =
           pronunciation && !/US\s|UK\s/.test(pronunciation)
             ? [{ ipa: pronunciation, accent: 'other', source: 'Wiktionary' }]
-            : undefined,
-        );
-        const { headGrammar, headingSenses } = attachSenseNotes(wikitext, glossed, (pos) => this.normalizePartOfSpeech(pos));
-        const filteredDefinitions = headingSenses.size
-          ? definitions.filter((d) => !headingSenses.has(d))
-          : definitions;
-        const wordFamily = buildWordFamily({
-          surface: term,
-          wikitext,
-          language: shownKey,
-          definitions: filteredDefinitions,
-        });
+            : undefined;
         return {
-          definitions: filteredDefinitions,
-          pronunciation: formatPronunciationLine(pronunciations) || pronunciation,
-          pronunciations,
+          definitions,
+          pronunciation: formatPronunciationLine(restProns) || pronunciation,
+          pronunciations: restProns,
           etymology,
-          wordFamily: wordFamily.length ? wordFamily : undefined,
-          headGrammar,
           languages,
           actualLanguage: shownKey,
-          // Avoid pinning a tagless result for 14 days when wikitext timed out or errored.
-          ...(definitions.length > 0 && !wikitext && wtRes.timedOut ? { _noCache: true } : {}),
+          _noCache: true,
         };
       } else {
         const pronunciations = await ipaPromise;
@@ -3756,13 +3927,25 @@ export class DictionaryService extends BaseService {
 
   /** Wiktionary pages being fetched, so the lookup, its IPA and its pictures share one request. */
   private wikitextInFlight = new Map<string, Promise<{ text: string; failed: boolean }>>();
+  /** In-memory wikitext cache parallel to wiktionaryPages so language-chip switches are instant. */
+  private wikitextCache = new Map<string, string>();
 
   private getWiktionaryWikitextWithStatus(word: string): Promise<{ text: string; failed: boolean }> {
     const head = foldLatinHeadword(word) || word.trim();
     if (!head) return Promise.resolve({ text: '', failed: false });
+    const cached = this.wikitextCache.get(head);
+    if (cached !== undefined) return Promise.resolve({ text: cached, failed: false });
     const pending = this.wikitextInFlight.get(head);
     if (pending) return pending;
-    const p = this.fetchWiktionaryWikitextWithStatus(head).finally(() => this.wikitextInFlight.delete(head));
+    const p = this.fetchWiktionaryWikitextWithStatus(head)
+      .then((res) => {
+        if (res.text && !res.failed) {
+          this.wikitextCache.set(head, res.text);
+          if (this.wikitextCache.size > 120) this.wikitextCache.delete(this.wikitextCache.keys().next().value as string);
+        }
+        return res;
+      })
+      .finally(() => this.wikitextInFlight.delete(head));
     this.wikitextInFlight.set(head, p);
     return p;
   }
@@ -5625,8 +5808,9 @@ export class DictionaryService extends BaseService {
     // language before consulting an English wordlist so accented French/Spanish words are not
     // misclassified as English.
     if (local.confident) return local.lang;
-    // Plain ASCII words in CMUdict are English without waiting for a remote detector. Accented
-    // Latin words (grâce, français, côte, corazón) skip CMUdict accent-stripping; genuine English
+    // Plain ASCII words in CMUdict or WordNet (~84k English lemmas) are English without waiting
+    // for a remote detector (avoiding both 900ms stalls and false foreign guesses like paginate -> ro).
+    // Accented Latin words (grâce, français, côte, corazón) skip wordlist checks; genuine English
     // loanwords (café, naïve, résumé) still open English via Wiktionary's English section (englishFirst).
     const hasNonAscii = /[^\u0000-\u007F]/.test(text);
     const words = !hasNonAscii ? englishCandidateWords(text) : null;
@@ -5637,6 +5821,8 @@ export class DictionaryService extends BaseService {
       ]);
       if (known === null || known.some((k) => k === null)) return local.lang;
       if (known.every(Boolean)) return 'en';
+      await withTimeout(warmSenseFrequency(), 250, 'sense-frequency.detect').catch((): undefined => undefined);
+      if (words.every((w, i) => known[i] || isWordnetWord(w))) return 'en';
     }
     const remote = await Promise.race([
       this.remoteDetectLanguage(text),
@@ -5705,6 +5891,7 @@ export class DictionaryService extends BaseService {
     this.typedTitles.clear();
     this.properNouns.clear();
     this.wiktionaryPages.clear();
+    this.wikitextCache.clear();
     this.formDecisions.clear();
   }
 

@@ -2905,9 +2905,12 @@ function startAutoCloseTimeout() {
           if (popupEntryLang && updated.detectedLanguage !== popupEntryLang) return;
           const sameLemma = currentResult && norm(currentResult.word) === cur;
           const sameLang = !currentResult || currentResult.detectedLanguage === updated.detectedLanguage;
-          const langSettled = !popupEntryLang && Array.isArray(updated.languages) && updated.languages.length > 0 && !(currentResult && Array.isArray(currentResult.languages) && currentResult.languages.length > 0);
-          if (sameLemma && !sameLang && !popupEntryLang && !langSettled) return;
-          if (sameLemma && sameLang && !langSettled && popupResultRank(updated) < popupResultRank(currentResult)) return;
+          const prevLangCount = currentResult && Array.isArray(currentResult.languages) ? currentResult.languages.length : 0;
+          const nextLangCount = Array.isArray(updated.languages) ? updated.languages.length : 0;
+          const langSettled = !popupEntryLang && nextLangCount > prevLangCount;
+          const prevPendingDefs = !!(currentResult && currentResult.metadata && currentResult.metadata.pendingDefinitions);
+          if (sameLemma && !sameLang && !popupEntryLang && !langSettled && !prevPendingDefs) return;
+          if (sameLemma && sameLang && !langSettled && !prevPendingDefs && popupResultRank(updated) < popupResultRank(currentResult)) return;
           currentResult = updated;
           if (isExpanded) {
             if (currentTab === 'etymology') displayEtymologyResult(updated);
@@ -2931,6 +2934,21 @@ function startAutoCloseTimeout() {
          }
          if (currentTab === 'etymology') {
            displayEtymologyResult(result);
+           return;
+         }
+
+         if (
+           currentTab === 'lexicon' &&
+           result &&
+           result.metadata &&
+           result.metadata.pendingDefinitions &&
+           !(result.definitions || []).some(isUsablePopupDef)
+         ) {
+           showLoading({
+             word: result.word || currentText,
+             title: T('popup.loading.lookingUp'),
+             subtitle: T('popup.loading.querying'),
+           });
            return;
          }
 
