@@ -7,7 +7,7 @@
 import { insertAnswer, listAnswerHistory, answerKey, type AnswerRecord } from './answer-history';
 import { bookFileName, encodeBookFile, type BookPayload, type BookWord } from './book-file';
 import { getVocabDb } from './runtime';
-import { addVocab, listVocab, type VocabEntry } from './vocab-store';
+import { addVocab, findByLemma, listVocab, type VocabEntry } from './vocab-store';
 import { WORDBOOK_CATALOG } from './wordbook-catalog';
 import { vocabLangKey } from './vocab-lang';
 import { loadWordbook } from './wordbooks';
@@ -204,15 +204,21 @@ export async function importBookPayload(payload: BookPayload, mode: 'replace' | 
   } else if (b.kind === 'user') {
     const mine = await listUserBooks();
     const conflict = await findBookConflict(payload);
-    if (conflict && mode === 'replace') await deleteUserBook(conflict.existingId);
-    else if (conflict) title = freeTitle(title, mine);
+    let prevGoal: number | undefined;
+    if (conflict && mode === 'replace') {
+      const existingSub = (await listWordbookSubs(true)).find((s) => s.bookId === conflict.existingId);
+      if (existingSub) prevGoal = existingSub.dailyNew;
+      await deleteUserBook(conflict.existingId);
+    } else if (conflict) title = freeTitle(title, mine);
     const made = await createUserBook(title, words.map((w) => w.lemma), b.source);
     bookId = made.bookId;
+    const nextGoal = prevGoal ?? (b.goal != null && Number.isFinite(Number(b.goal)) && Number(b.goal) >= 0 ? Number(b.goal) : undefined);
+    if (nextGoal != null) await setWordbookGoal(bookId, nextGoal);
   } else {
     const meta = WORDBOOK_CATALOG.find((m) => m.id === b.id);
     if (!meta) throw new Error('This word book is not in this version of Phevere.');
     await subscribeWordbook(meta.id, b.goal);
-    if (b.goal) await setWordbookGoal(meta.id, b.goal);
+    if (b.goal != null && Number.isFinite(Number(b.goal)) && Number(b.goal) >= 0) await setWordbookGoal(meta.id, b.goal);
     title = meta.title;
   }
 
@@ -227,6 +233,7 @@ export async function importBookPayload(payload: BookPayload, mode: 'replace' | 
   let answers = 0;
   for (const r of payload.answers) if (isAnswer(r) && (await insertAnswer(r))) answers += 1;
   const withHistory = new Set(payload.answers.filter(isAnswer).map((r) => answerKey(r.lemma)));
+  const existingBookWords = new Map((await listBookProgress()).map((p) => [bookWordKey(p.lemma), p]));
   for (const w of words) {
     const key = bookWordKey(w.lemma);
     if (withHistory.has(key)) {
@@ -238,13 +245,36 @@ export async function importBookPayload(payload: BookPayload, mode: 'replace' | 
     if (b.kind === 'mine') {
       if (!w.schedule) continue;
       const s = w.schedule;
-      await getVocabDb().runWrite(
-        `UPDATE vocab SET review_due = ?, review_interval = ?, ease = ?, reps = ?, stability = ?, difficulty = ?, state = ?, lapses = ?,
-         last_review = ?, learning_steps = ? WHERE lower(lemma) = ? AND COALESCE(reps, 0) = 0`,
-        [s.reviewDue ?? null, s.reviewInterval ?? 0, s.ease ?? 2.5, s.reps ?? 0, s.stability ?? null, s.difficulty ?? null, s.state ?? null, s.lapses ?? 0, s.lastReview ?? null, s.learningSteps ?? 0, key],
-      );
+      const target = await findByLemma(w.lemma, w.sourceLang);
+      if (target && !(Number(target.reps) > 0) && target.lastReview == null && !(Number(target.state) > 0)) {
+        await getVocabDb().runWrite(
+          `UPDATE vocab SET review_due = ?, review_interval = ?, ease = ?, reps = ?, stability = ?, difficulty = ?, state = ?, lapses = ?,
+           last_review = ?, learning_steps = ? WHERE id = ?`,
+          [s.reviewDue ?? null, s.reviewInterval ?? 0, s.ease ?? 2.5, s.reps ?? 0, s.stability ?? null, s.difficulty ?? null, s.state ?? null, s.lapses ?? 0, s.lastReview ?? null, s.learningSteps ?? 0, target.id],
+        );
+      }
     } else {
-      await writeBookWord({ lemma: key, known: !!w.known, ...(w.schedule || {}), createdAt: w.createdAt, updatedAt: Date.now() } as BookWordProgress);
+      const prev = existingBookWords.get(key);
+      const hasExistingProgress = !!prev && (Number(prev.reps) > 0 || prev.lastReview != null || Number(prev.state) > 0);
+      if (hasExistingProgress) {
+        // Never overwrite existing mature book_words FSRS progress with null/zero schedule.
+        if (w.known && !prev.known) {
+          const next = { ...prev, known: true, updatedAt: Date.now() };
+          await writeBookWord(next);
+          existingBookWords.set(key, next);
+        }
+      } else {
+        const next: BookWordProgress = {
+          ...(prev || { lemma: key, known: false, updatedAt: 0 }),
+          lemma: key,
+          known: !!(w.known || prev?.known),
+          ...(w.schedule || {}),
+          createdAt: w.createdAt ?? prev?.createdAt,
+          updatedAt: Date.now(),
+        };
+        await writeBookWord(next);
+        existingBookWords.set(key, next);
+      }
     }
   }
   return { kind: b.kind, bookId, title, words: words.length, added: b.kind === 'mine' ? added : words.length, answers };

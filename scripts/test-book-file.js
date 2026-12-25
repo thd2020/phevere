@@ -20,7 +20,7 @@ const bundle = esbuild.buildSync({
     contents: `
       export { configureCore } from './src/runtime';
       export { addVocab, listVocab, reviewVocab, findByLemma } from './src/vocab-store';
-      export { createUserBook, listUserBooks } from './src/wordbook-store';
+      export { createUserBook, listUserBooks, listWordbookSubs, reviewBookWord, setWordbookGoal } from './src/wordbook-store';
       export { listAnswerHistory } from './src/answer-history';
       export { VOCAB_SCHEMA_SQL } from './src/schema';
       export * from './src/book-file';
@@ -215,6 +215,93 @@ async function makeDevice(SQL, name) {
   assert.strictEqual(withDanish.added, 1, 'the Danish give is new');
   assert.strictEqual((await B.findByLemma('give', 'da'))?.definition, 'to yield');
   assert.strictEqual((await B.findByLemma('give', 'en'))?.definition, 'to transfer', 'the English give is left alone');
+
+  // Anki text import: RFC-4180 multi-line quoted fields, #guid column / #notetype column, cloze markup,
+  // numeric HTML entities, and escaping <>& on ankiTextFromBook round-trip.
+  {
+    const ankiRaw = [
+      '#separator:tab',
+      '#html:true',
+      '#guid column:1',
+      '#notetype column:2',
+      '#deck column:3',
+      '#tags column:6',
+      'guid-1\tCloze\tRoot::Biology\t"{{c1::mitochondria::organelle}}"\t"Powerhouse of the cell&#8217;s energy\nLine two &#x2014; &apos;quoted&apos; ""ATP""\n#not a header"\ttag-bio',
+      'guid-2\tBasic\tRoot::Biology\t"{{c2::osmosis}}"\t"Movement across &lt;semi-permeable&gt; membrane &amp; water"\ttag-bio',
+    ].join('\n');
+    const parsed = B.parseAnkiText(ankiRaw, 'bio.txt');
+    assert.strictEqual(parsed.book.title, 'Biology', 'deck extracted from #deck column after skipping guid/notetype');
+    assert.deepStrictEqual(
+      parsed.words.map((w) => w.lemma),
+      ['mitochondria', 'osmosis'],
+      'guid and notetype columns stripped and cloze syntax unwrapped',
+    );
+    assert.strictEqual(
+      parsed.words[0].definition,
+      'Powerhouse of the cell’s energy Line two — \'quoted\' "ATP" #not a header',
+      'multi-line quoted record preserved and numeric/named HTML entities decoded',
+    );
+    assert.strictEqual(
+      parsed.words[1].definition,
+      'Movement across <semi-permeable> membrane & water',
+      'HTML entities decoded without double-unescaping',
+    );
+
+    // ankiTextFromBook escapes <>& in lemma, reading, definition before adding <i>/<br>, and round-trips cleanly.
+    const exportedTxt = B.ankiTextFromBook({
+      format: 'phevere-book',
+      version: 1,
+      exportedAt: Date.now(),
+      app: 'Phevere',
+      book: { kind: 'user', id: 'u1', title: 'Math & Code' },
+      words: [{ lemma: 'a < b & c > d', reading: '/a < b/', definition: 'Check <T> & x > 0\nLine 2' }],
+      answers: [],
+    });
+    assert.ok(exportedTxt.includes('a &lt; b &amp; c &gt; d'), 'lemma <>& escaped in HTML Anki export');
+    assert.ok(exportedTxt.includes('<i>/a &lt; b/</i><br>Check &lt;T&gt; &amp; x &gt; 0<br>Line 2'), 'reading & definition escaped before HTML tags');
+    const roundTrip = B.parseAnkiText(exportedTxt, 'roundtrip.txt');
+    assert.strictEqual(roundTrip.words[0].lemma, 'a < b & c > d');
+    assert.strictEqual(roundTrip.words[0].definition, '/a < b/ Check <T> & x > 0 Line 2');
+  }
+
+  // book-transfer: importing .pvbook without answers/schedule never wipes existing mature book_words FSRS progress,
+  // and mode === 'replace' preserves the existing book's dailyNew goal.
+  {
+    const C = await makeDevice(SQL, 'transfer-guard');
+    const t0 = Date.now() - 86_400_000;
+    await C.reviewBookWord('abate', 3, t0);
+    await C.reviewBookWord('abate', 3, t0 + 600_000);
+    const before = (await C.listBookProgress()).find((p) => p.lemma === 'abate');
+    assert.ok(before && before.reps === 2 && before.stability > 0, 'abate has mature FSRS progress');
+
+    const bookMade = await C.createUserBook('Custom Deck', ['abate', 'zenith']);
+    await C.setWordbookGoal(bookMade.bookId, 27);
+
+    // Import a replacement payload where abate has known: true and NO answers/schedule.
+    const res = await C.importBookPayload(
+      {
+        format: 'phevere-book',
+        version: 1,
+        exportedAt: Date.now(),
+        app: 'Phevere',
+        book: { kind: 'user', id: 'ext-1', title: 'Custom Deck' },
+        words: [
+          { lemma: 'abate', known: true },
+          { lemma: 'zenith', definition: 'Highest point.' },
+        ],
+        answers: [],
+      },
+      'replace',
+    );
+    const after = (await C.listBookProgress()).find((p) => p.lemma === 'abate');
+    assert.strictEqual(after.reps, before.reps, 'existing book_words reps preserved');
+    assert.strictEqual(after.stability, before.stability, 'existing book_words stability preserved');
+    assert.strictEqual(after.reviewDue, before.reviewDue, 'existing book_words reviewDue preserved');
+    assert.strictEqual(after.known, true, 'known flag still applied without wiping FSRS schedule');
+
+    const sub = (await C.listWordbookSubs()).find((s) => s.bookId === res.bookId);
+    assert.strictEqual(sub?.dailyNew, 27, 'replace preserves existing dailyNew goal');
+  }
 
   console.log('book-file: ok');
 })().catch((err) => {

@@ -26,20 +26,39 @@ export type OpenSqlite = (bytes: Uint8Array) => Promise<SqliteReader>;
 
 const FIELD_SEP = '\u001f';
 
-/** Anki fields are HTML: keep the text, one space for each break. */
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  amp: '&',
+};
+
+function decodeHtmlEntities(s: string): string {
+  return s.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (full, body: string) => {
+    if (body[0] === '#') {
+      const cp = body[1] === 'x' || body[1] === 'X' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff) return full;
+      try {
+        return String.fromCodePoint(cp);
+      } catch {
+        return full;
+      }
+    }
+    const named = NAMED_ENTITIES[body.toLowerCase()];
+    return named !== undefined ? named : full;
+  });
+}
+
+/** Anki fields are HTML: strip cloze syntax and tags, decode entities, one space for each break. */
 export function ankiFieldText(html: string): string {
-  return String(html || '')
+  const stripped = String(html || '')
+    .replace(/\{\{c\d+::((?:(?!::|\}\})[\s\S])*?)(?:::(?:(?!\}\})[\s\S])*?)?\}\}/gi, '$1')
     .replace(/\[sound:[^\]]*\]/g, ' ')
     .replace(/<br\s*\/?>|<\/(div|p|li)>/gi, ' ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/<[^>]+>/g, '');
+  return decodeHtmlEntities(stripped).replace(/\s+/g, ' ').trim();
 }
 
 function toPayload(title: string, rows: Array<{ front: string; back: string }>, source: string): BookPayload {
@@ -66,33 +85,83 @@ function toPayload(title: string, rows: Array<{ front: string; back: string }>, 
 
 /** Anki's text export. `name` is the file name, used as the title when no deck is named. */
 export function parseAnkiText(text: string, name = ''): BookPayload {
-  const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  const src = String(text || '').replace(/^\uFEFF/, '');
   let sep = '\t';
   let html = false;
   let deck = '';
   let deckCol = -1;
   let tagsCol = -1;
+  let guidCol = -1;
+  let notetypeCol = -1;
   const rows: Array<{ front: string; back: string }> = [];
   const SEPARATORS: Record<string, string> = { tab: '\t', comma: ',', semicolon: ';', pipe: '|', space: ' ', colon: ':' };
-  for (const line of lines) {
-    if (line.startsWith('#')) {
-      const m = line.match(/^#([a-z ]+):(.*)$/i);
-      if (!m) continue;
-      const key = m[1].trim().toLowerCase();
-      const val = m[2].trim();
-      if (key === 'separator') sep = SEPARATORS[val.toLowerCase()] ?? (val.length === 1 ? val : sep);
-      else if (key === 'html') html = val.toLowerCase() === 'true';
-      else if (key === 'deck') deck = val;
-      else if (key === 'deck column') deckCol = Number(val) - 1;
-      else if (key === 'tags column') tagsCol = Number(val) - 1;
+
+  // Parse header lines (`#key:value`) and RFC-4180 delimited records (including multi-line quoted fields).
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    if (src[i] === '\r' || src[i] === '\n') {
+      i += 1;
       continue;
     }
-    if (!line.trim()) continue;
-    const cells = splitLine(line, sep).filter((_, i) => i !== deckCol && i !== tagsCol);
+    if (src[i] === '#') {
+      let end = i;
+      while (end < n && src[end] !== '\r' && src[end] !== '\n') end += 1;
+      const line = src.slice(i, end);
+      i = end;
+      const m = line.match(/^#([a-z ]+):(.*)$/i);
+      if (m) {
+        const key = m[1].trim().toLowerCase();
+        const val = m[2].trim();
+        if (key === 'separator') sep = SEPARATORS[val.toLowerCase()] ?? (val.length === 1 ? val : sep);
+        else if (key === 'html') html = val.toLowerCase() === 'true';
+        else if (key === 'deck') deck = val;
+        else if (key === 'deck column') deckCol = Number(val) - 1;
+        else if (key === 'tags column') tagsCol = Number(val) - 1;
+        else if (key === 'guid column') guidCol = Number(val) - 1;
+        else if (key === 'notetype column' || key === 'note type column') notetypeCol = Number(val) - 1;
+      }
+      continue;
+    }
+    const rawCells: string[] = [];
+    let cur = '';
+    let quoted = false;
+    while (i < n) {
+      const c = src[i];
+      if (quoted) {
+        if (c === '"' && src[i + 1] === '"') {
+          cur += '"';
+          i += 2;
+        } else if (c === '"') {
+          quoted = false;
+          i += 1;
+        } else {
+          cur += c;
+          i += 1;
+        }
+      } else if (c === '"' && cur === '') {
+        quoted = true;
+        i += 1;
+      } else if (c === sep) {
+        rawCells.push(cur);
+        cur = '';
+        i += 1;
+      } else if (c === '\r' || c === '\n') {
+        if (c === '\r' && src[i + 1] === '\n') i += 2;
+        else i += 1;
+        break;
+      } else {
+        cur += c;
+        i += 1;
+      }
+    }
+    rawCells.push(cur);
+    if (rawCells.every((cell) => !cell.trim())) continue;
+    if (!deck && deckCol >= 0) deck = rawCells[deckCol] || '';
+    const cells = rawCells.filter((_, idx) => idx !== deckCol && idx !== tagsCol && idx !== guidCol && idx !== notetypeCol);
     if (cells.length < 1) continue;
     const front = html ? cells[0] : escapeText(cells[0]);
     const back = html ? cells[1] || '' : escapeText(cells[1] || '');
-    if (!deck && deckCol >= 0) deck = splitLine(line, sep)[deckCol] || '';
     rows.push({ front, back });
   }
   const title = deck.split('::').pop() || name.replace(/\.[^.]+$/, '');
@@ -101,29 +170,6 @@ export function parseAnkiText(text: string, name = ''): BookPayload {
 
 function escapeText(s: string): string {
   return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
-/** One line of a delimited file, with double-quoted fields as Anki writes them. */
-function splitLine(line: string, sep: string): string[] {
-  const out: string[] = [];
-  let cur = '';
-  let quoted = false;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (quoted) {
-      if (c === '"' && line[i + 1] === '"') {
-        cur += '"';
-        i += 1;
-      } else if (c === '"') quoted = false;
-      else cur += c;
-    } else if (c === '"' && cur === '') quoted = true;
-    else if (c === sep) {
-      out.push(cur);
-      cur = '';
-    } else cur += c;
-  }
-  out.push(cur);
-  return out;
 }
 
 /** The collection bytes inside an .apkg, newest format first. */
@@ -196,8 +242,8 @@ export function ankiTextFromBook(payload: BookPayload): string {
   };
   const head = ['#separator:tab', '#html:true', '#notetype:Basic', `#deck:${payload.book.title.replace(/[\r\n]/g, ' ')}`, '#columns:Front\tBack'];
   const body = payload.words.map((w) => {
-    const back = [w.reading ? `<i>${w.reading}</i>` : '', w.definition || ''].filter(Boolean).join('<br>');
-    return `${cell(w.lemma)}\t${cell(back)}`;
+    const back = [w.reading ? `<i>${escapeText(w.reading)}</i>` : '', w.definition ? escapeText(w.definition) : ''].filter(Boolean).join('<br>');
+    return `${cell(escapeText(w.lemma))}\t${cell(back)}`;
   });
   return `${[...head, ...body].join('\n')}\n`;
 }
