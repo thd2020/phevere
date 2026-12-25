@@ -1605,7 +1605,7 @@ select, .field {
   padding: 0 16px calc(16px + var(--pv-inset-bottom));
   overscroll-behavior: contain;
 }
-.scan-toast .toast { z-index: 1100; }
+.scan-toast .toast { z-index: 10020; }
 
 html[data-mode="strip"] body {
   background: transparent;
@@ -1645,7 +1645,7 @@ html[data-mode="strip"][data-popup="floating"] .shell { border-radius: 20px; }
   line-height: 1.3;
   letter-spacing: 0.01em;
   box-shadow: 0 4px 8px rgba(28, 25, 23, 0.28);
-  z-index: 1100;
+  z-index: 10020;
   animation: toast-in 280ms var(--md-sys-motion);
 }
 .toast__msg {

@@ -1157,7 +1157,7 @@ function viewsSettingsAndNativeContractChecks() {
 
   const css = fs.readFileSync(path.join(__dirname, '..', 'apps/mobile/src/styles.css'), 'utf8');
   assert.ok(/html\[data-notify="ios"\]\s*\.toast__action[\s\S]*?color:\s*var\(--md-sys-color-primary\)/.test(css), 'iOS toast action must use readable primary color');
-  assert.ok(/\.toast\s*\{[\s\S]*?z-index:\s*1100;/.test(css), 'toast z-index must sit above bottom sheets');
+  assert.ok(/\.toast\s*\{[\s\S]*?z-index:\s*10020;/.test(css), 'toast z-index must sit above bottom sheets');
   assert.ok(!/\.scan-close\s*\{[^}]*z-index:\s*2;/.test(css), 'scan-close must not carry duplicate z-index: 2');
   assert.ok(css.includes('.scan-sheet:has(.lang-sheet)'), 'lang-sheet must escape scan-sheet stacking context');
   assert.ok(!css.includes('.sense-figure.is-open'), 'dead .sense-figure.is-open CSS must be removed');
