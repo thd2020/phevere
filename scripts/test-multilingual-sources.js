@@ -117,6 +117,28 @@ const { extractTar } = core('tar-extract.ts');
 
   assert.ok(src.isNameOnlyGloss(json('wiktionary-haus.json').en[0].definitions[0].definition), 'HTML surname gloss');
   assert.ok(!src.isNameOnlyGloss('house, building'));
+
+  // Kaikki collocation-tagged examples route to sense.collocations (not sense.examples), and umbrella headings are dropped.
+  const tinctKaikki = src.parseKaikki(JSON.stringify({
+    word: 'tincture',
+    lang_code: 'en',
+    pos: 'noun',
+    senses: [
+      { glosses: ['Scientific and alchemical senses.'] },
+      {
+        glosses: ['An alcoholic extract of a drug.'],
+        tags: ['pharmacy'],
+        examples: [
+          { text: 'tincture of iodine; tincture of cannabis', tags: ['collocation'] },
+          { text: 'Apply a drop of tincture to the wound.' },
+        ],
+      },
+    ],
+  }));
+  assert.strictEqual(tinctKaikki.definitions.length, 1, 'umbrella heading dropped from Kaikki');
+  assert.deepStrictEqual(tinctKaikki.definitions[0].collocations, ['tincture of iodine', 'tincture of cannabis']);
+  assert.deepStrictEqual(tinctKaikki.definitions[0].examples, ['Apply a drop of tincture to the wound.']);
+  assert.deepStrictEqual(tinctKaikki.examples, ['Apply a drop of tincture to the wound.']);
 }
 
 // ------------------------------------------------------- language hints

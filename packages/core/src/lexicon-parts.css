@@ -195,7 +195,7 @@
   color: var(--lx-soft, #5c534e);
 }
 .lx-formline__form { font: 600 15px/1.2 var(--lx-serif, 'Source Serif 4 Variable', Georgia, serif); color: var(--lx-ink, #1c1917); }
-.lx-formline__ipa { font-family: var(--lx-ipa, inherit); }
+.lx-formline__ipa { font-family: var(--font-ipa, var(--md-font-ipa, 'Charis SIL', serif)); }
 .lx-formline__label { font-style: italic; }
 .lx-formline__label::before { content: '·'; margin-right: 8px; font-style: normal; }
 

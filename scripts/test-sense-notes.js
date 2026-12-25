@@ -29,7 +29,8 @@ function load(name) {
 
 const {
   labelTemplateNotes, wikiSenseSections, alignSenseNotes, isGrammarLabel, glossOwnHtml, glossLabelMark,
-  headNotes, extractInlineSenseNotes, kaikkiSenseNotes,
+  headNotes, extractInlineSenseNotes, kaikkiSenseNotes, extractKaikkiSense,
+  isUmbrellaHeadingGloss, isExampleCoveredByCollocations, stripCollocationExamples,
 } = load('sense-notes');
 const { wikiInline } = load('morpheme-wiki');
 const { stripSisterProjects, stripGlossText } = load('lookup-policy');
@@ -54,6 +55,15 @@ assert.deepEqual(
 );
 assert.ok(isGrammarLabel('often in the plural'));
 assert.deepEqual(labelTemplateNotes(['countable', 'and', 'uncountable']), { grammar: ['countable and uncountable'], labels: [] });
+assert.deepEqual(
+  labelTemplateNotes(['obsolete', 'except', 'historical']),
+  { grammar: [], labels: ['obsolete except historical'] },
+  '"except" glues mid-phrase like "and"/"or"',
+);
+assert.deepEqual(
+  labelTemplateNotes(['obsolete', 'except', 'UK', 'dialectal']),
+  { grammar: [], labels: ['obsolete except UK', 'dialectal'] },
+);
 assert.ok(!isGrammarLabel('law'));
 
 // Wikitext of "proposition" and "rely" (2026-11-06, shortened): labels before the gloss, synonyms
@@ -131,8 +141,84 @@ const holdText = `==English==
 `;
 const holdSenses = wikiSenseSections(holdText, 'English')[0].senses;
 assert.deepEqual(holdSenses.map((s) => s.notes.labels || []), [[], [], []], '"heading" is no usage label and is not passed down');
+assert.equal(holdSenses[0].heading, true, '{{lb|en|heading}} marks structural heading sense');
+assert.equal(holdSenses[1].heading, undefined);
 assert.deepEqual(holdSenses[1].notes.grammar, ['transitive']);
 assert.deepEqual(holdSenses[2].notes.collocations, ['walking about', 'rushing about', 'jumping about']);
+
+// Sub-senses with their own domain label still inherit parent status labels (obsolete/archaic/historical/dated/rare).
+const tinctureWiki = `==English==
+===Noun===
+{{en-noun|~}}
+
+# {{lb|en|heading}} Scientific and alchemical senses.
+# {{lb|en|obsolete|except|historical}} A colour or dye.
+## {{lb|en|alchemy}} The quintessential spirit of a substance.
+## {{lb|en|chemistry}} A volatile extract.
+# {{lb|en|pharmacy}} An alcoholic extract of a drug.
+#: {{co|en|'''tincture''' of iodine;&emsp; '''tincture''' of cannabis;&emsp; '''tincture''' of opium}}
+`;
+const tinctureSenses = wikiSenseSections(tinctureWiki, 'English')[0].senses;
+assert.equal(tinctureSenses[0].heading, true);
+assert.deepEqual(tinctureSenses[1].notes.labels, ['obsolete except historical']);
+assert.deepEqual(
+  tinctureSenses[2].notes.labels,
+  ['obsolete except historical', 'alchemy'],
+  'sub-sense with domain label inherits parent status label',
+);
+assert.deepEqual(tinctureSenses[3].notes.labels, ['obsolete except historical', 'chemistry']);
+assert.deepEqual(tinctureSenses[4].notes.collocations, ['tincture of iodine', 'tincture of cannabis', 'tincture of opium']);
+
+// Umbrella/non-gloss heading detection drops structural headings without touching real definitions.
+assert.equal(isUmbrellaHeadingGloss('Scientific and alchemical senses.'), true);
+assert.equal(isUmbrellaHeadingGloss('Senses relating to colour, dye, or pigment.'), true);
+assert.equal(isUmbrellaHeadingGloss('Meanings relating to a wind instrument.'), true);
+assert.equal(isUmbrellaHeadingGloss('Heraldic senses:'), true);
+assert.equal(isUmbrellaHeadingGloss('To perceive through the senses.'), false);
+assert.equal(isUmbrellaHeadingGloss('Relating to the five senses.'), false);
+assert.equal(isUmbrellaHeadingGloss("A loss of one's senses."), false);
+assert.equal(isUmbrellaHeadingGloss('Conveying multiple meanings.'), false);
+assert.equal(isUmbrellaHeadingGloss('An alcoholic extract of a medicinal plant.'), false);
+
+// Collocation-covered example stripping (tincture pharmacy sense duplication fix).
+const tinctColls = ['tincture of iodine', 'tincture of cannabis', 'tincture of opium'];
+assert.equal(
+  isExampleCoveredByCollocations('<b>tincture</b> of iodine; <b>tincture</b> of cannabis; <b>tincture</b> of opium', tinctColls),
+  true,
+);
+assert.equal(
+  isExampleCoveredByCollocations('tincture of iodine', tinctColls),
+  true,
+);
+assert.equal(
+  isExampleCoveredByCollocations('Apply tincture of iodine to the wound.', tinctColls),
+  false,
+);
+assert.deepEqual(
+  stripCollocationExamples(
+    ['<b>tincture</b> of iodine; <b>tincture</b> of cannabis; <b>tincture</b> of opium', 'Apply tincture of iodine to the wound.'],
+    tinctColls,
+  ),
+  ['Apply tincture of iodine to the wound.'],
+);
+assert.equal(
+  stripCollocationExamples(['tincture of iodine; tincture of cannabis; tincture of opium'], tinctColls),
+  undefined,
+);
+
+// Kaikki collocation-tagged examples extract into sense.collocations.
+const kaikkiCollNotes = extractKaikkiSense({
+  tags: ['pharmacy'],
+  examples: [
+    { text: 'tincture of iodine; tincture of cannabis', tags: ['collocation'] },
+    { text: 'He poured a drop of tincture.' },
+  ],
+});
+assert.deepEqual(kaikkiCollNotes.collocations, ['tincture of iodine', 'tincture of cannabis']);
+
+// Defensive deduplication in senseNotesHtml.
+const notesDupHtml = senseNotesHtml({ collocations: ['tincture of iodine', 'Tincture of iodine', 'tincture of opium'] }, 'lookup', 'tincture');
+assert.equal((notesDupHtml.match(/iodine/gi) || []).length, 1, 'duplicate collocations are deduplicated in HTML');
 
 // A sense the API gives with its sub-senses nested in it ("go", 2026-11-06) matches its own line,
 // not the sub-sense's: the sub-sense's words are cut before matching. The API keeps a

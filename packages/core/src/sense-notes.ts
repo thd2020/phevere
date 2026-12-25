@@ -9,6 +9,7 @@
  * so each label is sorted into one or the other here.
  */
 import { extractLanguageSection, scanTemplates } from './etymology';
+import { exampleKey } from './example-text';
 import { objectUsageText, wikiInline } from './morpheme-wiki';
 import { normalizeMeaningForMerge } from './definition-merge';
 import { stripSisterProjects } from './lookup-policy';
@@ -217,6 +218,82 @@ function display(raw: string): string {
  */
 const STRUCTURAL = new Set(['heading']);
 
+const UMBRELLA_RELATING_RE =
+  /^(?:(?:other|various|general|miscellaneous|specific|literal|figurative|extended|transferred|broad|narrow|modern|archaic|obsolete|historical)\s+)?(?:senses?|meanings?|uses?)\s+(?:relating|related|pertaining|referring)\s+to\b/i;
+const UMBRELLA_TRAILING_SENSES_RE = /\b(?:senses|meanings)\s*[.:]?\s*$/i;
+const REAL_DEF_LEAD_RE =
+  /^(?:a|an|the|to|of|in|on|by|for|with|from|as|at|having|being|characterized|relating|pertaining|referring|used|one|someone|somebody|something|that|which|able|capable|lacking|without|deprived|perceived|perceiving|appealing|affecting|expressing|conveying|bearing|carrying|possessing|showing|involving|suggesting|loss|state|act|faculty)\b/i;
+const LITERAL_SENSES_PHRASE_RE =
+  /\b(?:the|one's|their|his|her|its|our|your|five|six|human|bodily|all|both|two|three|right|keen|sharp|dull|normal|multiple|different|several|many|hidden|double|dual|opposite|contrary)\s+(?:[a-z]+\s+)?(?:senses|meanings)\b/i;
+const FINITE_VERB_RE = /\b(?:is|are|was|were|be|been|has|have|had|can|could|may|might|will|would|shall|should|does|do|did)\b/i;
+
+/**
+ * Structural Wiktionary umbrella/group headings that organize sub-senses rather than define
+ * a meaning ("Scientific and alchemical senses.", "Senses relating to colour or pigment.").
+ * Real definitions that mention "the senses" ("To perceive through the senses.") return false.
+ */
+export function isUmbrellaHeadingGloss(rawMeaning: string): boolean {
+  const plainText = stripSisterProjects(String(rawMeaning || ''))
+    .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!plainText) return false;
+  if (UMBRELLA_RELATING_RE.test(plainText)) return true;
+  return (
+    plainText.length <= 80 &&
+    !plainText.includes(';') &&
+    UMBRELLA_TRAILING_SENSES_RE.test(plainText) &&
+    plainText.split(/\s+/).length <= 10 &&
+    !REAL_DEF_LEAD_RE.test(plainText) &&
+    !LITERAL_SENSES_PHRASE_RE.test(plainText) &&
+    !FINITE_VERB_RE.test(plainText)
+  );
+}
+
+function normCollocationKey(raw: string): string {
+  const decoded = String(raw || '')
+    .replace(/&#(\d+);/g, (_m, n: string) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, n: string) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&(?:emsp|ensp|thinsp|nbsp);/gi, ' ');
+  return exampleKey(decoded);
+}
+
+/**
+ * True when an example string is entirely covered by a sense's collocations (either an exact
+ * match or a semicolon/middle-dot-joined list of collocations, such as Wiktionary's
+ * "tincture of iodine; tincture of cannabis; tincture of opium").
+ */
+export function isExampleCoveredByCollocations(
+  example: string,
+  collocations: readonly string[] | undefined,
+): boolean {
+  if (!collocations?.length) return false;
+  const collSet = new Set(collocations.map(normCollocationKey).filter(Boolean));
+  if (!collSet.size) return false;
+  const decoded = String(example || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&#(\d+);/g, (_m, n: string) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, n: string) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&(?:emsp|ensp|thinsp|nbsp);/gi, ' ');
+  const whole = normCollocationKey(decoded);
+  if (!whole) return false;
+  if (collSet.has(whole)) return true;
+  const parts = decoded.split(/\s*[;·\n]\s*/).map(normCollocationKey).filter(Boolean);
+  return parts.length > 0 && parts.every((p) => collSet.has(p));
+}
+
+export function stripCollocationExamples(
+  examples: readonly string[] | undefined,
+  collocations: readonly string[] | undefined,
+): string[] | undefined {
+  if (!examples?.length) return undefined;
+  if (!collocations?.length) return [...examples];
+  const filtered = examples.filter((ex) => !isExampleCoveredByCollocations(ex, collocations));
+  return filtered.length ? filtered : undefined;
+}
+
 /** Whether a label (or a joined one, "usually uncountable") belongs with the grammar codes. */
 export function isGrammarLabel(label: string): boolean {
   const words = String(label || '').toLowerCase().trim();
@@ -246,14 +323,14 @@ export function labelTemplateNotes(params: string[]): { grammar: string[]; label
       glue = true;
       continue;
     }
-    if (p === 'and' || p === 'or') {
+    const key = p.toLowerCase();
+    if (key === 'and' || key === 'or' || (key === 'except' && phrases.length > 0)) {
       if (phrases.length) {
-        phrases[phrases.length - 1].push(p);
+        phrases[phrases.length - 1].push(key);
         glue = true;
       }
       continue;
     }
-    const key = p.toLowerCase();
     if (STRUCTURAL.has(key)) continue;
     // "ambitransitive" is printed as both.
     const texts = key === 'ambitransitive' || key === 'ambi' || key === 'ambitrans' ? ['transitive', 'intransitive'] : [display(p)];
@@ -292,6 +369,8 @@ export interface WikiSense {
   notes: SenseNotes;
   /** Whether the line has an {{lb}} of its own (not one taken from the sense above it). */
   labelled?: boolean;
+  /** Whether the line is a structural heading ({{lb|...|heading}}), not a real definition. */
+  heading?: boolean;
 }
 
 export interface WikiPosSection {
@@ -410,6 +489,7 @@ export function headGrammar(body: string): string[] {
 function senseLine(line: string): WikiSense {
   const notes: SenseNotes = {};
   let labelled = false;
+  let heading = false;
   let rest = line.trim();
   // Only the templates in front of the gloss label it; one later in the line ("…; {{lb|en|logic}}
   // a predicate…") labels a clause, not the sense.
@@ -418,7 +498,9 @@ function senseLine(line: string): WikiSense {
     if (!t || !rest.startsWith(t.source)) break;
     const name = t.name;
     if (name === 'lb' || name === 'lbl' || name === 'label' || name === 'tlb' || name === 'term-label') {
-      const { grammar, labels } = labelTemplateNotes(t.positional.slice(1));
+      const params = t.positional.slice(1);
+      if (params.some((p) => STRUCTURAL.has(String(p || '').trim().toLowerCase()))) heading = true;
+      const { grammar, labels } = labelTemplateNotes(params);
       if (grammar.length) pushUnique((notes.grammar ||= []), grammar);
       if (labels.length) pushUnique((notes.labels ||= []), labels);
       labelled = true;
@@ -447,7 +529,7 @@ function senseLine(line: string): WikiSense {
     }
   }
 
-  return { text: wikiInline(rest), notes, ...(labelled ? { labelled } : {}) };
+  return { text: wikiInline(rest), notes, ...(labelled ? { labelled } : {}), ...(heading ? { heading } : {}) };
 }
 
 function subLine(line: string, sense: WikiSense): void {
@@ -501,11 +583,24 @@ export function wikiSenseSections(wikitext: string, language = 'English'): WikiP
       }
       const sense = senseLine(m[2]);
       // A sub-sense ("##") is read under its sense's labels: "ditransitive" on "To move,
-      // provide…" holds for "To make a present of" below it, unless it has labels of its own.
+      // provide…" holds for "To make a present of" below it, and parent status labels
+      // ("obsolete", "archaic", "historical", "dated", "rare") still apply when the sub-sense
+      // adds its own domain label ("alchemy", "chemistry").
       const parent = depth > 1 ? byDepth[depth - 2] : undefined;
       if (parent) {
         if (!sense.notes.grammar && parent.notes.grammar) sense.notes.grammar = [...parent.notes.grammar];
-        if (!sense.notes.labels && parent.notes.labels) sense.notes.labels = [...parent.notes.labels];
+        if (parent.notes.labels?.length) {
+          if (!sense.notes.labels?.length) {
+            sense.notes.labels = [...parent.notes.labels];
+          } else {
+            const statusLabels = parent.notes.labels.filter((l) => /\b(?:obsolete|archaic|historical|dated|rare)\b/i.test(l));
+            if (statusLabels.length) {
+              const merged = [...statusLabels];
+              pushUnique(merged, sense.notes.labels);
+              sense.notes.labels = merged;
+            }
+          }
+        }
       }
       // Head-level usage labels (e.g. {{tlb|en|obsolete}} on an obsolete POS) apply to every
       // sense in the section without setting `labelled` (the API only emits usage-label-sense
@@ -770,6 +865,7 @@ export function extractKaikkiSense(sense: any): SenseNotes {
   const labels: string[] = [];
   const synonyms: string[] = [];
   const antonyms: string[] = [];
+  const collocations: string[] = [];
 
   for (const tag of Array.isArray(sense?.tags) ? sense.tags : []) {
     classifyKaikkiTag(String(tag || ''), grammar, labels);
@@ -817,8 +913,17 @@ export function extractKaikkiSense(sense: any): SenseNotes {
     const w = String(ant?.word || '').trim();
     if (w) pushUnique(antonyms, [w]);
   }
+  for (const ex of Array.isArray(sense?.examples) ? sense.examples : []) {
+    const exTags: string[] = Array.isArray(ex?.tags) ? ex.tags.map((t: unknown) => String(t || '').toLowerCase()) : [];
+    const isColl = exTags.includes('collocation') || String(ex?.type || '').toLowerCase() === 'collocation';
+    if (!isColl) continue;
+    const raw = String(ex?.text || '').replace(/\s+/g, ' ').trim();
+    if (!raw) continue;
+    const parts = raw.split(/\s*;\s*/).map((x) => x.trim()).filter((x) => x && x.length <= 80);
+    if (parts.length) pushUnique(collocations, parts);
+  }
 
-  return notesFields({ grammar, labels, synonyms, antonyms });
+  return notesFields({ grammar, labels, synonyms, antonyms, collocations });
 }
 
 /** Extract POS-level head grammar and head labels from a Kaikki entry's `head_templates`. */
@@ -976,7 +1081,7 @@ export function glossLabelMark(html: string): boolean {
  * discarded, while very strong matches (>= 0.85) are kept since the API sometimes omits or wraps
  * the empty span.
  */
-export function alignSenseNotes(senses: WikiSense[], glosses: string[], marks?: Array<boolean | undefined>): Array<SenseNotes | undefined> {
+export function alignWikiSenses(senses: WikiSense[], glosses: string[], marks?: Array<boolean | undefined>): Array<WikiSense | undefined> {
   const wiki = senses.map((s) => tokens(s.text));
   let from = 0;
   return glosses.map((gloss, gi) => {
@@ -1003,8 +1108,12 @@ export function alignSenseNotes(senses: WikiSense[], glosses: string[], marks?: 
     if (best < 0) return undefined;
     if (mark !== undefined && mark !== !!senses[best].labelled && bestScore < 0.85) return undefined;
     from = best + 1;
-    return senses[best].notes;
+    return senses[best];
   });
+}
+
+export function alignSenseNotes(senses: WikiSense[], glosses: string[], marks?: Array<boolean | undefined>): Array<SenseNotes | undefined> {
+  return alignWikiSenses(senses, glosses, marks).map((s) => s?.notes);
 }
 
 /** The fields of a sense the notes fill; empty lists are left out. */

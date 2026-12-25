@@ -392,6 +392,8 @@ assert.strictEqual(sf.frequencyBand(106), 6);
   assert.strictEqual(tier('(archaic, obsolete) Weak, helpless.'), 3);
   assert.strictEqual(tier('A strange beast. [Obs.]'), 3);
   assert.strictEqual(tier('This term needs a definition.'), 3);
+  assert.strictEqual(tier('Scientific and alchemical senses.'), 3);
+  assert.strictEqual(tier('Senses relating to colour or pigment.'), 3);
   assert.strictEqual(tier('a. & n. from Squint, v.'), 3);
   assert.strictEqual(tier('See lights.'), 3);
 }

@@ -12,7 +12,7 @@
 import { DictionaryError } from './base';
 import type { HttpClient } from './http';
 import type { Pronunciation } from './pronunciation';
-import { extractKaikkiHeadNotes, extractKaikkiSense, isGrammarLabel } from './sense-notes';
+import { extractKaikkiHeadNotes, extractKaikkiSense, isGrammarLabel, isUmbrellaHeadingGloss } from './sense-notes';
 import { LANGUAGE_NAMES } from './source-languages';
 
 export interface SourceSense {
@@ -25,6 +25,7 @@ export interface SourceSense {
   labels?: string[];
   synonyms?: string[];
   antonyms?: string[];
+  collocations?: string[];
 }
 
 export interface SourceSenses {
@@ -394,10 +395,10 @@ export function parseKaikki(jsonl: string, opts: KaikkiOptions = {}): SourceSens
     const defsBefore = out.definitions.length;
     for (const sense of Array.isArray(entry?.senses) ? entry.senses : []) {
       const tags: string[] = Array.isArray(sense?.tags) ? sense.tags : [];
-      if (tags.includes('no-gloss')) continue;
+      if (tags.includes('no-gloss') || tags.includes('heading')) continue;
       const glosses: string[] = Array.isArray(sense?.glosses) ? sense.glosses : [];
       const gloss = clean(glosses[glosses.length - 1]);
-      if (!gloss) continue;
+      if (!gloss || isUmbrellaHeadingGloss(gloss)) continue;
       const label = opts.tagLabels ? tags.map((tg) => opts.tagLabels![tg]).find(Boolean) : '';
       const meaning = label ? `${label}${gloss}` : gloss;
       const notes = extractKaikkiSense(sense);
@@ -405,8 +406,12 @@ export function parseKaikki(jsonl: string, opts: KaikkiOptions = {}): SourceSens
       for (const hl of hn.labels) pushUnique(senseLabels, hl);
       // The Chinese edition gives each Chinese example twice, in traditional and in simplified
       // characters, with the same translation and source; keep the simplified one.
-      const rawExamples: any[] = Array.isArray(sense?.examples) ? sense.examples : [];
+      // Collocation-tagged examples live in `notes.collocations` rather than `examples`.
       const tagsOf = (e: any): string[] => (Array.isArray(e?.tags) ? e.tags : []);
+      const isCollocationExample = (e: any): boolean =>
+        tagsOf(e).some((tg) => String(tg || '').toLowerCase() === 'collocation') ||
+        String(e?.type || '').toLowerCase() === 'collocation';
+      const rawExamples: any[] = (Array.isArray(sense?.examples) ? sense.examples : []).filter((e: any) => !isCollocationExample(e));
       const pairKey = (e: any) => `${clean(e?.translation || e?.english)}|${clean(e?.roman)}|${clean(e?.ref)}`;
       const simplified = new Set(rawExamples.filter((e) => tagsOf(e).includes('Simplified-Chinese')).map(pairKey));
       const examples = rawExamples
@@ -429,6 +434,7 @@ export function parseKaikki(jsonl: string, opts: KaikkiOptions = {}): SourceSens
         ...(senseLabels.length ? { labels: senseLabels } : {}),
         ...(notes.synonyms?.length ? { synonyms: notes.synonyms } : {}),
         ...(notes.antonyms?.length ? { antonyms: notes.antonyms } : {}),
+        ...(notes.collocations?.length ? { collocations: notes.collocations } : {}),
       });
       out.examples.push(...examples);
       if (out.definitions.length >= MAX_SENSES) break;

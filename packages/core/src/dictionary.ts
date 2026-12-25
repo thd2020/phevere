@@ -99,7 +99,7 @@ import { getHttp, getLookupCache, getLookupOffline, getSha256Hex, isCoreConfigur
 import { registerHeadwordResolver } from './vocab-store';
 import { normalizeQuery, cacheKeyFor, trimEdges, sanitize, NormalizedQuery, foldLatinHeadword, foldLookupKey, exactQuery, exactLookupKey, hasEdgePunctuation } from './text-normalize';
 import { isGrammaticalFormOfGloss, splitSurfaceAndLemma, sameLookupFold, stripGlossText, stripSisterProjects } from './lookup-policy';
-import { alignSenseNotes, extractInlineSenseNotes, glossLabelMark, glossOwnHtml, kaikkiSenseNotes, notesFields, wikiSenseSections, type WikiPosSection } from './sense-notes';
+import { alignSenseNotes, alignWikiSenses, extractInlineSenseNotes, glossLabelMark, glossOwnHtml, isExampleCoveredByCollocations, isUmbrellaHeadingGloss, kaikkiSenseNotes, notesFields, stripCollocationExamples, wikiSenseSections, type WikiPosSection } from './sense-notes';
 import { datamuseEntry, datamusePosOrder, formLine, formOfGlossLemma, formOfLemmaFromGlosses, hasOwnFormEntry, isCitationGloss, isOwnNounGloss, isRegularInflection, resolveFormOf } from './form-of';
 import { buildEtymology, EtymologyLink } from './etymology';
 import { lookupMorpheme, morphemeOffers, parseMorphemeQuery } from './morpheme';
@@ -2713,9 +2713,9 @@ export class DictionaryService extends BaseService {
         (entryLangs?.length === 1 ? entryLangs[0].code : sourceLanguage);
       const englishEntry = !entryCode || /^en(?:-|$)/i.test(entryCode);
       for (const d of definitions) {
-        // Wiktionary's group headings ("Meanings relating to a wind instrument."), which the Free
-        // Dictionary API passes on as senses, are not senses.
-        if (/^\s*meanings? relating to\b/i.test(String(d.meaning || '').replace(/<[^>]+>/g, ' '))) continue;
+        // Wiktionary's group headings ("Meanings relating to a wind instrument.",
+        // "Scientific and alchemical senses.") are structural headings, not definitions.
+        if (isUmbrellaHeadingGloss(d.meaning || '')) continue;
         // An English word's senses in one style, whichever dictionary wrote them (sense-text.ts).
         // A foreign word's English glosses stay as written ("dog"), as bilingual dictionaries print them.
         // A Chinese Wiktionary page still waiting for a definition says so in place of one.
@@ -2771,21 +2771,22 @@ export class DictionaryService extends BaseService {
         }
       }
       // An example sentence shows once, under the first sense that has it ("A burst pipe flooded
-      // my bathroom." came with both the sense and its sub-sense).
+      // my bathroom." came with both the sense and its sub-sense), and examples already shown as
+      // collocations on that sense are stripped so they never render twice.
       const shownExamples = new Set<string>();
       const mergedDefinitions = enrichedDefinitions.map((d) => {
         if (!d.examples?.length) return d;
-        const examples = d.examples.filter((e) => {
+        const withoutColl = stripCollocationExamples(d.examples, d.collocations) || [];
+        const deduped = (dedupeExamples(withoutColl) || []).filter((e) => {
           const k = exampleKey(e);
           if (!k || shownExamples.has(k)) return false;
           shownExamples.add(k);
           return true;
         });
-        return examples.length === d.examples.length ? d : { ...d, examples };
+        const same = deduped.length === d.examples.length && deduped.every((e, idx) => e === d.examples![idx]);
+        return same ? d : { ...d, examples: deduped.length ? deduped : undefined };
       });
-      for (const d of mergedDefinitions) {
-        if (d.examples?.length) d.examples = dedupeExamples(d.examples) || [];
-      }
+      const allCollocations = mergedDefinitions.flatMap((d) => d.collocations || []);
 
       const transMap = new Map<string, Translation>();
       for (const t of translations) {
@@ -2804,6 +2805,7 @@ export class DictionaryService extends BaseService {
       const exSet = new Set<string>();
       const uniqueExamples: string[] = [];
       for (const ex of examples) {
+        if (allCollocations.length && isExampleCoveredByCollocations(ex, allCollocations)) continue;
         const n = tidyExample(normalizeExample(ex));
         const k = exampleKey(n);
         if (n && k && !exSet.has(k)) { exSet.add(k); uniqueExamples.push(n); }
@@ -3558,9 +3560,9 @@ export class DictionaryService extends BaseService {
                 meaning = meaning.slice(0, nested.index);
                 const later = new Set(all.slice(i + 1).flatMap((d: any) => (d?.examples || []).map((e: string) => exampleKey(e))));
                 examples = examples.filter((e) => !later.has(exampleKey(e)));
-                // "Meanings relating to a wind instrument." heads a group; it is not a sense.
-                if (/^\s*meanings? relating to\b/i.test(meaning.replace(/<[^>]+>/g, ' '))) return;
               }
+              // Drop structural umbrella headings ("Senses relating to...", "Scientific and alchemical senses.").
+              if (isUmbrellaHeadingGloss(meaning)) return;
               if (!meaning.replace(/<[^>]+>/g, '').trim()) return;
               const sense: Definition = {
                 partOfSpeech: this.normalizePartOfSpeech(entry.partOfSpeech),
@@ -3597,15 +3599,18 @@ export class DictionaryService extends BaseService {
             ? [{ ipa: pronunciation, accent: 'other', source: 'Wiktionary' }]
             : undefined,
         );
-        const headGrammar = attachSenseNotes(wikitext, glossed, (pos) => this.normalizePartOfSpeech(pos));
+        const { headGrammar, headingSenses } = attachSenseNotes(wikitext, glossed, (pos) => this.normalizePartOfSpeech(pos));
+        const filteredDefinitions = headingSenses.size
+          ? definitions.filter((d) => !headingSenses.has(d))
+          : definitions;
         const wordFamily = buildWordFamily({
           surface: term,
           wikitext,
           language: shownKey,
-          definitions,
+          definitions: filteredDefinitions,
         });
         return {
-          definitions,
+          definitions: filteredDefinitions,
           pronunciation: formatPronunciationLine(pronunciations) || pronunciation,
           pronunciations,
           etymology,
@@ -5686,8 +5691,13 @@ type GlossedPart = { language: string; pos: string; glosses: string[]; senses: A
  * Puts the labels, grammar codes, synonyms and collocations of the page's wikitext on the senses
  * the definitions API gave (sense-notes.ts), and returns each part of speech's countability.
  */
-function attachSenseNotes(wikitext: string, glossed: GlossedPart[], canonical: (pos: string) => string): Record<string, string[]> | undefined {
-  if (!wikitext || !glossed.length) return undefined;
+function attachSenseNotes(
+  wikitext: string,
+  glossed: GlossedPart[],
+  canonical: (pos: string) => string,
+): { headGrammar?: Record<string, string[]>; headingSenses: Set<Definition> } {
+  const headingSenses = new Set<Definition>();
+  if (!wikitext || !glossed.length) return { headingSenses };
   const byLanguage = new Map<string, { sections: ReturnType<typeof wikiSenseSections>; next: number }>();
   const head: Record<string, string[]> = {};
   for (const part of glossed) {
@@ -5701,14 +5711,20 @@ function attachSenseNotes(wikitext: string, glossed: GlossedPart[], canonical: (
     if (at < 0) continue;
     lang.next = at + 1;
     const section = sections[at];
-    const notes = alignSenseNotes(
+    const matched = alignWikiSenses(
       section.senses,
       part.glosses.map((g) => stripGlossText(glossOwnHtml(g))),
       part.glosses.map((g) => glossLabelMark(g)),
     );
-    notes.forEach((n, i) => {
+    matched.forEach((m, i) => {
       const sense = part.senses[i];
-      if (sense && n) Object.assign(sense, notesFields(n));
+      if (!sense || !m) return;
+      if (m.heading) headingSenses.add(sense);
+      Object.assign(sense, notesFields(m.notes));
+      if (sense.collocations?.length && sense.examples?.length) {
+        const cleaned = stripCollocationExamples(sense.examples, sense.collocations);
+        sense.examples = cleaned || [];
+      }
     });
     if (section.headLabels?.length) {
       for (const sense of part.senses) {
@@ -5726,7 +5742,7 @@ function attachSenseNotes(wikitext: string, glossed: GlossedPart[], canonical: (
       for (const g of section.head) if (!list.includes(g)) list.push(g);
     }
   }
-  return Object.keys(head).length ? head : undefined;
+  return { headGrammar: Object.keys(head).length ? head : undefined, headingSenses };
 }
 
 function mergeHeadGrammar(
@@ -5792,13 +5808,21 @@ function applyKaikkiNotesToDefs(
       const labels = mergeListCi(cur.labels, n.labels);
       const synonyms = mergeListCi(cur.synonyms, n.synonyms);
       const antonyms = mergeListCi(cur.antonyms, n.antonyms);
-      if (grammar !== cur.grammar || labels !== cur.labels || synonyms !== cur.synonyms || antonyms !== cur.antonyms) {
+      const collocations = mergeListCi(cur.collocations, n.collocations);
+      if (
+        grammar !== cur.grammar ||
+        labels !== cur.labels ||
+        synonyms !== cur.synonyms ||
+        antonyms !== cur.antonyms ||
+        collocations !== cur.collocations
+      ) {
         out[idx] = {
           ...cur,
           ...(grammar ? { grammar } : {}),
           ...(labels ? { labels } : {}),
           ...(synonyms ? { synonyms } : {}),
           ...(antonyms ? { antonyms } : {}),
+          ...(collocations ? { collocations } : {}),
         };
       }
     });

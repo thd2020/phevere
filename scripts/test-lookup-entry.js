@@ -338,6 +338,67 @@ configureCore({ ...coreConfig, lookupCache: { get: () => null, set: () => {} } }
   const blinked = await latePromise;
   assert.equal(blinked.word, 'blink', 'late Wiktionary form-of update redirects cleanly');
 
+  // "tincture": collocation-only examples are stripped from both sense.examples and top-level
+  // result.examples when covered by sense.collocations, and structural umbrella headings are dropped.
+  rest.tincture = {
+    en: [
+      {
+        partOfSpeech: 'Noun',
+        language: 'English',
+        definitions: [
+          {
+            definition: 'An alcoholic extract of a medicinal plant or drug.',
+            examples: [
+              '<b>tincture</b> of iodine; <b>tincture</b> of cannabis; <b>tincture</b> of opium',
+              'He kept a small bottle of tincture in the cabinet.',
+            ],
+          },
+          { definition: 'Scientific and alchemical senses.' },
+          { definition: 'The quintessential spirit or essence of a substance.' },
+        ],
+      },
+    ],
+  };
+  routes.json.unshift([
+    (u) => u.hostname === 'en.wiktionary.org' && u.pathname === '/w/api.php' && u.searchParams.get('page') === 'tincture',
+    () => ({
+      parse: {
+        wikitext: {
+          '*': `==English==
+===Noun===
+{{en-noun|~}}
+
+# {{lb|en|pharmacy}} An alcoholic extract of a medicinal plant or drug.
+#: {{co|en|'''tincture''' of iodine;&emsp; '''tincture''' of cannabis;&emsp; '''tincture''' of opium}}
+#: {{ux|en|He kept a small bottle of '''tincture''' in the cabinet.}}
+# {{lb|en|heading|obsolete}} Scientific and alchemical senses.
+## {{lb|en|alchemy}} The quintessential spirit or essence of a substance.
+`,
+        },
+      },
+    }),
+  ]);
+  const tinctRes = await new DictionaryService().lookup('tincture', 'zh', ['Wiktionary'], { skipEtymology: true });
+  assert.ok(
+    !tinctRes.definitions.some((d) => /Scientific and alchemical senses/i.test(d.meaning)),
+    'umbrella heading is dropped from definitions',
+  );
+  const pharm = tinctRes.definitions.find((d) => /alcoholic extract/i.test(d.meaning));
+  assert.ok(pharm, 'pharmacy sense stays');
+  assert.deepEqual(plain(pharm.collocations), ['tincture of iodine', 'tincture of cannabis', 'tincture of opium']);
+  assert.deepEqual(
+    plain(pharm.examples),
+    ['He kept a small bottle of tincture in the cabinet.'],
+    'collocation-only example stripped from sense.examples while real sentence stays',
+  );
+  assert.ok(
+    !(tinctRes.examples || []).some((e) => /tincture of iodine/i.test(e)),
+    'collocation-only example stripped from top-level result.examples',
+  );
+  const alch = tinctRes.definitions.find((d) => /quintessential spirit/i.test(d.meaning));
+  assert.ok(alch, 'sub-sense under dropped umbrella heading stays');
+  assert.deepEqual(plain(alch.labels), ['obsolete', 'alchemy'], 'sub-sense inherits status label from parent heading');
+
   // Built-in offline Easter egg for "phevere" regardless of letter case.
   configureCore({
     ...coreConfig,

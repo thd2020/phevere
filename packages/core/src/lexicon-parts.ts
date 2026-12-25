@@ -407,7 +407,19 @@ export function senseNotesHtml(notes: SenseNoteFields | null | undefined, links:
   if (!notes) return '';
   const line = (label: string, inner: string, cls = '') =>
     `<p class="sense-notes__line${cls}"><span class="sense-notes__k">${label}</span> ${inner}</p>`;
-  const list = (xs: string[] | undefined) => (xs || []).map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8);
+  const list = (xs: string[] | undefined) => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of xs || []) {
+      const s = String(raw || '').replace(/\s+/g, ' ').trim();
+      const k = s.toLowerCase();
+      if (!s || seen.has(k)) continue;
+      seen.add(k);
+      out.push(s);
+      if (out.length >= 8) break;
+    }
+    return out;
+  };
   const syn = list(notes.synonyms);
   const ant = list(notes.antonyms);
   const coll = list(notes.collocations).slice(0, 4);

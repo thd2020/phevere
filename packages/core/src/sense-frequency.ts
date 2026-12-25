@@ -22,6 +22,7 @@
 
 import { canonicalPos, type MergeableDefinition } from './definition-merge';
 import { glossTokens } from './sense-gloss-tokens';
+import { isUmbrellaHeadingGloss } from './sense-notes';
 
 export interface SenseFrequencyData {
   /** Lines "lemma\tpos:count.synset[.gram],...;pos:...". */
@@ -205,7 +206,7 @@ function labelTier(text: string): number {
  */
 export function senseStatusTier(def: MergeableDefinition): number {
   const plain = plainGloss(def?.meaning || '');
-  if (!plain || STUB_GLOSS_RE.test(plain)) return 3;
+  if (!plain || STUB_GLOSS_RE.test(plain) || isUmbrellaHeadingGloss(plain)) return 3;
 
   let tier = 0;
   for (const lbl of def.labels || []) {
