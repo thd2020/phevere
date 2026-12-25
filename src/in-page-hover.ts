@@ -33,7 +33,7 @@ export function wordAtPoint(doc: Document, x: number, y: number): HoverWord | nu
   const node = range?.startContainer;
   if (!range || !node || node.nodeType !== Node.TEXT_NODE) return null;
   const parent = node.parentElement;
-  if (!parent || parent.closest(SKIP)) return null;
+  if (!parent || parent.isContentEditable || parent.closest(SKIP)) return null;
   const text = (node as Text).data;
   const at = range.startOffset;
   segmenter ||= new Segmenter(undefined, { granularity: 'word' });
@@ -95,7 +95,12 @@ export function wireInPageHover(
     if (timer) clearTimeout(timer);
     timer = null;
   };
+  const cancelOnScroll = () => {
+    cancel();
+    sent = null;
+  };
   document.addEventListener('mousedown', cancel, true);
+  document.addEventListener('scroll', cancelOnScroll, true);
   document.addEventListener('mouseleave', cancel);
   window.addEventListener('blur', cancel);
 }

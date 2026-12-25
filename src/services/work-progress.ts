@@ -32,16 +32,17 @@ function buildShellHtml(): string {
   return `<!DOCTYPE html>
 <html lang="${escapeHtml(uiLocale())}"><head><meta charset="utf-8"/>
 <style>
-  html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
-    background:rgba(15,23,42,.88);color:#f8fafc;user-select:none;-webkit-app-region:drag}
-  .wrap{display:flex;flex-direction:column;justify-content:center;gap:8px;height:100%;padding:14px 16px;box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
+    background:transparent;color:#1c1917;user-select:none;-webkit-app-region:drag}
+  .wrap{display:flex;flex-direction:column;justify-content:center;gap:7px;height:100%;padding:12px 15px;box-sizing:border-box;
+    background:#fffdf9;border:1px solid #d7c3bb;border-radius:12px;box-shadow:inset 0 0 0 1px rgba(28,25,23,.05)}
   .row{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
-  .title{font-size:13px;font-weight:600;letter-spacing:.01em}
-  .pct{font-size:11px;color:#94a3b8;font-variant-numeric:tabular-nums}
-  .sub{font-size:11px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .title{font-size:13px;font-weight:600;letter-spacing:.01em;color:#1c1917}
+  .pct{font-size:11px;color:#5c534e;font-variant-numeric:tabular-nums}
+  .sub{font-size:11px;color:#5c534e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .sub:empty{display:none}
-  .track{height:3px;border-radius:999px;background:rgba(148,163,184,.25);overflow:hidden}
-  .bar{height:100%;border-radius:999px;background:linear-gradient(90deg,#38bdf8,#818cf8,#c084fc)}
+  .track{height:3px;border-radius:999px;background:#e3ded8;overflow:hidden}
+  .bar{height:100%;border-radius:999px;background:linear-gradient(90deg,#0f6e71,#9c3d00)}
   .bar.determinate{transition:width .25s ease}
   .bar.indeterminate{width:42%;animation:slide 1.15s ease-in-out infinite}
   @keyframes slide{0%{transform:translateX(-120%)}100%{transform:translateX(280%)}}

@@ -2449,11 +2449,26 @@ function registerNativeSelectionHandlerOnce(): void {
   });
 }
 
-function closeOcrOverlay(): void {
-  if (ocrOverlayWindow && !ocrOverlayWindow.isDestroyed()) {
-    ocrOverlayWindow.close();
-  }
+function closeOcrOverlay(): Promise<void> {
+  const win = ocrOverlayWindow;
   ocrOverlayWindow = null;
+  if (!win || win.isDestroyed()) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    win.once('closed', finish);
+    try {
+      win.hide();
+      win.close();
+    } catch {
+      finish();
+    }
+    setTimeout(finish, 250).unref?.();
+  });
 }
 
 async function startOcrRegionCapture(): Promise<void> {
@@ -2517,7 +2532,7 @@ async function handleOcrRegionSelected(region: {
   height: number;
 }): Promise<void> {
   const overlayBounds = ocrOverlayWindow?.getBounds();
-  closeOcrOverlay();
+  await closeOcrOverlay();
   if (ocrScanInFlight) return;
   ocrScanInFlight = true;
 
@@ -2536,10 +2551,9 @@ async function handleOcrRegionSelected(region: {
 
   let tick: NodeJS.Timeout | null = null;
   try {
-    showWorkProgress(progressX, progressY, {
-      title: t('main.progress.recognizing'),
-      subtitle: t('main.progress.capturingRegion'),
-    });
+    // Clear any existing toast and let the compositor drop the overlay scrim before capturing.
+    closeWorkProgress();
+    await new Promise<void>((resolve) => setTimeout(resolve, 40));
 
     const capture = await captureScreenRegion(screenRegion);
     if (!capture) {
@@ -2552,7 +2566,7 @@ async function handleOcrRegionSelected(region: {
       return;
     }
 
-    updateWorkProgress({
+    showWorkProgress(progressX, progressY, {
       title: t('main.progress.recognizing'),
       subtitle: t('main.progress.readingText'),
     });
@@ -2758,10 +2772,9 @@ async function grabOcrUnderCursor(): Promise<void> {
   try {
     const cur = screen.getCursorScreenPoint();
     log.info('main', 'Grab OCR under cursor', { x: cur.x, y: cur.y });
-    showWorkProgress(cur.x, cur.y + 24, {
-      title: t('main.progress.scanningUnderPointer'),
-      subtitle: t('main.progress.capturingNearby'),
-    });
+    await closeOcrOverlay();
+    closeWorkProgress();
+    await new Promise<void>((resolve) => setTimeout(resolve, 40));
     const capture = await captureAroundPoint(cur.x, cur.y, 160, 64);
     if (!capture) {
       closeWorkProgress();
@@ -2810,10 +2823,9 @@ async function readForegroundWindowOcr(): Promise<void> {
   ocrScanInFlight = true;
   try {
     log.info('main', 'Read foreground window OCR', { ...bounds });
-    showWorkProgress(bounds.x + Math.floor(bounds.width / 2), bounds.y + 40, {
-      title: t('main.progress.scanningWindow'),
-      subtitle: t('main.progress.capturingWindow'),
-    });
+    await closeOcrOverlay();
+    closeWorkProgress();
+    await new Promise<void>((resolve) => setTimeout(resolve, 40));
     const capture = await captureScreenRegion(bounds);
     if (!capture) {
       closeWorkProgress();
@@ -2821,9 +2833,9 @@ async function readForegroundWindowOcr(): Promise<void> {
     }
     await emitOcrFromPng({
       png: capture.png,
-      x: bounds.x + Math.floor(bounds.width / 2),
-      y: bounds.y + 40,
-      bounds,
+      x: capture.bounds.x + Math.floor(capture.bounds.width / 2),
+      y: capture.bounds.y + 40,
+      bounds: capture.bounds,
       imageHash: capture.imageHash,
       origin: 'ocr',
       progressTitle: t('main.progress.scanningWindow'),

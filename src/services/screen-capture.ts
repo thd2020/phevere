@@ -145,10 +145,21 @@ export async function captureScreenRegion(bounds: ContextBounds): Promise<Captur
     });
   }
 
-  const cropX = Math.max(0, Math.round((bounds.x - dx) * sx));
-  const cropY = Math.max(0, Math.round((bounds.y - dy) * sy));
-  const cropW = Math.min(fullSize.width - cropX, Math.max(0, Math.round(bounds.width * sx)));
-  const cropH = Math.min(fullSize.height - cropY, Math.max(0, Math.round(bounds.height * sy)));
+  const clippedLeft = Math.max(dx, bounds.x);
+  const clippedTop = Math.max(dy, bounds.y);
+  const clippedRight = Math.min(dx + dw, bounds.x + bounds.width);
+  const clippedBottom = Math.min(dy + dh, bounds.y + bounds.height);
+  const clippedBounds: ContextBounds = {
+    x: clippedLeft,
+    y: clippedTop,
+    width: Math.max(0, clippedRight - clippedLeft),
+    height: Math.max(0, clippedBottom - clippedTop),
+  };
+
+  const cropX = Math.max(0, Math.round((clippedBounds.x - dx) * sx));
+  const cropY = Math.max(0, Math.round((clippedBounds.y - dy) * sy));
+  const cropW = Math.min(fullSize.width - cropX, Math.max(0, Math.round(clippedBounds.width * sx)));
+  const cropH = Math.min(fullSize.height - cropY, Math.max(0, Math.round(clippedBounds.height * sy)));
 
   if (cropW < 4 || cropH < 4) {
     console.warn('Crop too small after scale', { cropX, cropY, cropW, cropH });
@@ -167,7 +178,7 @@ export async function captureScreenRegion(bounds: ContextBounds): Promise<Captur
   return {
     image: cropped,
     png,
-    bounds: { ...bounds },
+    bounds: clippedBounds,
     displayId: display.id,
     imageHash: hashPng(png),
     scaleFactor: usedScale,
@@ -184,7 +195,7 @@ export async function captureAroundPoint(
   halfHeight = 56,
 ): Promise<CaptureResult | null> {
   const display = screen.getDisplayNearestPoint({ x, y });
-  const { x: dx, y: dy, width: dw, height: dh } = display.workArea;
+  const { x: dx, y: dy, width: dw, height: dh } = display.bounds;
   const left = Math.max(dx, Math.round(x - halfWidth));
   const top = Math.max(dy, Math.round(y - halfHeight));
   const right = Math.min(dx + dw, Math.round(x + halfWidth));

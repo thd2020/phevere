@@ -68,13 +68,23 @@ function toast(message: string): void {
 
 async function start(): Promise<void> {
   // The toolbar and the toasts are built in the interface language, so it loads first.
-  await windowLanguageReady();
+  // Passing onChange updates the toolbar in place instead of reloading and losing edits.
+  let onLanguageChange: (() => void) | null = null;
+  await windowLanguageReady(() => onLanguageChange?.());
   const data = await api.data();
   if (!data) return;
   const page = data.page;
   const empty = !page.blocks.length;
   const { languages } = await api.translateInfo().catch(() => ({ languages: [] as { code: string; name: string }[] }));
-  root.querySelector('.ocr-window__bar')!.innerHTML = ocrBarHtml({ saveImage: true, copyImage: true, translate: languages.length > 0, empty });
+  const renderBar = () => {
+    root.querySelector('.ocr-window__bar')!.innerHTML = ocrBarHtml({
+      saveImage: true,
+      copyImage: true,
+      translate: languages.length > 0,
+      empty,
+    });
+  };
+  renderBar();
   img.src = data.image;
   await img.decode().catch((): undefined => undefined);
 
@@ -109,6 +119,10 @@ async function start(): Promise<void> {
         }
       : undefined,
   });
+  onLanguageChange = () => {
+    renderBar();
+    view.render();
+  };
   layout();
   new ResizeObserver(layout).observe(stage);
 
@@ -127,6 +141,12 @@ async function start(): Promise<void> {
   );
   window.addEventListener('keydown', (e) => {
     const editing = (e.target as HTMLElement)?.isContentEditable;
+    if (e.key === 'Escape') {
+      if (e.defaultPrevented || editing) return;
+      e.preventDefault();
+      window.close();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) setZoom(zoom * 1.25);
     else if ((e.ctrlKey || e.metaKey) && e.key === '-') setZoom(zoom / 1.25);
     else if ((e.ctrlKey || e.metaKey) && e.key === '0') setZoom(1);

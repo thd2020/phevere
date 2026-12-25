@@ -19,20 +19,21 @@
       top: 24px;
       left: 50%;
       transform: translateX(-50%);
-      color: #fff;
-      background: rgba(0, 0, 0, 0.65);
+      color: #fffdf9;
+      background: rgba(28, 25, 23, 0.84);
+      border: 1px solid rgba(215, 195, 187, 0.35);
       padding: 8px 14px;
-      border-radius: 6px;
+      border-radius: 999px;
       font-size: 13px;
-      letter-spacing: 0.02em;
+      letter-spacing: 0.01em;
       pointer-events: none;
       z-index: 2;
     }
     #box {
       position: fixed;
-      border: 2px solid #5eb1ff;
-      background: rgba(94, 177, 255, 0.15);
-      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
+      border: 2px solid #0f6e71;
+      background: rgba(15, 110, 113, 0.14);
+      box-shadow: inset 0 0 0 1px rgba(197, 240, 241, 0.7), 0 0 0 9999px rgba(28, 25, 23, 0.36);
       display: none;
       z-index: 1;
       pointer-events: none;
@@ -83,7 +84,7 @@
         dragging = false;
         const region = updateBox(start, dipPoint(e));
         start = null;
-        if (region.width < 24 || region.height < 24) {
+        if (region.width < 10 || region.height < 10) {
           if (window.ocrOverlayAPI) window.ocrOverlayAPI.cancel('too-small');
           return;
         }
