@@ -51,7 +51,7 @@ export const MAX_PER_HOST = 3;
  * *.wikimedia.org, *.wikidata.org). Wikimedia's Varnish edge returns HTTP 429 to spoofed
  * Mozilla/5.0 browser User-Agents on API/automated requests.
  */
-export const WIKIMEDIA_USER_AGENT = 'Phevere/4.3.12 (https://github.com/thd2020/phevere)';
+export const WIKIMEDIA_USER_AGENT = 'Phevere/4.3.13 (https://github.com/thd2020/phevere)';
 /** RFC 6298 (2.4): an RTO below one second is rounded up to it. */
 const MIN_RTO_MS = 1000;
 /** No budget or timeout is stretched past this. */

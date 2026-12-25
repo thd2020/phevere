@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.13] - 2026-12-25
+
+### Added
+
+- Create custom word books from scratch (2026-12-25): added a **Make a word book** button beside **Import…** under **Add a word book** on both desktop and mobile; clicking it creates a blank custom book and opens it with the title selected for immediate renaming and word entry.
+
+### Fixed
+
+- Garbled accent tags in Webster 1913 definitions (2026-12-25): decoded GNU GCIDE short entities (such as `<eum/` → `ë` in `preemptive`) both when importing packs and when reading already-imported local SQLite entries.
+- Language tag flickering, slow language switching, and premature "No definition" flashes (2026-12-25): checked the bundled WordNet word list during ASCII language detection so words like `paginate` resolve directly to English without stalling on or misfiring from Google Translate, stopped unconfirmed foreign guesses from tagging interim English definitions, kept explicit language-chip switches (such as clicking Interlingua, Italian, or Latin on `assimilate`) on the same headword and language bar, cached Wiktionary wikitext in memory so REST definitions paint immediately while sense notes enrich in the background, and kept the loading skeleton visible while primary dictionaries are still answering.
+- Standalone participial adjectives redirected to base verbs (2026-12-25): verb participles with a standalone non-minor Wiktionary adjective entry (such as `paginated`, `encrypted`, `italicized`, `rested`, and `pledged`) now stay on their own page with the adjective sense first and the verb link below, with the form-of cache key versioned so older cached redirects update immediately.
+
 ## [4.3.12] - 2026-12-25
 
 ### Changed
