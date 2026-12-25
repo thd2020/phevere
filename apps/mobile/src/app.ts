@@ -1515,7 +1515,7 @@ function focusReview(page: HTMLElement): void {
   const btn = listen.querySelector<HTMLElement>('[data-act="nb-play"]');
   if (!btn) return;
   const word = listen.dataset.autoplay || '';
-  const played = playLemma(word, btn);
+  const played = playLemma(word, btn, btn.dataset.lang);
   void pulseSpeak(btn, played);
   // A listening question's countdown starts once its word has played or failed to.
   void played.catch(() => undefined).then(() => {
@@ -2744,20 +2744,67 @@ function openLookupRecordings(): Promise<string[]> {
  * press before the word's lookup has its pronunciation data waits for it.
  */
 let sayLemma: SingleVoice | null = null;
+let lemmaSpeechLang = '';
+
+function normalizeSpeechLang(lang?: string): string {
+  const c = String(lang || '').trim();
+  return c && c.toLowerCase() !== 'auto' ? c : '';
+}
+
+function knownLemmaLang(lemma: string): string {
+  const needle = lemma.trim().toLowerCase();
+  if (!needle) return '';
+  if (result && result.word.trim().toLowerCase() === needle) {
+    const det = normalizeSpeechLang(result.detectedLanguage);
+    if (det) return det;
+  }
+  const hit =
+    notebook.find((e) => e.lemma.trim().toLowerCase() === needle) ||
+    reviewPool.find((e) => e.lemma.trim().toLowerCase() === needle);
+  if (hit) {
+    const fromEntry = normalizeSpeechLang((typeof vocabLookupLang === 'function' ? vocabLookupLang(hit) : '') || hit.sourceLang);
+    if (fromEntry) return fromEntry;
+  }
+  return '';
+}
 
 const lemmaVoice = () => singleVoice({
   recordings: async (lemma) => {
-    if (result && result.word.toLowerCase() === lemma.toLowerCase()) {
+    const press = speakPress;
+    const sourceLang = lemmaSpeechLang;
+    const sameResult =
+      result &&
+      result.word.toLowerCase() === lemma.toLowerCase() &&
+      (!sourceLang || !result.detectedLanguage || result.detectedLanguage.toLowerCase() === sourceLang.toLowerCase());
+    if (sameResult && result) {
+      const det = normalizeSpeechLang(result.detectedLanguage);
+      if (press === speakPress && !lemmaSpeechLang && det) lemmaSpeechLang = det;
       if (recordedUrls(result).length || !recordingPending(result)) return recordedUrls(result);
       return openLookupRecordings();
     }
+    const captureLang = (r: DictionaryResult | null | undefined) => {
+      const det = normalizeSpeechLang(r?.detectedLanguage);
+      if (press === speakPress && !lemmaSpeechLang && det) lemmaSpeechLang = det;
+    };
     // Lookups are cached in core; a word saved earlier usually resolves without network.
     return awaitRecordings((onUpdate) =>
-      dictionaryService.lookup(lemma, prefs.targetLang, dictionaryService.getEnabledSources(), { skipEtymology: true, onUpdate }),
+      dictionaryService
+        .lookup(lemma, prefs.targetLang, dictionaryService.getEnabledSources(), {
+          skipEtymology: true,
+          ...(sourceLang ? { sourceLanguage: sourceLang } : {}),
+          onUpdate: (updated) => {
+            captureLang(updated);
+            onUpdate(updated);
+          },
+        })
+        .then((res) => {
+          captureLang(res);
+          return res;
+        }),
     );
   },
   playRecording: (url, alive) => (alive() ? playClip(url, prefs) : Promise.resolve()),
-  speak: (lemma, alive) => (alive() ? speakText(lemma, prefs) : Promise.resolve()),
+  speak: (lemma, alive) => (alive() ? speakText(lemma, prefs, lemmaSpeechLang || undefined) : Promise.resolve()),
   stop: stopAudio,
 });
 
@@ -2802,9 +2849,10 @@ function cancelMobileAudio(): number {
   return press;
 }
 
-async function playLemma(lemma: string, btn?: HTMLElement | null): Promise<void> {
+async function playLemma(lemma: string, btn?: HTMLElement | null, lang?: string): Promise<void> {
   if (!lemma || !prefs.audioEnabled) return;
   cancelMobileAudio();
+  lemmaSpeechLang = normalizeSpeechLang(lang) || knownLemmaLang(lemma);
   sayLemma ??= lemmaVoice();
   try {
     await sayLemma(lemma, { onLoading: (on) => setSpeakerLoading(btn, on) });
@@ -3726,7 +3774,7 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       return;
     case 'nb-play':
       if (soundOff()) return;
-      await pulseSpeak(target, playLemma(target.dataset.lemma || '', target));
+      await pulseSpeak(target, playLemma(target.dataset.lemma || '', target, target.dataset.lang));
       if (markHeard(nbState.review, target.dataset.lemma || '')) paint();
       return;
     case 'nb-more': {

@@ -12,6 +12,21 @@ import { hasNativeBridge, nativeCall } from './native';
 import type { MobilePrefs } from './prefs';
 
 let clip: HTMLAudioElement | null = null;
+let cancelClipWait: (() => void) | null = null;
+
+function speechLang(lang?: string): string | undefined {
+  const c = String(lang || '').trim();
+  return c && c.toLowerCase() !== 'auto' ? c : undefined;
+}
+
+function cleanIpaKey(raw?: string): string {
+  return String(raw || '')
+    .replace(/<[\s\S]*$/, '')
+    .replace(/\{\{[\s\S]*$/, '')
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .trim();
+}
 
 /** Convert Commons Special:FilePath URLs directly to upload.wikimedia.org to skip the 302 round trip. */
 function directUrl(url: string): string {
@@ -50,12 +65,15 @@ export async function recordedReady(result: DictionaryResult | null): Promise<bo
 }
 
 function waitClipEnd(el: HTMLAudioElement): Promise<void> {
+  cancelClipWait?.();
   return new Promise((resolve) => {
     const done = () => {
+      if (cancelClipWait === done) cancelClipWait = null;
       el.removeEventListener('ended', done);
       el.removeEventListener('error', done);
       resolve();
     };
+    cancelClipWait = done;
     el.addEventListener('ended', done);
     el.addEventListener('error', done);
   });
@@ -90,7 +108,12 @@ async function playSingleUrl(url: string, prefs: MobilePrefs, onStart?: () => vo
   clip.volume = volume(prefs);
   clip.src = url;
   const ended = waitClipEnd(clip);
-  await clip.play();
+  try {
+    await clip.play();
+  } catch (err) {
+    cancelClipWait?.();
+    throw err;
+  }
   onStart?.();
   await ended;
 }
@@ -130,11 +153,12 @@ export async function playRecorded(
   alive: () => boolean = () => true,
 ): Promise<void> {
   if (!prefs.audioEnabled) return;
+  const lang = speechLang(result?.detectedLanguage);
   const urls = recordedUrls(result);
   if (!urls.length) {
     if (!alive()) return;
     onStart?.();
-    await speakText(result?.word || '', prefs);
+    await speakText(result?.word || '', prefs, lang);
     return;
   }
   for (const url of urls) {
@@ -150,13 +174,14 @@ export async function playRecorded(
   stopAudio();
   if (!alive()) return;
   onStart?.();
-  await speakText(result?.word || '', prefs);
+  await speakText(result?.word || '', prefs, lang);
 }
 
 export async function speakText(text: string, prefs: MobilePrefs, lang?: string): Promise<void> {
   if (!prefs.audioEnabled || !text) return;
+  const effectiveLang = speechLang(lang);
   if (hasNativeBridge()) {
-    await nativeCall('speak', { text, lang: lang || 'en-US', rate: rate(prefs), volume: volume(prefs) });
+    await nativeCall('speak', { text, lang: effectiveLang || 'en-US', rate: rate(prefs), volume: volume(prefs) });
     return;
   }
   if (!window.speechSynthesis) return;
@@ -164,7 +189,7 @@ export async function speakText(text: string, prefs: MobilePrefs, lang?: string)
   const u = new SpeechSynthesisUtterance(text);
   u.rate = rate(prefs);
   u.volume = volume(prefs);
-  if (lang) u.lang = lang;
+  if (effectiveLang) u.lang = effectiveLang;
   await new Promise<void>((resolve) => {
     u.onend = () => resolve();
     u.onerror = () => resolve();
@@ -173,8 +198,9 @@ export async function speakText(text: string, prefs: MobilePrefs, lang?: string)
 }
 
 /**
- * Chip speaker: plays a matching-accent human recording first (`p.audioUrl` or matching entry in
- * `pronunciations`) before falling back to synthetic IPA (Kokoro neural or eSpeak phonemes).
+ * Chip speaker: plays a matching-accent human recording first for the primary IPA of an accent
+ * (or a clip directly attached to that exact pronunciation). Variant IPA chips of the same
+ * accent skip the primary recording and synthesize their own IPA (Kokoro neural or eSpeak).
  */
 export async function speakIpa(
   p: Pronunciation,
@@ -192,8 +218,18 @@ export async function speakIpa(
     seen.add(u);
     clipUrls.push(u);
   };
+  const targetAccent = p.accent || 'other';
+  const targetIpa = cleanIpaKey(p.ipa);
+  const sameAccent = (pronunciations || []).filter((x) => (x?.accent || 'other') === targetAccent && cleanIpaKey(x?.ipa));
+  const primaryIpa = sameAccent.length ? cleanIpaKey(sameAccent[0].ipa) : '';
+  const isVariant = !!(primaryIpa && targetIpa && primaryIpa !== targetIpa);
   addClip(p.audioUrl);
-  if (pronunciations?.length && typeof recordedPronunciationUrlsForAccent === 'function') {
+  if (targetIpa) {
+    for (const entry of sameAccent) {
+      if (cleanIpaKey(entry.ipa) === targetIpa) addClip(entry.audioUrl);
+    }
+  }
+  if (!isVariant && pronunciations?.length && typeof recordedPronunciationUrlsForAccent === 'function') {
     for (const u of recordedPronunciationUrlsForAccent(pronunciations, p.accent)) addClip(u);
   }
   for (const url of clipUrls) {
@@ -230,6 +266,7 @@ export async function speakIpa(
 }
 
 export function stopAudio(): void {
+  cancelClipWait?.();
   try {
     clip?.pause();
   } catch {
