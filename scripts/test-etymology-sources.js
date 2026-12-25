@@ -63,4 +63,55 @@ const named = groupYoudaoEtymologies({
 assert.equal(named.map((g) => g.body).join(' | '), 'From French café, coffee house. | A row that names no word stays.');
 assert.ok(sameHeadword('café', 'cafe') && sameHeadword('Paris', 'paris') && sameHeadword("don’t", "don't"));
 assert.ok(!sameHeadword('coverness', 'cover') && !sameHeadword('covers', 'cover') && !sameHeadword('octopi', 'octopus'));
+
+// Etymology template parser (packages/core/src/etymology.ts): la-new, doublet/clipping/back-formation,
+// empty-target {{m|la||Tīnctūra}}, inline {{glossary|noun}}, non-English sections, and PIE dedup.
+{
+  const etySource = fs.readFileSync(path.join(__dirname, '../packages/core/src/etymology.ts'), 'utf8');
+  const etyMod = { exports: {} };
+  vm.runInNewContext(ts.transpileModule(etySource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText, { module: etyMod, exports: etyMod.exports });
+  const { buildEtymology, languageName } = etyMod.exports;
+
+  assert.equal(languageName('la-new'), 'New Latin', 'la-new maps to New Latin (typo fixed)');
+
+  const tinctEty = buildEtymology(`==English==
+===Etymology===
+{{root|en|ine-pro|*teng-}}
+From {{inh|en|enm|tincture}}, from {{der|en|la||Tīnctūra}}, {{glossary|noun}} of action from {{m|la|tingō|t=to dye}}, from {{der|en|ine-pro|*teng-|t=to soak}}.
+{{doublet|en|tainture|teinture|tinctura}}.
+{{clipping|en|mathematics}}.
+{{back-formation|en|editor}}.
+`);
+  assert.ok(tinctEty, 'parsed English etymology');
+  assert.match(tinctEty.text, /Latin Tīnctūra/, '{{m|la||Tīnctūra}} / {{der|en|la||Tīnctūra}} falls back to alt term');
+  assert.match(tinctEty.text, /\bnoun of action\b/, '{{glossary|noun}} renders its display text');
+  assert.match(tinctEty.text, /Doublet of tainture, teinture, tinctura/, '{{doublet}} renders all terms with commas');
+  assert.match(tinctEty.text, /Clipping of mathematics/, '{{clipping}} reads term from positional[1]');
+  assert.match(tinctEty.text, /Back-formation from editor/, '{{back-formation}} reads term from positional[1]');
+  const pieNodes = tinctEty.chain.filter((l) => l.languageCode === 'ine-pro' && l.term === '*teng-');
+  assert.equal(pieNodes.length, 1, 'repeated PIE *teng- node is deduplicated');
+  assert.equal(pieNodes[0].gloss, 'to soak', 'deduplicated PIE node preserves gloss');
+
+  const mEmpty = buildEtymology(`==English==\n===Etymology===\nFrom {{m|la||Tīnctūra}}.\n`);
+  assert.match(mEmpty.text, /Latin Tīnctūra/, '{{m|la||Tīnctūra}} falls back to positional[2]');
+
+  // Non-English language section support.
+  const multiLang = `==English==
+===Etymology===
+From {{bor|en|fr|bonjour}}.
+==French==
+===Etymology===
+From {{af|fr|bon|jour}}.
+==Latin==
+===Etymology===
+From {{der|la|itc-pro|*tengō}}.
+`;
+  const frEty = buildEtymology(multiLang, 'fr');
+  assert.ok(frEty && /bon \+ jour/.test(frEty.text) && !/French bonjour/.test(frEty.text), 'French section etymology extracted');
+  const laEty = buildEtymology(multiLang, 'la');
+  assert.ok(laEty && /Proto-Italic \*tengō/.test(laEty.text), 'Latin section etymology extracted');
+}
+
 console.log('Etymology source grouping passed: authors, languages, full-text deduplication, serialization and rows about another word.');

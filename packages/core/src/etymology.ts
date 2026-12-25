@@ -63,7 +63,7 @@ export const LANGUAGE_NAMES: Record<string, string> = {
   ang: 'Old English', enm: 'Middle English', sco: 'Scots',
   fro: 'Old French', frm: 'Middle French', xno: 'Anglo-Norman', pro: 'Old Occitan',
   la: 'Latin', 'la-cla': 'Classical Latin', 'la-lat': 'Late Latin',
-  'la-med': 'Medieval Latin', 'la-新': 'New Latin', 'la-vul': 'Vulgar Latin',
+  'la-med': 'Medieval Latin', 'la-new': 'New Latin', 'la-vul': 'Vulgar Latin',
   ML: 'Medieval Latin', LL: 'Late Latin', NL: 'New Latin', VL: 'Vulgar Latin',
   grc: 'Ancient Greek', gkm: 'Byzantine Greek',
   goh: 'Old High German', gmh: 'Middle High German', gml: 'Middle Low German',
@@ -108,7 +108,7 @@ const RELATION_BY_TEMPLATE: Record<string, EtymologyRelation> = {
   der: 'derived', 'der+': 'derived', derived: 'derived', uder: 'derived',
   cal: 'calque', calque: 'calque', clq: 'calque',
   root: 'root',
-  cog: 'cognate', cognate: 'cognate', noncog: 'cognate',
+  cog: 'cognate', cognate: 'cognate', noncog: 'cognate', ncog: 'cognate', nc: 'cognate',
   af: 'affix', affix: 'affix', com: 'affix', compound: 'affix',
   suf: 'affix', suffix: 'affix', pre: 'affix', prefix: 'affix',
   con: 'affix', confix: 'affix', surf: 'affix',
@@ -116,13 +116,14 @@ const RELATION_BY_TEMPLATE: Record<string, EtymologyRelation> = {
   clipping: 'clipping', clip: 'clipping',
   'back-form': 'back-formation', bf: 'back-formation', 'back-formation': 'back-formation',
   blend: 'blend',
-  m: 'mention', mention: 'mention', l: 'mention', link: 'mention'
+  m: 'mention', 'm+': 'mention', 'm-self': 'mention', 'm-lite': 'mention', mention: 'mention',
+  l: 'mention', 'l-lite': 'mention', link: 'mention'
 };
 
 /** Templates whose first parameter is the *target* language, not the source. */
 const TARGET_FIRST = new Set<EtymologyRelation>([
   'inherited', 'borrowed', 'learned borrowing', 'semi-learned borrowing',
-  'derived', 'calque', 'root', 'doublet', 'affix', 'clipping', 'back-formation', 'blend'
+  'derived', 'calque', 'root', 'affix', 'blend'
 ]);
 
 const RELATION_PREFIX: Partial<Record<EtymologyRelation, string>> = {
@@ -277,9 +278,29 @@ export function templateToLink(t: RawTemplate): EtymologyLink | null {
     return { relation, languageCode: t.positional[0], language: languageName(t.positional[0]), parts };
   }
 
+  if (relation === 'doublet') {
+    const parts = t.positional
+      .slice(1)
+      .map((p) => p.replace(/<[^>]*>/g, '').trim())
+      .filter((p) => p && p !== '-');
+    if (parts.length === 0) return null;
+    return {
+      relation,
+      languageCode: t.positional[0],
+      language: languageName(t.positional[0]),
+      term: parts[0],
+      parts,
+    };
+  }
+
   const usesTargetFirst = TARGET_FIRST.has(relation);
   const languageCode = usesTargetFirst ? t.positional[1] : t.positional[0];
-  const term = usesTargetFirst ? t.positional[2] : t.positional[1];
+  const rawTerm = usesTargetFirst ? t.positional[2] : t.positional[1];
+  const altTerm = t.named.alt || (usesTargetFirst ? t.positional[3] : t.positional[2]);
+  const stripMod = (s?: string) => (s || '').replace(/<[a-z]+:[^>]*>/gi, '').trim();
+  const primary = stripMod(rawTerm);
+  const fallback = stripMod(altTerm);
+  const term = primary === '-' ? undefined : primary || (fallback && fallback !== '-' ? fallback : undefined);
   const gloss = glossOf(t, usesTargetFirst ? 4 : 3);
 
   if (!languageCode && !term) return null;
@@ -288,7 +309,7 @@ export function templateToLink(t: RawTemplate): EtymologyLink | null {
     relation,
     languageCode,
     language: languageName(languageCode),
-    term: term && term !== '-' ? term : undefined,
+    term,
     gloss: gloss || undefined
   };
 }
@@ -338,8 +359,15 @@ export function etymonTemplateLinks(t: RawTemplate): EtymologyLink[] {
 
 function renderLink(link: EtymologyLink, withPrefix: boolean): string {
   if (link.relation === 'affix' || link.relation === 'blend') {
-    const joined = (link.parts || []).join(link.relation === 'blend' ? ' + ' : ' + ');
+    const joined = (link.parts || []).join(' + ');
     return withPrefix && link.relation === 'blend' ? `blend of ${joined}` : joined;
+  }
+
+  if (link.relation === 'doublet') {
+    const items = (link.parts && link.parts.length ? link.parts : link.term ? [link.term] : []).filter(Boolean);
+    if (!items.length) return '';
+    const joined = items.join(', ');
+    return withPrefix ? `doublet of ${joined}` : joined;
   }
 
   const pieces: string[] = [];
@@ -347,7 +375,8 @@ function renderLink(link: EtymologyLink, withPrefix: boolean): string {
     const prefix = RELATION_PREFIX[link.relation];
     if (prefix) pieces.push(prefix);
   }
-  if (link.language) pieces.push(link.language);
+  const sameLangFormation = link.relation === 'clipping' || link.relation === 'back-formation';
+  if (link.language && !sameLangFormation) pieces.push(link.language);
   if (link.term) pieces.push(link.term);
 
   let rendered = pieces.join(' ').trim();
@@ -370,20 +399,23 @@ export function extractLanguageSection(wikitext: string, language = 'English'): 
   return next === -1 ? wikitext.slice(start) : wikitext.slice(start, start + match[0].length + next);
 }
 
-/**
- * Isolates the English entry, then every Etymology section beneath it
- * (including numbered "Etymology 1" / "Etymology 2" variants).
- */
-export function extractEnglishEtymologySections(wikitext: string): string[] {
-  if (!wikitext) return [];
+function resolveSectionLanguage(language?: string): string {
+  const raw = String(language || '').trim();
+  if (!raw || raw.toLowerCase() === 'auto') return 'English';
+  const low = raw.toLowerCase();
+  if (low === 'en' || low === 'english') return 'English';
+  return LANGUAGE_NAMES[low] || LANGUAGE_NAMES[low.split('-')[0]] || raw;
+}
 
-  let scope = wikitext;
-  const englishStart = wikitext.search(/^==\s*English\s*==\s*$/m);
-  if (englishStart !== -1) {
-    const rest = wikitext.slice(englishStart + 1);
-    const nextLanguage = rest.search(/^==\s*[^=\n]+\s*==\s*$/m);
-    scope = nextLanguage === -1 ? wikitext.slice(englishStart) : wikitext.slice(englishStart, englishStart + 1 + nextLanguage);
-  }
+/**
+ * Isolates a language entry (e.g. `==English==`, `==French==`, `==Latin==`), then every
+ * Etymology section beneath it (including numbered "Etymology 1" / "Etymology 2" variants).
+ */
+export function extractLanguageEtymologySections(wikitext: string, language = 'English'): string[] {
+  if (!wikitext) return [];
+  const sectionName = resolveSectionLanguage(language);
+  const scope = extractLanguageSection(wikitext, sectionName);
+  if (!scope) return [];
 
   const sections: string[] = [];
   const heading = /^(={3,})\s*Etymology(?:\s+\d+)?\s*\1\s*$/gim;
@@ -403,6 +435,14 @@ export function extractEnglishEtymologySections(wikitext: string): string[] {
 }
 
 /**
+ * Isolates the English entry, then every Etymology section beneath it
+ * (including numbered "Etymology 1" / "Etymology 2" variants).
+ */
+export function extractEnglishEtymologySections(wikitext: string): string[] {
+  return extractLanguageEtymologySections(wikitext, 'English');
+}
+
+/**
  * Templates that render their own connective wording ("Doublet of x"), as
  * opposed to ones the surrounding prose introduces ("From {{inh|...}}").
  */
@@ -414,6 +454,70 @@ const SELF_PREFIXED_TEMPLATES = new Set([
 
 /** `{{root}}` is a categorization template and renders nothing on the page. */
 const INVISIBLE_TEMPLATES = new Set(['root']);
+
+/** Common inline text templates in etymology prose that carry display wording. */
+function inlineTemplateText(t: RawTemplate): string {
+  const p = t.positional;
+  switch (t.name) {
+    case 'glossary':
+    case 'lg':
+      return p[1] || p[0] || '';
+    case 'w':
+    case 'pedlink':
+      return t.named.alt || p[1] || p[0] || '';
+    case 'lang':
+      return p[1] || '';
+    case 'gloss':
+    case 'gl':
+      return p[0] ? `(“${p[0]}”)` : '';
+    case 'lit':
+    case 'literally':
+      return p[0] ? `literally “${p[0]}”` : '';
+    case 'q':
+    case 'qual':
+    case 'qualifier':
+    case 'i':
+    case 'sense':
+    case 's': {
+      const items = p.filter(Boolean);
+      return items.length ? `(${items.join(', ')})` : '';
+    }
+    case 'etyl':
+      return languageName(p[0]) || '';
+    case 'cap':
+    case 'ucf': {
+      const hasLang = p.length >= 2 && (p[0] === 'en' || languageName(p[0]) !== p[0]);
+      const term = hasLang ? t.named.alt || p[2] || p[1] || '' : t.named.alt || p[1] || p[0] || '';
+      return term ? term.charAt(0).toUpperCase() + term.slice(1) : '';
+    }
+    case 'vern':
+    case 'taxlink':
+    case 'taxfmt':
+      return t.named.alt || p[0] || '';
+    case 'unk':
+    case 'unknown':
+      return t.named.title || 'unknown origin';
+    case 'onomatopoeic':
+    case 'onom':
+      return 'onomatopoeic';
+    case 'circa':
+    case 'c.':
+      return p[0] ? `c. ${p[0]}` : 'c.';
+    case 'n-g':
+    case 'ng':
+    case 'non-gloss':
+    case 'non-gloss definition':
+    case 'smallcaps':
+    case 'sc':
+    case 'nowrap':
+    case 'nobr':
+    case 'em':
+    case 'strong':
+      return p[0] || '';
+    default:
+      return '';
+  }
+}
 
 /** Replaces templates and wiki markup with readable inline text. */
 function renderSectionText(section: string): string {
@@ -427,6 +531,8 @@ function renderSectionText(section: string): string {
     } else if (t.name === 'etymon' || t.name === 'ety') {
       const links = etymonTemplateLinks(t).filter((l) => l.relation !== 'root');
       replacement = links.map((l, i) => (i ? 'from ' : 'From ') + renderLink(l, false)).join(', ');
+    } else if (!INVISIBLE_TEMPLATES.has(t.name)) {
+      replacement = inlineTemplateText(t);
     }
     out = out.split(t.source).join(replacement);
   }
@@ -458,8 +564,8 @@ const CHAIN_RELATIONS = new Set<EtymologyRelation>([
   'derived', 'calque', 'root'
 ]);
 
-export function buildEtymology(wikitext: string): ParsedEtymology | undefined {
-  const sections = extractEnglishEtymologySections(wikitext);
+export function buildEtymology(wikitext: string, language?: string): ParsedEtymology | undefined {
+  const sections = extractLanguageEtymologySections(wikitext, language || 'English');
   if (sections.length === 0) return undefined;
 
   const chain: EtymologyLink[] = [];
@@ -486,9 +592,24 @@ export function buildEtymology(wikitext: string): ParsedEtymology | undefined {
   if (!body && chain.length === 0) return undefined;
 
   // {{root}} sits at the top of a section but names the oldest ancestor, so it
-  // goes to the far end of the newest-first chain.
+  // goes to the far end of the newest-first chain. Deduplicate repeated nodes
+  // (e.g. both {{root|en|ine-pro|*teng-}} and {{der|en|ine-pro|*teng-|t=to soak}}).
   const ordered = [...chain.filter((l) => l.relation !== 'root'), ...chain.filter((l) => l.relation === 'root')];
-  chain.splice(0, chain.length, ...ordered);
+  const deduped: EtymologyLink[] = [];
+  const seenNodes = new Map<string, number>();
+  for (const link of ordered) {
+    const lang = (link.languageCode || link.language || '').toLowerCase().trim();
+    const term = (link.term || '').normalize('NFC').toLowerCase().replace(/^[*]+/, '*').trim();
+    const key = term ? `${lang}|${term}` : '';
+    if (key && seenNodes.has(key)) {
+      const idx = seenNodes.get(key)!;
+      if (!deduped[idx].gloss && link.gloss) deduped[idx] = { ...deduped[idx], gloss: link.gloss };
+      continue;
+    }
+    if (key) seenNodes.set(key, deduped.length);
+    deduped.push(link);
+  }
+  chain.splice(0, chain.length, ...deduped);
 
   // The chain is returned structured and drawn oldest-first by the UI, so the
   // prose no longer opens with a reversed "English ← …" line repeating it.

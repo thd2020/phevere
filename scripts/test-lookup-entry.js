@@ -399,6 +399,17 @@ configureCore({ ...coreConfig, lookupCache: { get: () => null, set: () => {} } }
   assert.ok(alch, 'sub-sense under dropped umbrella heading stays');
   assert.deepEqual(plain(alch.labels), ['obsolete', 'alchemy'], 'sub-sense inherits status label from parent heading');
 
+  // Latin headwords with macrons (e.g. "tīnctūra") fall back automatically to the macron-stripped page ("tinctura").
+  rest.tinctura = {
+    la: [{ partOfSpeech: 'Noun', language: 'Latin', definitions: [{ definition: 'a dyeing, tinting' }] }],
+  };
+  const latinMacron = await new DictionaryService().lookup('tīnctūra', 'en', ['Wiktionary'], { skipEtymology: true, sourceLanguage: 'la' });
+  assert.ok(
+    latinMacron.definitions.some((d) => /dyeing/i.test(d.meaning)),
+    'macron-marked Latin lookup tīnctūra falls back to tinctura definitions',
+  );
+  assert.equal(latinMacron.detectedLanguage, 'la');
+
   // Built-in offline Easter egg for "phevere" regardless of letter case.
   configureCore({
     ...coreConfig,

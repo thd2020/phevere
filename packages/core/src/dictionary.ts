@@ -1494,7 +1494,30 @@ export class DictionaryService extends BaseService {
       return lemmaHit;
     }
 
-    const firstResult = surfaceHit || lemmaHit;
+    // Automatic diacritic/macron fallback (e.g. Latin "tīnctūra" -> "tinctura", phrases with macrons)
+    // when neither surface nor lemma candidates produced real definitions.
+    const stripped = stripDiacritics(query.trimmed);
+    const strippedLower = foldLatinHeadword(stripped);
+    const alreadyTried = new Set([...surface, ...lemma]);
+    const diacriticFallbacks = [stripped, strippedLower].filter((c, i, arr) => c && c !== query.trimmed && arr.indexOf(c) === i && !alreadyTried.has(c));
+    let diacriticHit: DictionaryResult | null = null;
+    if (diacriticFallbacks.length) {
+      diacriticHit = await this.lookupCandidateList(
+        diacriticFallbacks,
+        query,
+        targetLanguage,
+        detectedLanguage,
+        enabledSources,
+        holder,
+        own,
+        true,
+      );
+      if (diacriticHit && this.hasRealDefinitions(diacriticHit)) {
+        return diacriticHit;
+      }
+    }
+
+    const firstResult = surfaceHit || lemmaHit || diacriticHit;
 
     // Nothing resolved. Keep the translation we already have and attach
     // spelling suggestions so the popup can offer a way forward.
@@ -2972,9 +2995,14 @@ export class DictionaryService extends BaseService {
       schedule();
     });
     for (const p of auxPromises) void p.then(schedule);
+    const etyLang =
+      entryLangs?.find((l) => l.current)?.code ||
+      wikiActualLang ||
+      fallbackLang ||
+      sourceLanguage;
     const etymologyDone = (skipEtymology
       ? Promise.resolve(undefined)
-      : this.fetchEtymologyFromMultipleSources(text, bucketWord, markMiss).catch((error: unknown): undefined => {
+      : this.fetchEtymologyFromMultipleSources(text, bucketWord, markMiss, etyLang).catch((error: unknown): undefined => {
           console.warn('[ETY] multi-source etymology skipped', error);
           return undefined;
         })
@@ -2989,11 +3017,13 @@ export class DictionaryService extends BaseService {
     });
 
     const cleanEty = this.cleanWordForEtymology(text);
+    const etyLangCode = (etyLang || '').toLowerCase().split('-')[0];
+    const wiktEtyKey = etyLangCode && etyLangCode !== 'en' && etyLangCode !== 'auto' ? `${cleanEty}@${etyLangCode}` : cleanEty;
     const oxfordEtyOn = !!(this.oxfordAppId && this.oxfordAppKey);
     const allEtyCached =
       skipEtymology ||
       !cleanEty ||
-      (this.hasFreshSource('ety-wiktionary', cleanEty, bucketWord) &&
+      (this.hasFreshSource('ety-wiktionary', wiktEtyKey, bucketWord) &&
         this.hasFreshSource('ety-etymonline', cleanEty, bucketWord) &&
         this.hasFreshSource('ety-youdao', cleanEty, bucketWord) &&
         (!oxfordEtyOn || this.hasFreshSource('ety-oxford', cleanEty, bucketWord)));
@@ -3472,6 +3502,14 @@ export class DictionaryService extends BaseService {
           response = await this.wiktionaryDefinitions(capitalised);
           if (response) wikiPageTitle = capitalised;
         }
+        if (!response) {
+          // Latin/Old English headwords with macrons (e.g. "tīnctūra") live on Wiktionary without macrons ("tinctura").
+          const stripped = stripDiacritics(term);
+          if (stripped && stripped !== term) {
+            response = await this.wiktionaryDefinitions(stripped);
+            if (response) wikiPageTitle = stripped;
+          }
+        }
       }
       // A word Wiktionary has no page for (a 404) is an answer, not an outage: it must not count
       // towards skipping Wiktionary, or a stray non-word leaves every lookup without it for minutes.
@@ -3589,7 +3627,7 @@ export class DictionaryService extends BaseService {
         const wtRes = wikiPageTitle !== term ? await fetchWikitext(wikiPageTitle) : await wikiTextPromise;
         const wikitext = wtRes.text;
         if (!etymology && wikitext) {
-          etymology = this.extractEtymologyFromWikitext(wikitext);
+          etymology = this.extractEtymologyFromWikitext(wikitext, shownKey);
         }
 
         const pronunciations = mergePronunciations(
@@ -4173,11 +4211,14 @@ export class DictionaryService extends BaseService {
     text: string,
     bucketWord?: string,
     onMiss?: () => void,
+    language?: string,
   ): Promise<EtymologyResult | undefined> {
     const labeled: string[] = [];
     let chain: EtymologyLink[] | undefined;
     const cleanWord = this.cleanWordForEtymology(text);
     const cacheKey = cleanWord || text;
+    const langCode = (language || '').toLowerCase().split('-')[0];
+    const wiktKey = langCode && langCode !== 'en' && langCode !== 'auto' ? `${cacheKey}@${langCode}` : cacheKey;
     const bucket = bucketWord || cacheKey;
 
     // Per-source budgets: a 502 on Etymonline must not discard Wiktionary/Youdao.
@@ -4185,8 +4226,8 @@ export class DictionaryService extends BaseService {
     const [wiktWrapped, etymonlineWrapped, youdaoWrapped, oxfordWrapped] = await Promise.all([
       this.cachedSource(
         'ety-wiktionary',
-        cacheKey,
-        () => withBudget(this.fetchEtymologyFromWikitext(text), 4500, [], 1, 'ety.wiktionary'),
+        wiktKey,
+        () => withBudget(this.fetchEtymologyFromWikitext(text, language), 4500, [], 1, 'ety.wiktionary'),
         (d) => !!(d && d.text),
         bucket,
         onMiss,
@@ -4528,24 +4569,35 @@ export class DictionaryService extends BaseService {
    * Fetches and parses raw Wiktionary wikitext for etymology
    */
   private async fetchEtymologyFromWikitext(
-    text: string
+    text: string,
+    language?: string,
   ): Promise<{ text: string; chain?: EtymologyLink[] } | undefined> {
     const cleanWord = this.cleanWordForEtymology(text);
     if (!cleanWord) return undefined;
 
-    const { text: wikitext, failed } = await this.getWiktionaryWikitextWithStatus(cleanWord);
+    let { text: wikitext, failed } = await this.getWiktionaryWikitextWithStatus(cleanWord);
     if (failed) {
       throw new DictionaryError(`Wiktionary wikitext failed for "${cleanWord}"`, 'NETWORK', true);
+    }
+    if (!wikitext) {
+      const stripped = stripDiacritics(cleanWord);
+      if (stripped && stripped !== cleanWord) {
+        const alt = await this.getWiktionaryWikitextWithStatus(stripped);
+        if (alt.failed) {
+          throw new DictionaryError(`Wiktionary wikitext failed for "${stripped}"`, 'NETWORK', true);
+        }
+        wikitext = alt.text;
+      }
     }
     if (!wikitext) {
       return undefined;
     }
 
-    return this.parseEtymology(wikitext);
+    return this.parseEtymology(wikitext, language);
   }
 
-  private extractEtymologyFromWikitext(wikitext: string): string | undefined {
-    return this.parseEtymology(wikitext)?.text;
+  private extractEtymologyFromWikitext(wikitext: string, language?: string): string | undefined {
+    return this.parseEtymology(wikitext, language)?.text;
   }
 
   /**
@@ -4553,9 +4605,9 @@ export class DictionaryService extends BaseService {
    * renders {{inh}}/{{bor}}/{{der}}/{{root}} into an ancestry chain. Falls back
    * to the older regex scraper when the templates yield nothing.
    */
-  private parseEtymology(wikitext: string): { text: string; chain?: EtymologyLink[] } | undefined {
+  private parseEtymology(wikitext: string, language?: string): { text: string; chain?: EtymologyLink[] } | undefined {
     try {
-      const parsed = buildEtymology(wikitext);
+      const parsed = buildEtymology(wikitext, language);
       if (parsed && (parsed.text.length >= 10 || parsed.chain.length > 0)) {
         return { text: parsed.text, chain: parsed.chain.length > 0 ? parsed.chain : undefined };
       }
@@ -4563,6 +4615,8 @@ export class DictionaryService extends BaseService {
       console.warn('Structured etymology parse failed, falling back:', error);
     }
 
+    const langCode = (language || '').toLowerCase().split('-')[0];
+    if (langCode && langCode !== 'en' && langCode !== 'auto') return undefined;
     const legacy = this.extractEtymologyFromWikitextLegacy(wikitext);
     return legacy ? { text: legacy } : undefined;
   }
@@ -5881,6 +5935,11 @@ function withoutFormOf(page: any): any {
       .filter((e: any) => e.definitions.length);
   }
   return out;
+}
+
+/** Strip combining diacritics/macrons ("tīnctūra" -> "tinctura") for Wiktionary page fallback. */
+function stripDiacritics(word: string): string {
+  return String(word || '').normalize('NFD').replace(/\p{M}/gu, '').normalize('NFC');
 }
 
 /** "Paris", "May": a word typed with a capital, not an acronym ("USA") or a word in capitals. */
