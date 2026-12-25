@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.14] - 2026-12-26
+
+### Changed
+
+- Overhauled word meaning sorting (2026-12-26): rebuilt the offline WordNet 3.1 frequency table using cleaned content-token matching, excluded obsolete/archaic/proper-noun senses from leading, blended live Datamuse part-of-speech and gloss ranking ahead of 1961 SemCor tag-count noise, and aligned cross-source reading-order bands so everyday senses rank first.
+
+### Fixed
+
+- IPA badges playing human clips instead of their own transcription (2026-12-26): clicking an IPA badge (such as UK `/ˈfɹaɪə/` vs US `/ˈfɹaɪɚ/` on `friar`) now always synthesizes that chip's exact IPA via the neural or mechanical IPA engine, while the toolbar speaker keeps playing human recordings; regional Wiktionary accent labels such as `Southern England` now map accurately to UK without stamping onto US chips.
+- Lowercase lookups losing English badge and senses (2026-12-26): words whose English Wiktionary entry lives on a capitalised page while the lowercase page holds only foreign entries (such as `sufi` → `Sufi`) now reliably merge and retain their English badge and senses across reloads, cached entries, and language switches.
+- Translation pane displaying English when set to Chinese (2026-12-26): switching to the Translation tab with an explicit target language (such as `Chinese`) no longer renders a stale auto-target preload from the Lexicon tab and fetches the chosen target language immediately.
+- Android and iOS crashes when installing multiple offline dictionary packs (2026-12-26): moved offline dictionary packs out of the in-memory `phevere.sqlite` notebook into a dedicated on-disk `offline.sqlite` store streamed in small batches, preventing out-of-memory crashes during large imports (such as CC-CEDICT + English + FreeDict) and on subsequent app launches; existing packs inside `phevere.sqlite` are migrated and compacted automatically on startup without losing saved words.
+
 ## [4.3.13] - 2026-12-25
 
 ### Added
