@@ -97,7 +97,9 @@ function packagerIgnore(file) {
   const normalized = posix(file);
   const { platform, arch } = targetPlatformArch();
 
-  if (normalized === '/.webpack' || normalized.startsWith('/.webpack/')) return false;
+  if (normalized === '/.webpack' || normalized.startsWith('/.webpack/')) {
+    return normalized.endsWith('.map');
+  }
 
   // Must keep the folder itself or packager never visits children (asar ends up
   // with an empty node_modules from webpack's afterCopy mkdir).

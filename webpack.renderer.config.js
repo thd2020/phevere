@@ -23,11 +23,17 @@ rendererRules.push({
   type: 'asset/resource',
 });
 
+const isProduction =
+  process.env.NODE_ENV === 'production' ||
+  Boolean(process.env.PHEVERE_PACK_PLATFORM || process.env.PHEVERE_PACK_ARCH) ||
+  process.argv.some((arg) => arg === 'package' || arg === 'make' || arg === 'publish');
+
 const rendererConfig = {
   // Do NOT set a global `entry` here. Forge's Webpack plugin supplies
   // per-window entries (main_window, popup_window, …). A leftover
   // `entry: './src/renderer.ts'` can be merged into the popup bundle and
   // inject main-window CSS/JS into the lookup toolstrip.
+  ...(isProduction ? { devtool: false } : {}),
   module: {
     rules: rendererRules,
   },

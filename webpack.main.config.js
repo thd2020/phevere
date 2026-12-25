@@ -16,12 +16,18 @@ class CopyLocalDbWorkerPlugin {
   }
 }
 
+const isProduction =
+  process.env.NODE_ENV === 'production' ||
+  Boolean(process.env.PHEVERE_PACK_PLATFORM || process.env.PHEVERE_PACK_ARCH) ||
+  process.argv.some((arg) => arg === 'package' || arg === 'make' || arg === 'publish');
+
 const mainConfig = {
   /**
    * This is the main entry point for your application, it's the first file
    * that runs in the main process.
    */
   entry: './src/index.ts',
+  ...(isProduction ? { devtool: false } : {}),
   // Put your normal webpack config below here
   module: {
     rules,
