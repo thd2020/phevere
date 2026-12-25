@@ -36,10 +36,12 @@ const REPAIR_BATCH = 20;
 const AUXILIARY_STATUS_KEYS = /^(?:translation|tatoeba|etymology|ety[-_]|cmu|phraseFrequency)$/i;
 
 /** `refresh`: look the word up even though its row is full, to bring the row up to date. */
-type Job = { lemma: string; attempts: number; refresh?: boolean; kind?: 'vocab' | 'book'; repair?: boolean };
+type Job = { lemma: string; sourceLang?: string; attempts: number; refresh?: boolean; kind?: 'vocab' | 'book'; repair?: boolean };
 
 const queue: Job[] = [];
 const queued = new Set<string>();
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
+const exhausted = new Set<string>();
 const repairAttempted = new Set<string>();
 let repairHadNetworkFailure = false;
 let repairRunning = false;
@@ -52,8 +54,14 @@ function keyOf(lemma: string): string {
   return lemma.trim().toLowerCase();
 }
 
-function jobKey(lemma: string, kind: 'vocab' | 'book' = 'vocab'): string {
-  return `${kind}:${keyOf(lemma)}`;
+function normLang(lang?: string): string {
+  const s = String(lang || '').trim().toLowerCase().split('-')[0];
+  return s && s !== 'auto' ? s : '';
+}
+
+function jobKey(lemma: string, kind: 'vocab' | 'book' = 'vocab', sourceLang?: string): string {
+  const lang = kind === 'vocab' ? normLang(sourceLang) : '';
+  return lang ? `${kind}:${keyOf(lemma)}|${lang}` : `${kind}:${keyOf(lemma)}`;
 }
 
 function hasPendingExpectedSources(result: DictionaryResult | null | undefined): boolean {
@@ -166,19 +174,32 @@ export async function applyDictionaryResultToNotebook(
     ? await vocabStore.refreshFromLookup(lemmaCandidates(result, extraLemma), payload)
     : await vocabStore.fillEmptyDefinitions(lemmaCandidates(result, extraLemma), payload);
   if (filled) {
-    cancelVocabEnrich(filled.lemma);
-    for (const lemma of lemmaCandidates(result, extraLemma)) cancelVocabEnrich(lemma);
+    cancelVocabEnrich(filled.lemma, filled.sourceLang);
+    for (const lemma of lemmaCandidates(result, extraLemma)) cancelVocabEnrich(lemma, payload.sourceLang);
     notifyVocabUpdated(filled);
   }
   return filled;
 }
 
-export function cancelVocabEnrich(lemma: string): void {
+export function cancelVocabEnrich(lemma: string, sourceLang?: string): void {
   const key = keyOf(lemma);
   if (!key) return;
-  queued.delete(jobKey(lemma, 'vocab'));
+  const lang = normLang(sourceLang);
+  const matchesKey = (k: string) =>
+    lang ? k === `vocab:${key}|${lang}` || k === `vocab:${key}` : k === `vocab:${key}` || k.startsWith(`vocab:${key}|`);
+  for (const k of [...queued]) {
+    if (matchesKey(k)) queued.delete(k);
+  }
+  for (const [k, timer] of [...timers.entries()]) {
+    if (matchesKey(k)) {
+      clearTimeout(timer);
+      timers.delete(k);
+    }
+  }
   for (let i = queue.length - 1; i >= 0; i--) {
-    if ((queue[i].kind || 'vocab') === 'vocab' && keyOf(queue[i].lemma) === key) queue.splice(i, 1);
+    const q = queue[i];
+    if ((q.kind || 'vocab') !== 'vocab' || keyOf(q.lemma) !== key) continue;
+    if (!lang || !normLang(q.sourceLang) || normLang(q.sourceLang) === lang) queue.splice(i, 1);
   }
 }
 
@@ -187,49 +208,61 @@ export function stopVocabEnricher(): void {
     clearInterval(scanTimer);
     scanTimer = null;
   }
+  for (const timer of timers.values()) clearTimeout(timer);
+  timers.clear();
   queued.clear();
+  exhausted.clear();
   queue.length = 0;
+  started = false;
 }
 
 /** Words looked up again this run to refresh their rows, so opening a row twice asks once. */
 const refreshed = new Set<string>();
 
-/**
- * Looks a saved word up again in the background when its row is opened in Words, so a row saved
- * from an early result, or before a dictionary was installed, comes to match the lookup. Usually a
- * cache hit; once per word per run.
- */
-export function refreshVocabEntry(lemma: string): void {
-  const trimmed = (lemma || '').trim();
-  const key = keyOf(trimmed);
-  const qk = jobKey(trimmed, 'vocab');
-  if (!trimmed || trimmed.length > 80 || refreshed.has(key) || queued.has(qk)) return;
-  refreshed.add(key);
-  queued.add(qk);
-  queue.push({ lemma: trimmed, attempts: 0, refresh: true, kind: 'vocab' });
-  void pump();
-}
-
-export function enqueueVocabEnrich(lemma: string, delayMs = SAVE_GRACE_MS): void {
-  const trimmed = (lemma || '').trim();
-  if (!trimmed || trimmed.length > 80) return;
-  const qk = jobKey(trimmed, 'vocab');
+function scheduleJob(job: Job, delayMs: number): void {
+  const qk = jobKey(job.lemma, job.kind || 'vocab', job.sourceLang);
   if (queued.has(qk)) return;
   queued.add(qk);
-  const job: Job = { lemma: trimmed, attempts: 0, kind: 'vocab' };
   if (delayMs > 0) {
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      timers.delete(qk);
       if (!queued.has(qk)) return;
       queue.push(job);
       void pump();
     }, delayMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    timers.set(qk, timer);
   } else {
     queue.push(job);
     void pump();
   }
 }
 
-async function lookupSettledResult(lemma: string): Promise<DictionaryResult | null> {
+/**
+ * Looks a saved word up again in the background when its row is opened in Words, so a row saved
+ * from an early result, or before a dictionary was installed, comes to match the lookup. Usually a
+ * cache hit; once per word per run.
+ */
+export function refreshVocabEntry(lemma: string, sourceLang?: string): void {
+  const trimmed = (lemma || '').trim();
+  const qk = jobKey(trimmed, 'vocab', sourceLang);
+  if (!trimmed || trimmed.length > 80 || refreshed.has(qk) || queued.has(qk)) return;
+  refreshed.add(qk);
+  exhausted.delete(qk);
+  scheduleJob({ lemma: trimmed, sourceLang: normLang(sourceLang) || undefined, attempts: 0, refresh: true, kind: 'vocab' }, 0);
+}
+
+export function enqueueVocabEnrich(lemma: string, delayMs = SAVE_GRACE_MS, sourceLang?: string): void {
+  const trimmed = (lemma || '').trim();
+  if (!trimmed || trimmed.length > 80) return;
+  const lang = normLang(sourceLang) || undefined;
+  const qk = jobKey(trimmed, 'vocab', lang);
+  if (queued.has(qk)) return;
+  exhausted.delete(qk);
+  scheduleJob({ lemma: trimmed, sourceLang: lang, attempts: 0, kind: 'vocab' }, delayMs);
+}
+
+async function lookupSettledResult(lemma: string, sourceLang?: string): Promise<DictionaryResult | null> {
   let latest: DictionaryResult | null = null;
   let resolveSettled: ((r: DictionaryResult) => void) | null = null;
   const settledPromise = new Promise<DictionaryResult>((resolve) => {
@@ -242,8 +275,10 @@ async function lookupSettledResult(lemma: string): Promise<DictionaryResult | nu
       resolveSettled = null;
     }
   };
+  const lang = normLang(sourceLang);
   const initial = await dictionaryService.lookup(lemma, 'auto', undefined, {
     skipEtymology: true,
+    ...(lang ? { sourceLanguage: lang } : {}),
     onUpdate,
   });
   if (!initial) return latest;
@@ -297,17 +332,18 @@ async function enrichOne(job: Job): Promise<boolean> {
     return true;
   }
 
-  const existing = await vocabStore.findByLemma(job.lemma);
+  const existing = await vocabStore.findByLemma(job.lemma, job.sourceLang);
   if (!existing) return true;
   const hasDef = !!(existing.definition && existing.definition.trim());
   const hasReading = !!(existing.reading && existing.reading.trim());
   if (hasDef && hasReading && !job.refresh) return true;
 
-  const result = await lookupSettledResult(job.lemma);
+  const lang = normLang(existing.sourceLang || job.sourceLang) || undefined;
+  const result = await lookupSettledResult(job.lemma, lang);
   const settled = lookupSettled(result);
   if (job.repair && !settled) {
     repairHadNetworkFailure = true;
-    repairAttempted.delete(jobKey(job.lemma, 'vocab'));
+    repairAttempted.delete(jobKey(job.lemma, 'vocab', job.sourceLang));
     return false;
   }
   const filled = await applyDictionaryResultToNotebook(result, job.lemma);
@@ -315,7 +351,7 @@ async function enrichOne(job: Job): Promise<boolean> {
     console.log(job.repair ? 'Repaired notebook row' : 'Filled notebook row', { lemma: filled.lemma, ipa: !!filled.reading });
     return true;
   }
-  const still = await vocabStore.findByLemma(job.lemma);
+  const still = await vocabStore.findByLemma(job.lemma, lang);
   if (hasDef) return true;
   return !!(still && still.definition && still.definition.trim());
 }
@@ -329,7 +365,8 @@ async function pump(): Promise<void> {
       const job = queue.shift();
       if (!job) break;
       const kind = job.kind || 'vocab';
-      queued.delete(jobKey(job.lemma, kind));
+      const qk = jobKey(job.lemma, kind, job.sourceLang);
+      queued.delete(qk);
       if (job.repair) {
         ranRepair = true;
         repairInFlight = true;
@@ -340,17 +377,21 @@ async function pump(): Promise<void> {
       } catch (err) {
         if (job.repair) {
           repairHadNetworkFailure = true;
-          repairAttempted.delete(jobKey(job.lemma, kind));
+          repairAttempted.delete(qk);
         }
-        console.warn('Background notebook lookup failed', { lemma: job.lemma, err: String(err) });
+        console.warn('Background notebook lookup failed', { lemma: job.lemma, sourceLang: job.sourceLang, err: String(err) });
       } finally {
         if (job.repair) repairInFlight = false;
       }
-      if (!ok && !job.repair && job.attempts + 1 < MAX_ATTEMPTS) {
-        job.attempts += 1;
-        const wait = backoffMs(job.attempts);
-        console.log('Retry notebook fill later', { lemma: job.lemma, attempt: job.attempts, wait });
-        setTimeout(() => enqueueVocabEnrich(job.lemma, 0), wait);
+      if (!ok && !job.repair) {
+        if (job.attempts + 1 < MAX_ATTEMPTS) {
+          job.attempts += 1;
+          const wait = backoffMs(job.attempts);
+          console.log('Retry notebook fill later', { lemma: job.lemma, sourceLang: job.sourceLang, attempt: job.attempts, wait });
+          scheduleJob(job, wait);
+        } else {
+          exhausted.add(qk);
+        }
       }
       if (queue.length) await sleep(BETWEEN_JOBS_MS);
     }
@@ -376,15 +417,15 @@ export async function scanCorruptedForRepair(): Promise<void> {
     const done = await db.queryOne(`SELECT value FROM sync_state WHERE key = ?`, [REPAIR_STATE_KEY]);
     if (done) return;
     const corruptedVocab = (await listCorruptedVocab(100_000)).filter(
-      (r) => r.lemma && r.lemma.trim().length <= 80 && !repairAttempted.has(jobKey(r.lemma, 'vocab')),
+      (r) => r.lemma && r.lemma.trim().length <= 80 && !repairAttempted.has(jobKey(r.lemma, 'vocab', r.sourceLang)),
     );
     const corruptedBooks = (await listCorruptedBookWords(100_000)).filter(
       (r) => r.lemma && r.lemma.trim().length <= 80 && !repairAttempted.has(jobKey(r.lemma, 'book')),
     );
-    const batch: Array<{ lemma: string; kind: 'vocab' | 'book' }> = [];
+    const batch: Array<{ lemma: string; sourceLang?: string; kind: 'vocab' | 'book' }> = [];
     for (const r of corruptedVocab) {
       if (batch.length >= REPAIR_BATCH) break;
-      batch.push({ lemma: r.lemma.trim(), kind: 'vocab' });
+      batch.push({ lemma: r.lemma.trim(), sourceLang: normLang(r.sourceLang) || undefined, kind: 'vocab' });
     }
     for (const r of corruptedBooks) {
       if (batch.length >= REPAIR_BATCH) break;
@@ -398,11 +439,11 @@ export async function scanCorruptedForRepair(): Promise<void> {
     }
     repairHadNetworkFailure = false;
     for (const item of batch) {
-      const qk = jobKey(item.lemma, item.kind);
+      const qk = jobKey(item.lemma, item.kind, item.sourceLang);
       repairAttempted.add(qk);
       if (queued.has(qk)) continue;
       queued.add(qk);
-      queue.push({ lemma: item.lemma, attempts: 0, refresh: true, kind: item.kind, repair: true });
+      queue.push({ lemma: item.lemma, sourceLang: item.sourceLang, attempts: 0, refresh: true, kind: item.kind, repair: true });
     }
     void pump();
   } catch (err) {
@@ -415,11 +456,15 @@ export async function scanCorruptedForRepair(): Promise<void> {
 export async function scanEmptyVocabForEnrich(): Promise<void> {
   try {
     const rows = await vocabStore.listEmptyDefinitions(80);
-    for (const row of rows) enqueueVocabEnrich(row.lemma, 0);
+    for (const row of rows) {
+      if (!exhausted.has(jobKey(row.lemma, 'vocab', row.sourceLang))) enqueueVocabEnrich(row.lemma, 0, row.sourceLang);
+    }
     if (!ipaScanDone) {
       ipaScanDone = true;
       const missingIpa = await vocabStore.listEmptyReadings(80);
-      for (const row of missingIpa) enqueueVocabEnrich(row.lemma, 0);
+      for (const row of missingIpa) {
+        if (!exhausted.has(jobKey(row.lemma, 'vocab', row.sourceLang))) enqueueVocabEnrich(row.lemma, 0, row.sourceLang);
+      }
     }
     await scanCorruptedForRepair();
   } catch (err) {
