@@ -25,6 +25,12 @@ def releaseSigning = ['ANDROID_KEYSTORE_PATH', 'ANDROID_KEYSTORE_PASSWORD',
     [(it): providers.environmentVariable(it).orNull]
 }
 
+// Release APKs ship universal ARM (arm64-v8a + armeabi-v7a) to stay ~41 MiB while preserving
+// seamless auto-updates for existing installs. Pass -PincludeX86=true for x86_64 emulator tests.
+def includeX86 = providers.gradleProperty('includeX86')
+    .map { it.equalsIgnoreCase('true') }
+    .getOrElse(false)
+
 android {
     namespace "com.phevere.app"
     compileSdk rootProject.ext.compileSdkVersion
@@ -37,6 +43,9 @@ android {
         versionCode commitCount.isInteger() ? commitCount.toInteger() : 1
         versionName mobilePackage.version
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            abiFilters.addAll(includeX86 ? ['arm64-v8a', 'armeabi-v7a', 'x86_64'] : ['arm64-v8a', 'armeabi-v7a'])
+        }
         externalNativeBuild {
             cmake {
                 // Same switches as espeak-ng's own Android build.
@@ -56,6 +65,10 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     sourceSets.main.assets.srcDir "${buildDir}/generated/speech-v2/assets"
+    androidResources {
+        // Keep Android library strings only for Phevere's 10 UI locales.
+        localeFilters.addAll(['en', 'zh-rCN', 'zh-rTW', 'ja', 'ko', 'es', 'fr', 'de', 'ru', 'pt-rBR'])
+    }
     signingConfigs {
         release {
             storeFile releaseSigning.ANDROID_KEYSTORE_PATH ? file(releaseSigning.ANDROID_KEYSTORE_PATH) : null
@@ -71,15 +84,24 @@ android {
     packaging {
         jniLibs {
             pickFirsts += ['**/libonnxruntime.so']
+            // Dead C/C++ API libraries from sherpa-onnx AAR; libsherpa-onnx-jni.so links only libonnxruntime.so.
+            excludes += ['**/libsherpa-onnx-c-api.so', '**/libsherpa-onnx-cxx-api.so']
+            // Deflate ARM .so libraries in the APK while preserving NDK r28 16 KB ELF LOAD alignment.
+            useLegacyPackaging = true
         }
     }
     buildTypes {
         debug {
             versionNameSuffix "-dev.${commitCount ?: 0}" + (commitSha ? "+${commitSha}" : '')
+            // Keep x86_64 in debug builds so CI (ci.yml) and local x86_64 emulators work without extra flags.
+            ndk {
+                abiFilters.addAll(['arm64-v8a', 'armeabi-v7a', 'x86_64'])
+            }
         }
         release {
             signingConfig signingConfigs.release
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
@@ -136,6 +158,7 @@ def distDir = file("${rootProject.projectDir}/../dist")
 tasks.register('syncWebAssets', Copy) {
     from distDir
     into "${projectDir}/src/main/assets/www"
+    exclude '**/*.map'
     onlyIf { distDir.exists() }
 }
 preBuild.dependsOn syncWebAssets
