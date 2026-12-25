@@ -462,8 +462,9 @@ export function stripCrossLemmaSenses<T extends MergeableDefinition>(
 /**
  * Within each part of speech that has senses of its own, "plural of saving" and other form-of
  * senses come after them, as learner dictionaries give "savings" its money sense first and
- * leave the relation to a note. Every sense keeps a place its part of speech held, so the parts
- * of speech stay in their order, and one made only of form-of senses is left as it is.
+ * leave the relation to a note. A part of speech made solely of form-of pointers (such as the
+ * "verb: simple past and past participle of paginate" section on "paginated") also moves after
+ * parts of speech that carry definitions of their own, while keeping relative order within each tier.
  */
 export function formOfSensesLast<T extends MergeableDefinition>(defs: T[], isFormOf: (meaning: string) => boolean): T[] {
   const list = [...(defs || [])];
@@ -473,18 +474,24 @@ export function formOfSensesLast<T extends MergeableDefinition>(defs: T[], isFor
     if (!slots.has(pos)) slots.set(pos, []);
     slots.get(pos)!.push(i);
   });
+  // A Wiktionary sub-heading ("from leave:") is not a sense of its own.
+  const heading = (d: T) => /:\s*$/.test(String(d.meaning || '').replace(/<[^>]+>/g, ' ').trim());
+  const substantivePos = new Set<string>();
   const out = [...list];
-  for (const at of slots.values()) {
+  for (const [pos, at] of slots.entries()) {
     const members = at.map((i) => list[i]);
     const formOf = members.filter((d) => isFormOf(d.meaning));
     const own = members.filter((d) => !isFormOf(d.meaning));
-    // A Wiktionary sub-heading ("from leave:") is not a sense of its own.
-    const heading = (d: T) => /:\s*$/.test(String(d.meaning || '').replace(/<[^>]+>/g, ' ').trim());
+    if (own.some((d) => !heading(d))) substantivePos.add(pos);
     if (!formOf.length || !own.some((d) => !heading(d))) continue;
     const ordered = [...own, ...formOf];
     at.forEach((i, k) => (out[i] = ordered[k]));
   }
-  return out;
+  if (!substantivePos.size || substantivePos.size === slots.size) return out;
+  return [
+    ...out.filter((d) => substantivePos.has(canonicalPos(d.partOfSpeech))),
+    ...out.filter((d) => !substantivePos.has(canonicalPos(d.partOfSpeech))),
+  ];
 }
 
 /** Free Dictionary / Wiktionary native order first (common-reading), then other packs. */

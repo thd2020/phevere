@@ -109,7 +109,8 @@ export type GlossSense = string | { meaning: string; partOfSpeech?: string };
 
 /**
  * The lemma when every non-minor one of `senses` (Wiktionary's, as text or HTML) is a form of it
- * (allowing at most one own sense in another part of speech when parts of speech are supplied);
+ * (allowing at most one own sense in another part of speech when parts of speech are supplied,
+ * except for participial adjectives like "paginated" or "rested" which keep their adjective entry);
  * null when any sense has a meaning of its own or the senses name more than one lemma.
  */
 export function formOfLemmaFromGlosses(senses: GlossSense[], word = ''): string | null {
@@ -138,7 +139,8 @@ export function formOfLemmaFromGlosses(senses: GlossSense[], word = ''): string 
   if (!lemma || lemma.toLowerCase() === word.trim().toLowerCase()) return null;
   const own = rest.filter((s) => !isRestatement(s.text, [word, lemma]));
   if (!own.length) return lemma;
-  if (own.length === 1 && own[0].pos && formPos.size > 0 && !formPos.has(own[0].pos)) return lemma;
+  const isParticipialAdj = formPos.has('verb') && (own[0].pos === 'adj' || own[0].pos === 'adjective');
+  if (own.length === 1 && own[0].pos && formPos.size > 0 && !formPos.has(own[0].pos) && !isParticipialAdj) return lemma;
   return null;
 }
 
@@ -313,9 +315,13 @@ export function readFormOf(jsonl: string, word: string, lang = 'en'): FormOfRead
       // "had" forming the past perfect is a use of have its own entry describes.
       !tagsOf(s).includes('auxiliary'),
   );
-  // One sense of its own in another part of speech is allowed (the verb "mice", the adjective
-  // "oxen"); one in the same part of speech is a meaning the form adds ("bacteria" as a strain).
-  if (!own.length || (own.length === 1 && !formPos.has(own[0].pos))) return { lemmas, groups, plural, labels, ipa };
+  // One sense of its own in another part of speech is allowed for unrelated homographs (the verb
+  // "mice", the adjective "oxen"), but a verb participle with a standalone non-minor adjective
+  // entry ("paginated", "encrypted", "rested") stays on its own page so its adjective sense is not lost.
+  const isParticipialAdj = formPos.has('verb') && (own[0]?.pos === 'adj' || own[0]?.pos === 'adjective');
+  if (!own.length || (own.length === 1 && !formPos.has(own[0].pos) && !isParticipialAdj)) {
+    return { lemmas, groups, plural, labels, ipa };
+  }
   return none;
 }
 

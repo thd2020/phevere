@@ -290,14 +290,19 @@ assert.match(didYouMeanHtml({ metadata: { suggestions: ['governess', 'governesse
   // Forms of one word open as that word.
   const forms = {
     gleaned: 'glean', vicissitudes: 'vicissitude', paparazzi: 'paparazzo', idiosyncracy: 'idiosyncrasy', went: 'go',
-    children: 'child', geese: 'goose', mice: 'mouse', oxen: 'ox', ran: 'run', taught: 'teach', rested: 'rest', men: 'man',
+    children: 'child', geese: 'goose', mice: 'mouse', oxen: 'ox', ran: 'run', taught: 'teach', men: 'man',
     teeth: 'tooth', is: 'be', was: 'be', were: 'be', been: 'be', had: 'have',
   };
   for (const [w, lemma] of Object.entries(forms)) assert.equal(await opens(w), lemma, `${w} opens ${lemma}`);
-  // Words with meanings of their own stay.
-  for (const w of ['glasses', 'data', 'arms', 'news', 'savings', 'axes', 'bacteria', 'ironed', 'glean', 'paparazzo', 'vicissitude', 'child', 'go', 'be']) {
+  // Words with meanings of their own stay (including participial adjectives like "rested").
+  for (const w of ['glasses', 'data', 'arms', 'news', 'savings', 'axes', 'bacteria', 'ironed', 'rested', 'glean', 'paparazzo', 'vicissitude', 'child', 'go', 'be']) {
     assert.equal(await opens(w), null, `${w} is a word in its own right`);
   }
+  const paginatedKaikki = [
+    JSON.stringify({ lang_code: 'en', word: 'paginated', pos: 'verb', senses: [{ tags: ['form-of', 'participle', 'past'], form_of: [{ word: 'paginate' }], glosses: ['simple past and past participle of paginate'] }] }),
+    JSON.stringify({ lang_code: 'en', word: 'paginated', pos: 'adj', senses: [{ tags: ['not-comparable'], glosses: ['(of text) Whose pages have been numbered'] }] }),
+  ].join('\n');
+  assert.deepEqual(fo.formOfLemmasFromKaikki(paginatedKaikki, 'paginated'), [], 'participial adjective "paginated" stays itself');
   await assert.rejects(fo.resolveFormOf(http, 'nosuchword'), 'no page is no answer, so the caller falls back');
 
   // Wiktionary's REST senses as text, the fallback.
@@ -327,8 +332,30 @@ assert.match(didYouMeanHtml({ metadata: { suggestions: ['governess', 'governesse
       ],
       'pledged',
     ),
-    'pledge',
-    'one own sense in another POS does not block a form redirect',
+    null,
+    'participial adjective stays itself so its adjective sense is not lost',
+  );
+  assert.equal(
+    fo.formOfLemmaFromGlosses(
+      [
+        { partOfSpeech: 'Verb', meaning: 'simple past and past participle of paginate' },
+        { partOfSpeech: 'Adjective', meaning: '(of text) Whose pages have been numbered.' },
+      ],
+      'paginated',
+    ),
+    null,
+    'paginated keeps its adjective sense',
+  );
+  assert.equal(
+    fo.formOfLemmaFromGlosses(
+      [
+        { partOfSpeech: 'Noun', meaning: 'plural of ox' },
+        { partOfSpeech: 'Adjective', meaning: 'Of, relating to, or resembling an ox; oxlike.' },
+      ],
+      'oxen',
+    ),
+    'ox',
+    'one unrelated own sense in another POS on a noun plural does not block redirect',
   );
   assert.equal(
     fo.formOfLemmaFromGlosses(
