@@ -5,6 +5,7 @@
   "description": "Platform-agnostic lookup, merge, and vocabulary logic for Phevere",
   "main": "src/index.ts",
   "types": "src/index.ts",
+  "sideEffects": ["*.css"],
   "exports": {
     ".": "./src/index.ts"
   },

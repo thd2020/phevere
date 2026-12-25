@@ -127,6 +127,21 @@ function verifyDir(appRoot, platform, arch) {
     }
   }
 
+  if (platform === 'win32') {
+    const ortDir = path.dirname(binding);
+    for (const dll of ['DirectML.dll', 'dxcompiler.dll', 'dxil.dll']) {
+      const p = path.join(ortDir, dll);
+      if (exists(p)) fail(`Unused DirectML GPU DLL must not ship in packaged Windows app: ${p}`);
+    }
+  }
+
+  if (exists(path.join(unpacked, 'sql.js'))) {
+    fail('node_modules/sql.js must not be unpacked (only resources/sql-asm.js is shipped)');
+  }
+  if (exists(path.join(res, 'sql-wasm.wasm'))) {
+    fail('Unused resources/sql-wasm.wasm must not ship in packaged desktop app');
+  }
+
   if (platform === 'darwin') {
     const nodes = walkFiles(unpackedRoot).filter((p) => p.endsWith('.node'));
     if (!nodes.length) fail(`No .node files under ${unpackedRoot} (AX / OCR / koffi)`);

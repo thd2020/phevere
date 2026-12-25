@@ -12,6 +12,9 @@ const zlib = require('node:zlib');
 const esbuild = require('esbuild');
 const tar = require('tar-stream');
 const { makeOcrPack } = require('./make-ocr-pack');
+const { packagerIgnore } = require('./packager-ignore');
+const { usesSharp, onnxBindingRel } = require('./ocr-pack-layout');
+const { verifyDir } = require('./verify-ocr-pack');
 const manifest = require('../src/services/ocr-pack-manifest.json');
 
 const root = path.join(__dirname, '..');
@@ -137,8 +140,82 @@ function npmStyleTarball(tamper = false) {
   assert.equal(ocr.findOcrPackRoot(), legacy);
   assert.equal(ocr.getOcrPackState().installed, true);
 
+  // Desktop packaging diet: no sharp/@img, no DirectML DLLs, no .webpack maps,
+  // no unpacked sql.js, no koffi C++ sources or opencv-js TS sources.
+  for (const plat of ['win32', 'darwin', 'linux']) {
+    assert.equal(usesSharp(plat), false, `nativeImage replaces sharp on ${plat}`);
+  }
+  const prevPlat = process.env.PHEVERE_PACK_PLATFORM;
+  const prevArch = process.env.PHEVERE_PACK_ARCH;
+  try {
+    process.env.PHEVERE_PACK_PLATFORM = 'win32';
+    process.env.PHEVERE_PACK_ARCH = 'x64';
+    assert.equal(packagerIgnore('/.webpack'), false);
+    assert.equal(packagerIgnore('/.webpack/main/index.js'), false);
+    assert.equal(packagerIgnore('/.webpack/main/index.js.map'), true);
+    assert.equal(packagerIgnore('/.webpack/renderer/main_window/index.js.map'), true);
+    assert.equal(packagerIgnore('/node_modules/sharp/lib/index.js'), true);
+    assert.equal(packagerIgnore('/node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64.node'), true);
+    assert.equal(packagerIgnore('/node_modules/@gutenye/ocr-node/build/index.js'), true);
+    assert.equal(packagerIgnore('/node_modules/@gutenye/ocr-common/build/index.js'), false);
+    assert.equal(packagerIgnore('/node_modules/@gutenye/ocr-models/node.js'), false);
+    assert.equal(packagerIgnore('/node_modules/@gutenye/ocr-models/assets/ch_PP-OCRv4_det_infer.onnx'), true);
+    assert.equal(packagerIgnore('/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.dll'), false);
+    assert.equal(packagerIgnore('/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime_binding.node'), false);
+    assert.equal(packagerIgnore('/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/DirectML.dll'), true);
+    assert.equal(packagerIgnore('/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/dxcompiler.dll'), true);
+    assert.equal(packagerIgnore('/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/dxil.dll'), true);
+    assert.equal(packagerIgnore('/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/onnxruntime.dll'), true);
+    assert.equal(packagerIgnore('/node_modules/sql.js/dist/sql-asm-debug.js'), true);
+    assert.equal(packagerIgnore('/node_modules/koffi/index.js'), false);
+    assert.equal(packagerIgnore('/node_modules/koffi/build/koffi/win32_x64/koffi.node'), false);
+    assert.equal(packagerIgnore('/node_modules/koffi/build/koffi/darwin_arm64/koffi.node'), true);
+    assert.equal(packagerIgnore('/node_modules/koffi/src/koffi/src/ffi.cc'), true);
+    assert.equal(packagerIgnore('/node_modules/koffi/vendor/libffi/README.md'), true);
+    assert.equal(packagerIgnore('/node_modules/koffi/lib/native/base/base.cc'), true);
+    assert.equal(packagerIgnore('/node_modules/koffi/doc/index.md'), true);
+    assert.equal(packagerIgnore('/node_modules/koffi/test/test.js'), true);
+    assert.equal(packagerIgnore('/node_modules/@techstark/opencv-js/dist/opencv.js'), false);
+    assert.equal(packagerIgnore('/node_modules/@techstark/opencv-js/src/types/opencv/Mat.ts'), true);
+    assert.equal(packagerIgnore('/node_modules/@techstark/opencv-js/dist/src/index.d.ts'), true);
+
+    // verifyDir accepts a clean win32/x64 layout and rejects DirectML, sharp, or unpacked sql.js.
+    const appDir = path.join(work, 'phevere-win32-x64');
+    const appUnpacked = path.join(appDir, 'resources', 'app.asar.unpacked', 'node_modules');
+    const writeMock = (rel) => {
+      const p = path.join(appUnpacked, rel);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, 'ok');
+      return p;
+    };
+    const binding = writeMock(onnxBindingRel('win32', 'x64'));
+    writeMock(path.join('@gutenye', 'ocr-common', 'build', 'index.js'));
+    writeMock(path.join('@gutenye', 'ocr-models', 'node.js'));
+    verifyDir(appDir, 'win32', 'x64');
+
+    const dml = path.join(path.dirname(binding), 'DirectML.dll');
+    fs.writeFileSync(dml, 'gpu');
+    assert.throws(() => verifyDir(appDir, 'win32', 'x64'), /DirectML/);
+    fs.rmSync(dml, { force: true });
+
+    const sharpDir = path.join(appUnpacked, 'sharp');
+    fs.mkdirSync(sharpDir, { recursive: true });
+    assert.throws(() => verifyDir(appDir, 'win32', 'x64'), /sharp/);
+    fs.rmSync(sharpDir, { recursive: true, force: true });
+
+    const sqlDir = path.join(appUnpacked, 'sql.js');
+    fs.mkdirSync(sqlDir, { recursive: true });
+    assert.throws(() => verifyDir(appDir, 'win32', 'x64'), /sql\.js/);
+    fs.rmSync(sqlDir, { recursive: true, force: true });
+  } finally {
+    if (prevPlat === undefined) delete process.env.PHEVERE_PACK_PLATFORM;
+    else process.env.PHEVERE_PACK_PLATFORM = prevPlat;
+    if (prevArch === undefined) delete process.env.PHEVERE_PACK_ARCH;
+    else process.env.PHEVERE_PACK_ARCH = prevArch;
+  }
+
   fs.rmSync(work, { recursive: true, force: true });
-  console.log('PASS: OCR pack build, ordered sources, checksum rejection, npm fallback, cleanup and legacy folder.');
+  console.log('PASS: OCR pack build, ordered sources, checksum rejection, npm fallback, cleanup, legacy folder, and desktop packaging diet checks.');
 })().catch((err) => {
   fs.rmSync(work, { recursive: true, force: true });
   console.error(err);

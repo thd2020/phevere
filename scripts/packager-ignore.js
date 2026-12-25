@@ -105,16 +105,32 @@ function packagerIgnore(file) {
     if (/^\/node_modules\/@gutenye\/ocr-models\/assets(\/|$)/.test(normalized)) return true;
 
     const bin = normalized.match(
-      /^\/node_modules\/onnxruntime-node\/bin\/napi-v6\/([^/]+)\/([^/]+)/
+      /^\/node_modules\/onnxruntime-node\/bin\/napi-v6\/([^/]+)\/([^/]+)(?:\/(.*))?/
     );
     if (bin) {
-      const [, plat, pkgArch] = bin;
-      return plat !== platform || pkgArch !== arch;
+      const [, plat, pkgArch, rest] = bin;
+      if (plat !== platform || pkgArch !== arch) return true;
+      // CPU execution provider only; DirectML GPU DLLs are delay-loaded and unused.
+      if (plat === 'win32' && rest && /^(DirectML|dxcompiler|dxil)\.dll$/i.test(rest)) {
+        return true;
+      }
+      return false;
     }
+
+    // koffi ships C++ sources, vendor headers, docs & tests alongside prebuilt koffi.node.
+    if (/^\/node_modules\/koffi\/(?:src|vendor|lib|doc|test)(?:\/|$)/.test(normalized)) return true;
 
     const koffiPlat = normalized.match(/^\/node_modules\/koffi\/build\/koffi\/([^/]+)/);
     if (koffiPlat) {
       return koffiPlat[1] !== `${platform}_${arch}`;
+    }
+
+    // @techstark/opencv-js runtime entry is dist/opencv.js; drop TS sources, types, maps & patches.
+    if (
+      /^\/node_modules\/@techstark\/opencv-js\/(?:src|dist\/src)(?:\/|$)/.test(normalized) ||
+      /^\/node_modules\/@techstark\/opencv-js\/.*\.(?:d\.ts|ts|map|patch)$/i.test(normalized)
+    ) {
+      return true;
     }
 
     return false;

@@ -19,6 +19,10 @@ function loadSqlInit() {
   if (asmFile && fs.existsSync(asmFile)) {
     return require(asmFile);
   }
+  const packagedAsm = process.resourcesPath ? path.join(process.resourcesPath, 'sql-asm.js') : '';
+  if (packagedAsm && fs.existsSync(packagedAsm)) {
+    return require(packagedAsm);
+  }
   try {
     return require('sql.js/dist/sql-asm.js');
   } catch {

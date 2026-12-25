@@ -13,7 +13,6 @@ const OCR_SEED_PACKAGES = [
   '@gutenye/ocr-common',
   '@gutenye/ocr-models',
   'koffi',
-  'sql.js',
 ];
 
 const OCR_MODEL_FILES = [
