@@ -265,7 +265,7 @@ export default {
   'notebook.learn.page.progress': 'Progress',
 
   // The Words views switcher (notebook-views.ts)
-  'notebook.view.label': 'Notebook view',
+  'notebook.view.label': 'Words view',
   /** Words as a list. */
   'notebook.view.list': 'List',
   /** Words grouped by shared roots and affixes. */

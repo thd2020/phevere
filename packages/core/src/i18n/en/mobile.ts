@@ -75,7 +75,7 @@ export default {
   /** Row that asks for Android's notification permission. */
   'mobile.notifications.allow': 'Notifications',
   'mobile.notifications.incoming': 'Incoming lookup',
-  'mobile.notifications.saved': 'Saved to notebook',
+  'mobile.notifications.saved': 'Saved to My words',
   'mobile.notifications.scanFinished': 'Scan finished',
   'mobile.notifications.updates': 'Update ready or available',
   'mobile.notifications.systemSettings': 'System notification settings',
@@ -298,8 +298,8 @@ export default {
   'mobile.import.csv.unterminated': 'Invalid CSV: unterminated quoted field',
   'mobile.import.csv.headers': 'Invalid CSV: expected unique, non-empty headers including lemma',
   'mobile.import.csv.columns': 'Invalid CSV: column count does not match headers in record {record}',
-  'mobile.import.json.notArray': 'JSON notebook must be an array (or { entries: [] })',
-  'mobile.notebook.keptChanging': 'The notebook kept changing while saving',
+  'mobile.import.json.notArray': 'My words JSON must be an array (or { entries: [] })',
+  'mobile.notebook.keptChanging': 'My words kept changing while saving',
 
   // Toasts (app.ts)
   'mobile.toast.savedToMyWords': 'Saved to My words',
@@ -345,7 +345,7 @@ export default {
   /** The account sheet, for screen readers. */
   'mobile.account.sheet': 'Account',
   'mobile.account.deleted': 'Account deleted',
-  'mobile.account.signInNeedsApp': 'Sign-in works in the phevere app, not in a browser preview.',
+  'mobile.account.signInNeedsApp': 'Sign-in works in the Phevere app, not in a browser preview.',
   'mobile.account.signInUnfinished': 'Sign-in did not finish.',
 
   /** The count beside the Dictionaries heading in Settings → Sources: "5 of 9 on". */

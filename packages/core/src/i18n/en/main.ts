@@ -173,7 +173,7 @@ export default {
   'main.update.rollBack': 'Roll back to {version}',
   'main.update.rollBackQuestion': 'Replace Phevere {from} with {to}?',
   'main.update.rollBackDetail':
-    'Your notebook is copied to the backups folder first and stays in place. {to} may drop details that only {from} records, such as review history, for words it changes. Automatic updates skip {from} until a newer version is published.',
+    'My words is copied to the backups folder first and stays in place. {to} may drop details that only {from} records, such as review history, for words it changes. Automatic updates skip {from} until a newer version is published.',
   'main.update.noInstaller': 'This release has no installer for this computer.',
   'main.update.noChecksum': 'GitHub lists no checksum for {file}, so it was not installed.',
   'main.update.interrupted': 'The download was interrupted. It resumes where it stopped on the next check.',
@@ -203,10 +203,10 @@ export default {
   'main.speech.verifyFailed': 'Download verification failed. Please retry.',
 
   // Account sign-in: the page the browser shows after sign-in, and sign-in errors
-  'main.account.signedIn.title': 'Signed in to phevere',
-  'main.account.signedIn.message': 'You can close this tab and go back to phevere.',
+  'main.account.signedIn.title': 'Signed in to Phevere',
+  'main.account.signedIn.message': 'You can close this tab and go back to Phevere.',
   'main.account.signInFailed.title': 'Sign-in did not finish',
-  'main.account.signInFailed.message': 'Go back to phevere and try again.',
+  'main.account.signInFailed.message': 'Go back to Phevere and try again.',
   'main.account.timedOut': 'Sign-in timed out. Try again.',
   'main.account.cancelled': 'Sign-in cancelled.',
   /** {ports} is a list of network port numbers. */

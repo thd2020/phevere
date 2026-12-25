@@ -24,7 +24,7 @@ export default {
   'popup.tab.etymology': 'Etymology',
   'popup.playPronunciation': 'Play pronunciation',
   'popup.toolbar.searchWeb': 'Search the web',
-  'popup.toolbar.saveToNotebook': 'Save to notebook',
+  'popup.toolbar.saveToNotebook': 'Save to My words',
   'popup.saveToMyWords': 'Save to My words',
   'popup.removeFromMyWords': 'Remove from My words',
   'popup.addToWordBook': 'Add to word book',
@@ -118,7 +118,7 @@ export default {
   'popup.lexicon.section.wordFamily': 'word family',
 
   // Lookup pop-up: My words and word books
-  'popup.save.notebookUnavailable': 'Notebook unavailable',
+  'popup.save.notebookUnavailable': 'My words unavailable',
   'popup.save.nothing': 'Nothing to save',
   'popup.save.saved': 'Saved to My words',
   'popup.save.removed': 'Removed from My words',

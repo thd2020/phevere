@@ -280,8 +280,8 @@ export default {
   'settings.account.synced': 'Synced {time}',
   'settings.account.notSynced': 'Not synced yet',
   'settings.account.syncNow': 'Sync now',
-  'settings.account.deleteWarningPhone': 'Deletes your sync account and its synced notebook from the server. The notebook on this phone stays. Type {target} to confirm.',
-  'settings.account.deleteWarningComputer': 'Deletes your sync account and its synced notebook from the server. The notebook on this computer stays. Type {target} to confirm.',
+  'settings.account.deleteWarningPhone': 'Deletes your sync account and its synced My words from the server. My words on this phone stays. Type {target} to confirm.',
+  'settings.account.deleteWarningComputer': 'Deletes your sync account and its synced My words from the server. My words on this computer stays. Type {target} to confirm.',
   'settings.account.emailField': 'Email or account name',
   /** Button that deletes the account for good. */
   'settings.account.delete': 'Delete account',
@@ -294,8 +294,8 @@ export default {
   'settings.account.error.signedOut': 'You were signed out. Sign in again to keep syncing.',
   'settings.account.error.syncFailed': 'Sync failed.',
   'settings.account.error.cancelled': 'Sign-in was cancelled.',
-  'settings.account.error.server': 'The account server had a problem. phevere will try again later.',
-  'settings.account.error.unreachable': "Couldn't reach the account server. phevere will try again later.",
+  'settings.account.error.server': 'The account server had a problem. Phevere will try again later.',
+  'settings.account.error.unreachable': "Couldn't reach the account server. Phevere will try again later.",
   /** An error sentence followed by the server's error code, as "Sync failed. (invalid_grant)". */
   'settings.account.error.withCode': '{message} ({code})',
   /** An error sentence followed by the system's own message. */
