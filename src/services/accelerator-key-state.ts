@@ -180,6 +180,7 @@ export function keyNameToKeysym(name: string): number | null {
     ']': 0x5d,
     '\\': 0x5c,
     QUOTE: 0x27,
+    "'": 0x27,
     '`': 0x60,
   };
   return named[u] !== undefined ? named[u] : null;
@@ -295,6 +296,7 @@ export function keyNameToVk(name: string): number | null {
     ']': 0xdd,
     '\\': 0xdc,
     QUOTE: 0xde,
+    "'": 0xde,
     '`': 0xc0,
   };
   if (named[u] !== undefined) {
@@ -417,6 +419,7 @@ export function keyNameToCgKeyCode(name: string): number | null {
     ']': 0x1e,
     '\\': 0x2a,
     QUOTE: 0x27,
+    "'": 0x27,
     '`': 0x32,
   };
   return named[u] ?? null;

@@ -165,6 +165,7 @@ class NativeSelectionMonitor {
       this.atspi.stop();
       this.atspi = null;
     }
+    this.callbacks = [];
     if (!this.isRunning) {
       return;
     }
@@ -188,7 +189,7 @@ class NativeSelectionMonitor {
   }
 
   onSelection(callback) {
-    if (typeof callback === 'function') {
+    if (typeof callback === 'function' && !this.callbacks.includes(callback)) {
       this.callbacks.push(callback);
     }
   }

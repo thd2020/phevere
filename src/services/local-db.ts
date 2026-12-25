@@ -129,8 +129,16 @@ function attachWorker(w: Worker): void {
   w.on('exit', (code) => {
     if (code !== 0) {
       console.warn('Local SQLite worker exited', { code });
-      ready = false;
-      worker = null;
+      if (worker === w) {
+        ready = false;
+        worker = null;
+        initPromise = null;
+      }
+      const err = new Error(`Local SQLite worker exited with code ${code}`);
+      for (const waiter of pending.values()) {
+        waiter.reject(err);
+      }
+      pending.clear();
     }
   });
 }
@@ -156,19 +164,36 @@ async function doInit(): Promise<void> {
   attachWorker(w);
 
   await new Promise<void>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('sqlite worker open timed out')), 120000);
+    const cleanup = () => {
+      clearTimeout(t);
+      w.off('message', onMsg);
+      w.off('error', onErr);
+      w.off('exit', onExit);
+    };
+    const t = setTimeout(() => {
+      cleanup();
+      reject(new Error('sqlite worker open timed out'));
+    }, 120000);
     const onMsg = (msg: { type?: string; error?: string }) => {
       if (msg.type === 'ready') {
-        clearTimeout(t);
-        w.off('message', onMsg);
+        cleanup();
         resolve();
       } else if (msg.type === 'fatal') {
-        clearTimeout(t);
-        w.off('message', onMsg);
+        cleanup();
         reject(new Error(msg.error || 'worker fatal'));
       }
     };
+    const onErr = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    const onExit = (code: number) => {
+      cleanup();
+      reject(new Error(`sqlite worker exited with code ${code}`));
+    };
     w.on('message', onMsg);
+    w.on('error', onErr);
+    w.on('exit', onExit);
   });
 
   void importPackagedSeeds().catch((e) => console.warn('seed import skipped', e));

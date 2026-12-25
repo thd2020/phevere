@@ -77,7 +77,7 @@ function brokenBody(buf, cut) {
   });
 }
 
-async function scenario({ digest, mode = 'auto', skipped = null, api = 'ok', sumFile = true, cache = null, drops = 0, leftovers = [] } = {}) {
+async function scenario({ digest, mode = 'auto', skipped = null, api = 'ok', sumFile = true, cache = null, drops = 0, leftovers = [], range416 = false } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'phevere-updater-'));
   if (leftovers.length) {
     fs.mkdirSync(path.join(userData, 'updates'), { recursive: true });
@@ -87,6 +87,7 @@ async function scenario({ digest, mode = 'auto', skipped = null, api = 'ok', sum
   if (cache) fs.writeFileSync(path.join(userData, 'update-releases.json'), JSON.stringify(cache));
   const fetched = [];
   const headers = [];
+  let apiMode = api;
   const electron = {
     app: { isPackaged: false, getPath: () => userData, getVersion: () => '3.0.0', relaunch() {} },
     dialog: { showMessageBox: async () => ({ response: 0 }) },
@@ -100,15 +101,21 @@ async function scenario({ digest, mode = 'auto', skipped = null, api = 'ok', sum
           setHeader() {},
           on(name, fn) { handlers[name] = fn; },
           abort() {},
-          end() { setImmediate(() => handlers.redirect(302, 'HEAD', 'https://github.com/thd2020/phevere/releases/tag/v4.0.0')); },
+          end() {
+            setImmediate(() => {
+              if (apiMode === 'offline') handlers.error(new Error('net::ERR_INTERNET_DISCONNECTED'));
+              else handlers.redirect(302, 'HEAD', 'https://github.com/thd2020/phevere/releases/tag/v4.0.0');
+            });
+          },
         };
       },
       fetch: async (url, init = {}) => {
         fetched.push(url);
         headers.push(init.headers || {});
         if (url.startsWith('https://api.github.com/')) {
-          if (api === 'limited') return new Response('{"message":"API rate limit exceeded"}', { status: 403 });
-          if (api === 'unchanged') return new Response(null, { status: 304 });
+          if (apiMode === 'offline') throw new Error('net::ERR_INTERNET_DISCONNECTED');
+          if (apiMode === 'limited') return new Response('{"message":"API rate limit exceeded"}', { status: 403 });
+          if (apiMode === 'unchanged') return new Response(null, { status: 304 });
           return new Response(JSON.stringify(github({ digest })), { status: 200, headers: { etag: '"abc"' } });
         }
         if (url.endsWith('.sha256')) {
@@ -116,6 +123,10 @@ async function scenario({ digest, mode = 'auto', skipped = null, api = 'ok', sum
 `, { status: 200 }) : new Response('Not Found', { status: 404 });
         }
         const range = /^bytes=(\d+)-$/.exec((init.headers || {}).Range || '');
+        if (range && range416) {
+          range416 = false;
+          return new Response(null, { status: 416 });
+        }
         const from = range ? Number(range[1]) : 0;
         const rest = good.subarray(from);
         if (drops > 0) {
@@ -136,7 +147,7 @@ async function scenario({ digest, mode = 'auto', skipped = null, api = 'ok', sum
     changed: () => {},
     parentWindow: () => null,
   });
-  return { updater, userData, events, fetched, headers };
+  return { updater, userData, events, fetched, headers, setApi: (next) => { apiMode = next; } };
 }
 
 (async () => {
@@ -251,6 +262,29 @@ async function scenario({ digest, mode = 'auto', skipped = null, api = 'ok', sum
     await updater.checkForUpdates(true);
     assert.equal(updater.getUpdateState().rollback, '3.0.0', 'rollback works from the cached list while the API is limited');
     process.env.PHEVERE_UPDATE_VERSION = '3.0.0';
+    fs.rmSync(userData, { recursive: true, force: true });
+  }
+  {
+    // HTTP 416 deletes the stale .part file and retries cleanly from byte 0.
+    const { updater, userData } = await scenario({
+      leftovers: ['Phevere-Setup-4.0.0-x64.exe.part'],
+      range416: true,
+    });
+    await updater.checkForUpdates();
+    assert.equal(updater.getUpdateState().status, 'ready', updater.getUpdateState().error || '');
+    assert.deepEqual(fs.readFileSync(path.join(userData, 'updates', 'Phevere-Setup-4.0.0-x64.exe')), good);
+    fs.rmSync(userData, { recursive: true, force: true });
+  }
+  {
+    // A failed periodic check must not clobber an already-'ready' update.
+    const { updater, userData, events, setApi } = await scenario();
+    await updater.checkForUpdates();
+    assert.equal(updater.getUpdateState().status, 'ready');
+    setApi('offline');
+    await updater.checkForUpdates(false);
+    assert.equal(updater.getUpdateState().status, 'ready', 'periodic failure preserves ready status');
+    await updater.installPendingOnQuit();
+    assert.deepEqual(events.backups, ['3.0.0->4.0.0'], 'ready update still installs on quit after failed periodic check');
     fs.rmSync(userData, { recursive: true, force: true });
   }
 

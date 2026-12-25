@@ -76,7 +76,7 @@ let upToDate = false;
 let progress = 0;
 let lastError: string | null = null;
 let checking: Promise<void> | null = null;
-let downloading: Promise<string> | null = null;
+let downloading: { version: string; promise: Promise<string> } | null = null;
 let notifiedVersion: string | null = null;
 let sessionEnding = false;
 
@@ -268,6 +268,7 @@ async function download(choice: UpdateChoice): Promise<string> {
 }
 
 const DOWNLOAD_ATTEMPTS = 4;
+const FETCH_TIMEOUT_MS = 30_000;
 
 function partSize(part: string): number {
   try {
@@ -283,40 +284,112 @@ async function fetchInto(part: string, url: string, size: number): Promise<void>
   if (size && start >= size) return;
   const headers: Record<string, string> = { 'User-Agent': userAgent() };
   if (start > 0) headers.Range = `bytes=${start}-`;
-  const res = await net.fetch(url, { headers });
-  if (!res.body || (res.status !== 200 && res.status !== 206)) throw new Error(`HTTP ${res.status}`);
-  // 200 means the server ignored the range: start the file again.
-  if (res.status === 200) start = 0;
-  const total = size || start + (Number(res.headers.get('content-length')) || 0) || 1;
-  const out = fs.createWriteStream(part, { flags: start > 0 ? 'a' : 'w' });
-  const reader = res.body.getReader();
-  let received = start;
-  let lastEmit = 0;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const bumpTimeout = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    timer.unref?.();
+  };
+  bumpTimeout();
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!out.write(Buffer.from(value))) await new Promise<void>((r) => out.once('drain', () => r()));
-      received += value.length;
-      progress = Math.min(0.99, received / total);
-      if (Date.now() - lastEmit > 250) {
-        lastEmit = Date.now();
-        emit();
+    const res = await net.fetch(url, { headers, signal: controller.signal });
+    if (res.status === 416) {
+      fs.rmSync(part, { force: true });
+      throw new Error('HTTP 416');
+    }
+    if (!res.body || (res.status !== 200 && res.status !== 206)) throw new Error(`HTTP ${res.status}`);
+    // 200 means the server ignored the range: start the file again.
+    if (res.status === 200) start = 0;
+    const total = size || start + (Number(res.headers.get('content-length')) || 0) || 1;
+    const out = fs.createWriteStream(part, { flags: start > 0 ? 'a' : 'w' });
+    let writeErr: Error | null = null;
+    const onWriteErr = (err: Error) => {
+      if (!writeErr) writeErr = err;
+    };
+    out.on('error', onWriteErr);
+    const reader = res.body.getReader();
+    let received = start;
+    let lastEmit = 0;
+    try {
+      for (;;) {
+        bumpTimeout();
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (writeErr) throw writeErr;
+        if (!out.write(Buffer.from(value))) {
+          await new Promise<void>((resolve, reject) => {
+            if (writeErr) return reject(writeErr);
+            const onDrain = () => {
+              out.off('error', onErr);
+              resolve();
+            };
+            const onErr = (err: Error) => {
+              out.off('drain', onDrain);
+              reject(err);
+            };
+            out.once('drain', onDrain);
+            out.once('error', onErr);
+          });
+        }
+        received += value.length;
+        progress = Math.min(0.99, received / total);
+        if (Date.now() - lastEmit > 250) {
+          lastEmit = Date.now();
+          emit();
+        }
       }
+      await new Promise<void>((resolve, reject) => {
+        if (writeErr) return reject(writeErr);
+        const onFinish = () => {
+          out.off('error', onErr);
+          resolve();
+        };
+        const onErr = (err: Error) => {
+          out.off('finish', onFinish);
+          reject(err);
+        };
+        out.once('finish', onFinish);
+        out.once('error', onErr);
+        out.end();
+      });
+    } catch (err) {
+      if (writeErr) {
+        out.destroy();
+      } else {
+        await new Promise<void>((resolve) => {
+          if (out.destroyed || out.writableEnded) return resolve();
+          const done = () => {
+            out.off('error', done);
+            out.off('close', done);
+            resolve();
+          };
+          out.once('error', done);
+          out.once('close', done);
+          out.end(done);
+        });
+      }
+      throw err;
+    } finally {
+      out.off('error', onWriteErr);
+      await reader.cancel().catch((): undefined => undefined);
+      reader.releaseLock();
     }
   } finally {
-    await new Promise<void>((resolve) => out.end(() => resolve()));
-    reader.releaseLock();
+    if (timer) clearTimeout(timer);
   }
 }
 
 function downloadOnce(choice: UpdateChoice): Promise<string> {
-  if (!downloading) {
-    downloading = download(choice).finally(() => {
-      downloading = null;
-    });
-  }
-  return downloading;
+  const version = choice.release.version;
+  if (downloading?.version === version) return downloading.promise;
+  const prev = downloading?.promise;
+  const start = (): Promise<string> => download(choice);
+  const promise = (prev ? prev.catch((): undefined => undefined).then(start) : start()).finally(() => {
+    if (downloading?.promise === promise) downloading = null;
+  });
+  downloading = { version, promise };
+  return promise;
 }
 
 /** Start the installer for `file`. Returns false on a dev run, which only logs the command. */
@@ -364,12 +437,21 @@ export function checkForUpdates(manual = false): Promise<void> {
   checking = (async () => {
     const prefs = loadUpdatePrefs();
     if (!manual && prefs.mode === 'off') return;
-    if (status !== 'downloading' && status !== 'installing') status = 'checking';
-    lastError = null;
-    emit();
+    const hadReady = status === 'ready' && !!readyFile && !!offered;
+    if (status !== 'downloading' && status !== 'installing' && (!hadReady || manual)) {
+      status = 'checking';
+      lastError = null;
+      emit();
+    }
     try {
       releases = await fetchReleases(installTarget());
     } catch (err) {
+      if (hadReady && !manual) {
+        log.warn('updater', 'periodic check failed; keeping ready update', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
       fail(new Error(t('main.update.unreachable', { reason: err instanceof Error ? err.message : String(err) })));
       return;
     }

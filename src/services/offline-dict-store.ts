@@ -103,6 +103,11 @@ export async function removePack(packId: string): Promise<void> {
   await ensureOfflineReady();
   await runWrite(`DELETE FROM offline_entries WHERE pack_id = ?`, [packId]);
   await runWrite(`DELETE FROM offline_packs WHERE id = ?`, [packId]);
+  try {
+    await runWrite('VACUUM');
+  } catch (err) {
+    console.warn('VACUUM after removePack failed', err);
+  }
 }
 
 export async function lookupOffline(
@@ -268,44 +273,65 @@ function mb(n: number): string {
   return formatNumber(n / (1024 * 1024), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 }
 
+const DOWNLOAD_TIMEOUT_MS = 25_000;
+
 async function downloadBuffer(urls: string[], onProgress?: PackProgressFn): Promise<Buffer> {
   let last = 'no URLs';
   for (const url of urls) {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const bumpTimeout = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
+      timer.unref?.();
+    };
     try {
       console.log('Downloading', url);
-      const response = await net.fetch(url, { headers: { 'User-Agent': UA } });
+      bumpTimeout();
+      const response = await net.fetch(url, { headers: { 'User-Agent': UA }, signal: controller.signal });
       if (!response.ok) {
         last = `HTTP ${response.status} (${url})`;
         continue;
       }
       const total = Number(response.headers.get('content-length')) || 0;
-      if (!onProgress || !response.body) return Buffer.from(await response.arrayBuffer());
+      if (!onProgress || !response.body) {
+        bumpTimeout();
+        return Buffer.from(await response.arrayBuffer());
+      }
       // Read the body in chunks so Settings can show how far the download has got.
       const reader = response.body.getReader();
       const chunks: Uint8Array[] = [];
       let done = 0;
       let lastSent = 0;
       onProgress({ fraction: total ? 0 : null, label: t('main.offline.progress.downloading') });
-      for (;;) {
-        const { done: end, value } = await reader.read();
-        if (end) break;
-        if (!value) continue;
-        chunks.push(value);
-        done += value.length;
-        const now = Date.now();
-        if (now - lastSent > 120) {
-          lastSent = now;
-          onProgress({
-            fraction: total ? Math.min(1, done / total) : null,
-            label: total
-              ? t('main.offline.progress.downloadingOf', { done: mb(done), total: mb(total) })
-              : t('main.offline.progress.downloadingSize', { done: mb(done) }),
-          });
+      try {
+        for (;;) {
+          bumpTimeout();
+          const { done: end, value } = await reader.read();
+          if (end) break;
+          if (!value) continue;
+          chunks.push(value);
+          done += value.length;
+          const now = Date.now();
+          if (now - lastSent > 120) {
+            lastSent = now;
+            onProgress({
+              fraction: total ? Math.min(1, done / total) : null,
+              label: total
+                ? t('main.offline.progress.downloadingOf', { done: mb(done), total: mb(total) })
+                : t('main.offline.progress.downloadingSize', { done: mb(done) }),
+            });
+          }
         }
+      } finally {
+        await reader.cancel().catch((): undefined => undefined);
+        reader.releaseLock();
       }
       return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
     } catch (e) {
       last = `${url}: ${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
   throw new Error(t('main.offline.downloadFailed', { reason: last }));
@@ -458,6 +484,11 @@ async function importFiles(
   }
 }
 
+const inFlightDownloads = new Map<
+  string,
+  { promise: Promise<{ packId: string; count: number }>; listeners: Set<PackProgressFn> }
+>();
+
 /** Download a catalog pack, unpack it to a temp folder and import it. Call only after the user agreed. */
 export async function downloadCatalogPack(
   packId: string,
@@ -465,37 +496,58 @@ export async function downloadCatalogPack(
 ): Promise<{ packId: string; count: number }> {
   const item = getCatalogItem(packId);
   if (!item) throw new Error(`Unknown catalog pack: ${packId}`);
-  const work = mkWork(item.id);
-  try {
-    const buf = await downloadBuffer(item.urls, onProgress);
-    onProgress?.({ fraction: null, label: t('main.offline.progress.unpacking') });
-    let files: string[];
-    if (item.archive === 'plain' || item.archive === 'gz') {
-      const file = path.join(work, 'pack.txt');
-      if (item.archive === 'gz') {
-        const zlib = await import('zlib');
-        fs.writeFileSync(file, await promisify(zlib.gunzip)(buf));
-      } else {
-        fs.writeFileSync(file, buf);
-      }
-      files = [file];
-    } else {
-      const archive = path.join(work, `pack.${item.archive}`);
-      fs.writeFileSync(archive, buf);
-      const dest = path.join(work, 'out');
-      await extractArchive(archive, dest);
-      files = walkFiles(dest, (n) => wantsArchiveMember(item.format, n));
-    }
-    if (!files.length) throw new Error(`${item.name}: the download had no dictionary files`);
-    return await importFiles(
-      { id: item.id, name: item.name, language: item.language, source: item.urls[0] },
-      item.format,
-      files,
-      onProgress,
-    );
-  } finally {
-    rmWork(work);
+  const active = inFlightDownloads.get(item.id);
+  if (active) {
+    if (onProgress) active.listeners.add(onProgress);
+    return active.promise;
   }
+  const listeners = new Set<PackProgressFn>(onProgress ? [onProgress] : []);
+  const emitProgress: PackProgressFn = (p) => {
+    for (const fn of listeners) {
+      try {
+        fn(p);
+      } catch {
+        /* a closed window must not stop the import */
+      }
+    }
+  };
+  const promise = (async () => {
+    const work = mkWork(item.id);
+    try {
+      const buf = await downloadBuffer(item.urls, emitProgress);
+      emitProgress({ fraction: null, label: t('main.offline.progress.unpacking') });
+      let files: string[];
+      if (item.archive === 'plain' || item.archive === 'gz') {
+        const file = path.join(work, 'pack.txt');
+        if (item.archive === 'gz') {
+          const zlib = await import('zlib');
+          fs.writeFileSync(file, await promisify(zlib.gunzip)(buf));
+        } else {
+          fs.writeFileSync(file, buf);
+        }
+        files = [file];
+      } else {
+        const archive = path.join(work, `pack.${item.archive}`);
+        fs.writeFileSync(archive, buf);
+        const dest = path.join(work, 'out');
+        await extractArchive(archive, dest);
+        files = walkFiles(dest, (n) => wantsArchiveMember(item.format, n));
+      }
+      if (!files.length) throw new Error(`${item.name}: the download had no dictionary files`);
+      return await importFiles(
+        { id: item.id, name: item.name, language: item.language, source: item.urls[0] },
+        item.format,
+        files,
+        emitProgress,
+      );
+    } finally {
+      rmWork(work);
+    }
+  })().finally(() => {
+    inFlightDownloads.delete(item.id);
+  });
+  inFlightDownloads.set(item.id, { promise, listeners });
+  return promise;
 }
 
 /** Kept for the `offline-download-cedict` IPC channel. */

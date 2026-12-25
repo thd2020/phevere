@@ -85,7 +85,7 @@ function anchorOnScreen(x: number, y: number, space: ScreenCoordSpace) {
     dip = screen.getCursorScreenPoint();
   }
 
-  const display = screen.getDisplayNearestPoint(dip);
+  let display = screen.getDisplayNearestPoint(dip);
   const { x: wx, y: wy, width: ww, height: wh } = display.workArea;
 
   if (
@@ -95,6 +95,7 @@ function anchorOnScreen(x: number, y: number, space: ScreenCoordSpace) {
     dip.y > wy + wh + 50
   ) {
     dip = screen.getCursorScreenPoint();
+    display = screen.getDisplayNearestPoint(dip);
   }
   return { dip, display };
 }

@@ -97,6 +97,11 @@ class AddonBackedNativeSelectionService implements NativeSelectionService {
     }
   }
 
+  private readonly onAddonSelection = (payload: { text: string; x: number; y: number; space?: string }): void => {
+    const { text, x, y, space } = payload || { text: '', x: 0, y: 0 };
+    this.handleSelection(text, 'native', x, y, space);
+  };
+
   async start(): Promise<void> {
     if (this.isRunning) {
       console.log('[NATIVE-SERVICE] Already running');
@@ -107,10 +112,7 @@ class AddonBackedNativeSelectionService implements NativeSelectionService {
       throw new Error(this.missingAddonMessage);
     }
 
-    this.nativeAddon.onSelection((payload: { text: string; x: number; y: number; space?: string }) => {
-      const { text, x, y, space } = payload || { text: '', x: 0, y: 0 };
-      this.handleSelection(text, 'native', x, y, space);
-    });
+    this.nativeAddon.onSelection(this.onAddonSelection);
 
     const success = this.nativeAddon.start();
     if (!success) {
@@ -139,7 +141,9 @@ class AddonBackedNativeSelectionService implements NativeSelectionService {
   }
 
   onSelection(callback: (event: SelectionEvent) => void): void {
-    this.selectionCallbacks.push(callback);
+    if (!this.selectionCallbacks.includes(callback)) {
+      this.selectionCallbacks.push(callback);
+    }
   }
 
   isSupported(): boolean {
@@ -459,7 +463,9 @@ class MockNativeSelectionService implements NativeSelectionService {
   }
 
   onSelection(callback: (event: SelectionEvent) => void): void {
-    this.selectionCallbacks.push(callback);
+    if (!this.selectionCallbacks.includes(callback)) {
+      this.selectionCallbacks.push(callback);
+    }
     console.log('[NATIVE-SERVICE] Mock service callback registered');
   }
 

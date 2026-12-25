@@ -153,32 +153,47 @@ async function extractPack(body: Readable, dest: string): Promise<void> {
   if (missing.length) throw new Error(`The download is missing ${missing.join(', ')}`);
 }
 
+const FETCH_TIMEOUT_MS = 20_000;
+
 async function downloadFrom(url: string, staging: string): Promise<void> {
-  const res = await net.fetch(url, { headers: { 'User-Agent': `Phevere/${app.getVersion()}` } });
-  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-  const total = Number(res.headers.get('content-length')) || OCR_PACK_BYTES;
-  const reader = res.body.getReader();
-  let received = 0;
-  let lastEmit = 0;
-  const chunks = async function* () {
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        received += value.length;
-        progress = Math.min(0.98, received / total);
-        if (Date.now() - lastEmit > 150) {
-          lastEmit = Date.now();
-          emit();
-        }
-        yield Buffer.from(value);
-      }
-    } finally {
-      await reader.cancel().catch(() => { /* the stream may already be closed */ });
-      reader.releaseLock();
-    }
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const bumpTimeout = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    timer.unref?.();
   };
-  await extractPack(Readable.from(chunks()), staging);
+  bumpTimeout();
+  try {
+    const res = await net.fetch(url, { headers: { 'User-Agent': `Phevere/${app.getVersion()}` }, signal: controller.signal });
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+    const total = Number(res.headers.get('content-length')) || OCR_PACK_BYTES;
+    const reader = res.body.getReader();
+    let received = 0;
+    let lastEmit = 0;
+    const chunks = async function* () {
+      try {
+        for (;;) {
+          bumpTimeout();
+          const { done, value } = await reader.read();
+          if (done) break;
+          received += value.length;
+          progress = Math.min(0.98, received / total);
+          if (Date.now() - lastEmit > 150) {
+            lastEmit = Date.now();
+            emit();
+          }
+          yield Buffer.from(value);
+        }
+      } finally {
+        await reader.cancel().catch(() => { /* the stream may already be closed */ });
+        reader.releaseLock();
+      }
+    };
+    await extractPack(Readable.from(chunks()), staging);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function install(): Promise<string> {
