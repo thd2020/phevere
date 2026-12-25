@@ -7,7 +7,7 @@
 .pv-menu-scrim {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: 10010;
   /* Over a window's drag region (the lookup window's toolbar), clicks still reach the menu. */
   -webkit-app-region: no-drag;
 }
@@ -37,7 +37,7 @@
   min-width: 0;
   max-width: none;
   max-height: 70vh;
-  padding: 8px 8px calc(12px + env(safe-area-inset-bottom, 0px));
+  padding: 8px 8px calc(12px + var(--pv-inset-bottom, env(safe-area-inset-bottom, 0px)));
   border: 0;
   border-radius: 20px 20px 0 0;
   animation: pv-menu-up 0.24s cubic-bezier(0.2, 0, 0, 1) both;

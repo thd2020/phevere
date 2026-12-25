@@ -76,6 +76,11 @@ export function createMapScene(stage: HTMLElement, laid: MapData, opts: MapRende
   // the scene turns a quarter so the group sits below the graph and both fit the width.
   const tall = stage.clientHeight > stage.clientWidth * 1.15 && laid.nodes.some((p) => p.u);
   const data: MapData = tall ? { ...laid, nodes: laid.nodes.map((p) => ({ ...p, x: p.y, y: -p.x })) } : laid;
+  // Saved views always travel in canonical `laid` coordinates so resize/rotation across `tall` keeps framing.
+  const toScene = (v: { x: number; y: number; z: number }) => (tall ? { x: v.y, y: -v.x, z: v.z } : v);
+  const fromScene = (v: { x: number; y: number; z: number }) => (tall ? { x: -v.y, y: v.x, z: v.z } : v);
+  const validView = (v: MapView | null | undefined): v is MapView =>
+    !!v && [v.pos.x, v.pos.y, v.pos.z, v.target.x, v.target.y, v.target.z].every((n) => Number.isFinite(n));
   const reduced = opts.reducedMotion;
   const R = Math.max(40, data.radius);
   const N = data.nodes.length;
@@ -297,7 +302,7 @@ export function createMapScene(stage: HTMLElement, laid: MapData, opts: MapRende
     d = Math.min(d, maxDist());
     return { pos: { x: cx, y: cy, z: d }, target: { x: cx, y: cy, z: 0 } };
   };
-  setView(opts.restore || home());
+  setView(validView(opts.restore) ? { pos: toScene(opts.restore.pos), target: toScene(opts.restore.target) } : home());
 
   // The panel covers part of the canvas. Shifting the projection window keeps the camera's
   // target in the middle of what is still visible; the shift eases in and out with the panel.
@@ -832,7 +837,10 @@ export function createMapScene(stage: HTMLElement, laid: MapData, opts: MapRende
       flyView(home(), 700);
     },
     view(): MapView | null {
-      return { pos: { x: camera.position.x, y: camera.position.y, z: camera.position.z }, target: { x: target.x, y: target.y, z: target.z } };
+      return {
+        pos: fromScene({ x: camera.position.x, y: camera.position.y, z: camera.position.z }),
+        target: fromScene({ x: target.x, y: target.y, z: target.z }),
+      };
     },
     dispose() {
       if (disposed) return;

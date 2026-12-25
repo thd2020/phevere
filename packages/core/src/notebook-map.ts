@@ -11,6 +11,7 @@
 import type { MorphKind } from './morphology';
 import { esc, clean, type Family, type NotebookAnalysis, type NotebookEntry, type WordInfo } from './notebook-shared';
 import { loadMapScene } from './notebook-map-load';
+import { vocabLookupLang } from './vocab-lang';
 import { t, tHtml, type MessageKey } from './i18n/runtime';
 
 export interface MapNode {
@@ -27,6 +28,8 @@ export interface MapNode {
   /** Words in the family for a morpheme; 1 for a word. */
   size: number;
   gloss: string;
+  /** Non-default lookup language for a homograph word (e.g. 'da' for Danish "give"). */
+  lang?: string;
   /** A morpheme's spellings: "fac · fic · fec · fect". */
   forms?: string;
   /** A word that shares no shown part and no derivation with another word (3D layout only). */
@@ -83,7 +86,9 @@ export function layoutNotebookMap(a: NotebookAnalysis, opts: MapOptions = {}): M
     const w = a.words.get(id);
     if (!w) return -1;
     i = nodes.length;
-    nodes.push({ id, kind: 'word', label: clean(w.entry.lemma), size: 1, gloss: '', ...blank });
+    const label = clean(w.entry.lemma);
+    const lang = vocabLookupLang({ lemma: label, sourceLang: clean(w.entry.sourceLang) });
+    nodes.push({ id, kind: 'word', label, size: 1, gloss: '', ...(lang ? { lang } : {}), ...blank });
     wordIndex.set(id, i);
     wordCount += 1;
     return i;
@@ -230,7 +235,9 @@ function layoutSpace(a: NotebookAnalysis, kinds: Set<MorphKind>, maxWords: numbe
     const w = a.words.get(id);
     if (!w) return -1;
     i = nodes.length;
-    nodes.push({ id, kind: 'word', label: clean(w.entry.lemma), size: 1, gloss: '', ...blank });
+    const label = clean(w.entry.lemma);
+    const lang = vocabLookupLang({ lemma: label, sourceLang: clean(w.entry.sourceLang) });
+    nodes.push({ id, kind: 'word', label, size: 1, gloss: '', ...(lang ? { lang } : {}), ...blank });
     wordIndex.set(id, i);
     return i;
   };
@@ -590,8 +597,8 @@ export interface MapData {
   total: number;
   /** The signature of the earlier layout this one kept its positions from, if any. */
   from?: string;
-  /** `u`: an unlinked word, drawn small in the group beside the graph. */
-  nodes: { id: string; k: 'word' | MorphKind; l: string; x: number; y: number; z: number; n: number; g?: string; f?: string; u?: 1 }[];
+  /** `u`: an unlinked word, drawn small in the group beside the graph; `lg`: lookup language for homographs. */
+  nodes: { id: string; k: 'word' | MorphKind; l: string; x: number; y: number; z: number; n: number; g?: string; f?: string; lg?: string; u?: 1 }[];
   /** [from, to, 1 when the second word is built from the first]. */
   edges: [number, number, 0 | 1][];
 }
@@ -644,6 +651,7 @@ export function notebookMapData(a: NotebookAnalysis, kinds: MorphKind[]): MapDat
       n: p.size,
       ...(p.gloss ? { g: p.gloss } : {}),
       ...(p.forms ? { f: p.forms } : {}),
+      ...(p.lang ? { lg: p.lang } : {}),
       ...(p.unlinked ? { u: 1 as const } : {}),
     })),
     edges: edges.map((e) => [e.a, e.b, e.kind === 'derived' ? 1 : 0]),
@@ -788,7 +796,7 @@ export function mapHtml(a: NotebookAnalysis, kinds: MorphKind[], opts: MapHtmlOp
       <button type="button" data-map-act="zoom-out" aria-label="${tHtml('notebook.zoomOut')}" title="${tHtml('notebook.zoomOut')}">−</button>
       <button type="button" data-map-act="reset" aria-label="${tHtml('notebook.map.reset')}" title="${tHtml('notebook.map.reset')}">${ICON_RESET}</button>
     </div>
-    <aside class="nbv-map__panel" data-map-panel aria-live="polite" hidden></aside>
+    <aside class="nbv-map__panel" data-map-panel tabindex="-1" aria-live="polite" hidden></aside>
   </div>`;
 }
 
@@ -854,17 +862,17 @@ class MapController {
       } else if (act === 'zoom-in' || act === 'zoom-out') this.renderer?.zoom(act === 'zoom-in' ? 'in' : 'out');
     };
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && this.focusId) {
+      if (ev.key === 'Escape' && this.focusId && map.isConnected && !ev.defaultPrevented) {
         ev.stopPropagation();
         this.focus(null, false);
       }
     };
     map.addEventListener('click', onClick);
-    map.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey);
     const onResize = () => fitMap(map);
     window.addEventListener('resize', onResize);
     this.offs.push(() => window.removeEventListener('resize', onResize));
-    this.offs.push(() => map.removeEventListener('click', onClick), () => map.removeEventListener('keydown', onKey));
+    this.offs.push(() => map.removeEventListener('click', onClick), () => document.removeEventListener('keydown', onKey));
     const input = map.parentElement?.querySelector<HTMLInputElement>('[data-map-search]');
     if (input) this.wireSearch(input);
   }
@@ -1055,7 +1063,7 @@ class MapController {
       panel.innerHTML = `<div class="nbv-map__head"><h3 class="nbv-map__title">${esc(me.l)}</h3>${close}</div>
         ${hubBtns ? `<div class="nbv-map__hubs">${hubBtns}</div>` : ''}
         ${words.length ? `<p class="nbv-map__sub">${tHtml('notebook.map.connected')}</p><div class="nbv-map__words">${wordBtns}${more}</div>` : ''}
-        <button type="button" class="nbv-map__lookup" data-act="lookup" data-q="${esc(me.l)}">${tHtml('common.lookup')}</button>`;
+        <button type="button" class="nbv-map__lookup" data-act="lookup" data-q="${esc(me.l)}"${me.lg ? ` data-lang="${esc(me.lg)}"` : ''}>${tHtml('common.lookup')}</button>`;
     } else {
       panel.innerHTML = `<div class="nbv-map__head"><h3 class="nbv-map__title"><span class="nbv-morph nbv-morph--${me.k}">${esc(me.f || me.l)}</span></h3>${close}</div>
         ${me.g ? `<p class="nbv-map__gloss">${esc(me.g)}</p>` : ''}
@@ -1240,9 +1248,12 @@ export function attachNotebookMap(root: any): void {
   live.add(ctl);
   const opts: MapRendererOptions = { reducedMotion: reducedMotion(), restore: ctl.savedView(), onPick: ctl.pick };
   const flat = () => {
-    if (!ctl.alive || !map.isConnected) return;
+    if (!ctl.alive || !map.isConnected) {
+      ctl.dispose();
+      return;
+    }
     map.classList.add('is-flat');
-    ctl.use(createFlatMap(stage, flatMapData(data), opts));
+    ctl.use(createFlatMap(stage, flatMapData(data), opts, ctl.dispose.bind(ctl)));
   };
   if (!webglAvailable()) {
     flat();
@@ -1252,7 +1263,10 @@ export function attachNotebookMap(root: any): void {
   loadMapScene()
     .then((mod) => {
       map.classList.remove('is-loading');
-      if (!ctl.alive || !map.isConnected) return;
+      if (!ctl.alive || !map.isConnected) {
+        ctl.dispose();
+        return;
+      }
       try {
         ctl.use(mod.createMapScene(stage, data, opts, ctl.dispose.bind(ctl)));
       } catch (error) {
@@ -1306,7 +1320,7 @@ export function flatMapData(data: MapData, maxHubs = 48, maxWords = 220): FlatDa
   return { ...data, nodes, edges, edgeIds };
 }
 
-function createFlatMap(stage: HTMLElement, data: FlatData, opts: MapRendererOptions): MapRenderer {
+function createFlatMap(stage: HTMLElement, data: FlatData, opts: MapRendererOptions, onDetached?: () => void): MapRenderer {
   const pad = 60;
   let minX = Infinity;
   let minY = Infinity;
@@ -1369,15 +1383,15 @@ function createFlatMap(stage: HTMLElement, data: FlatData, opts: MapRendererOpti
   const pointers = new Map<number, { x: number; y: number }>();
   let pinch = 0;
   let moved = false;
-  svg.addEventListener('pointerdown', (e) => {
+  const onDown = (e: PointerEvent) => {
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     moved = false;
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       pinch = Math.hypot(a.x - b.x, a.y - b.y);
     }
-  });
-  svg.addEventListener('pointermove', (e) => {
+  };
+  const onMove = (e: PointerEvent) => {
     const prev = pointers.get(e.pointerId);
     if (!prev) return;
     const r = svg.getBoundingClientRect();
@@ -1406,21 +1420,29 @@ function createFlatMap(stage: HTMLElement, data: FlatData, opts: MapRendererOpti
       pinch = d;
       moved = true;
     }
-  });
+  };
   const up = (e: PointerEvent) => {
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinch = 0;
   };
-  svg.addEventListener('pointerup', up);
-  svg.addEventListener('pointercancel', up);
-  svg.addEventListener('click', (e) => {
+  const onClick = (e: MouseEvent) => {
     if (moved) {
       moved = false;
       return;
     }
     const node = (e.target as Element).closest?.('.nbv-node');
     opts.onPick(node ? node.getAttribute('data-id') : null);
-  });
+  };
+  svg.addEventListener('pointerdown', onDown);
+  svg.addEventListener('pointermove', onMove);
+  svg.addEventListener('pointerup', up);
+  svg.addEventListener('pointercancel', up);
+  svg.addEventListener('click', onClick);
+  const watch = onDetached
+    ? window.setInterval(() => {
+        if (!stage.isConnected) onDetached();
+      }, 1000)
+    : 0;
   let insetL = 0;
   let insetB = 0;
   const centre = (id: string) => {
@@ -1473,6 +1495,13 @@ function createFlatMap(stage: HTMLElement, data: FlatData, opts: MapRendererOpti
     },
     view: () => null,
     dispose() {
+      if (watch) clearInterval(watch);
+      svg.removeEventListener('wheel', onWheel);
+      svg.removeEventListener('pointerdown', onDown);
+      svg.removeEventListener('pointermove', onMove);
+      svg.removeEventListener('pointerup', up);
+      svg.removeEventListener('pointercancel', up);
+      svg.removeEventListener('click', onClick);
       stage.innerHTML = '';
     },
   };

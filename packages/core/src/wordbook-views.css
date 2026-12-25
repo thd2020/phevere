@@ -396,3 +396,7 @@ button.wb-act:hover { background: var(--nbv-paper-2, #eeeae4); color: var(--nbv-
   .wb-row .wb-badges { display: none; }
   .wb-brief { padding-left: 34px; }
 }
+
+@media (pointer: coarse) {
+  .wb-act { width: 40px; height: 40px; }
+}

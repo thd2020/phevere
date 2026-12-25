@@ -176,6 +176,8 @@ interface CardState {
   emptyAt?: number;
   /** The running search for the card's picture, aborted when the card scrolls away. */
   ctl?: AbortController | null;
+  /** Detaches this box from its IntersectionObservers once loaded or disconnected. */
+  unobserve?: () => void;
 }
 const cardState = new WeakMap<any, CardState>();
 /** A card whose search found nothing is asked again when it comes back into view after this. */
@@ -227,7 +229,13 @@ function placePicture(box: any, img: NonNullable<Img>, src: string): void {
     el.decoding = 'async';
     el.alt = '';
     el.referrerPolicy = 'no-referrer';
-    el.addEventListener('load', () => box.classList.add('has-img'));
+    el.addEventListener('load', () => {
+      box.classList.add('has-img');
+      const st = cardState.get(box);
+      st?.unobserve?.();
+      if (st) st.unobserve = undefined;
+      cardQueue.delete(box);
+    });
     box.appendChild(el);
   }
   el.src = src;
@@ -237,6 +245,16 @@ function placePicture(box: any, img: NonNullable<Img>, src: string): void {
 
 /** Starts the next cards: on screen first, then the ones about to scroll in. */
 function pumpCards(): void {
+  // Prune detached boxes so cardQueue never retains disconnected DOM nodes.
+  for (const b of [...cardQueue]) {
+    if (b.isConnected === false) {
+      stopCard(b);
+      const st = cardState.get(b);
+      st?.unobserve?.();
+      if (st) st.unobserve = undefined;
+      cardQueue.delete(b);
+    }
+  }
   while (cardRunning < CARD_SLOTS && cardQueue.size) {
     const now = Date.now();
     const ready = Array.from(cardQueue).filter((b) => b.isConnected !== false && !coveredCard(b) && !((cardState.get(b)?.retryAt || 0) > now));
@@ -390,6 +408,13 @@ export function fillWordImages(root: any, fetchImage: WordImageFetcher): void {
     for (const it of items) {
       const st = cardState.get(it.target);
       if (!st) continue;
+      if (it.target.isConnected === false) {
+        stopCard(it.target);
+        st.unobserve?.();
+        st.unobserve = undefined;
+        cardQueue.delete(it.target);
+        continue;
+      }
       const wasInView = st.visible || st.near;
       st[key] = it.isIntersecting;
       const inView = st.visible || st.near;
@@ -419,6 +444,13 @@ export function fillWordImages(root: any, fetchImage: WordImageFetcher): void {
   for (const b of boxes) {
     seen.observe(b);
     near.observe(b);
+    const st = cardState.get(b);
+    if (st) {
+      st.unobserve = () => {
+        seen.unobserve(b);
+        near.unobserve(b);
+      };
+    }
   }
   // A pile opening or the table being scattered uncovers cards without moving them in or out of
   // view; capture phase ensures this still runs even when attachCardTable stops bubble propagation.

@@ -197,10 +197,10 @@ assert.equal(views.cardLayoutOf('bogus'), 'piles');
 
 const chtml = views.cardsHtml(entries, a, new Set(['id1']), 'scatter', now);
 assert.match(chtml, /<div class="nbv-table" data-layout="grid" data-scope="[^"]+">/);
-// The table names its list, and Expand all keeps its name: aria-pressed says whether it is on.
+// The table names its list, and Expand all toggles to Collapse all while every pile is out.
 assert.match(views.cardsHtml(entries, a, new Set(), 'grid', now, { list: 'kaoyan' }), /data-list="kaoyan"/);
-assert.match(chtml, /<button type="button" class="nbv-table__all" data-cards-all aria-pressed="true">[\s\S]*?<span>Expand all<\/span><\/button>/);
-assert.doesNotMatch(chtml, /Collapse all/);
+assert.match(chtml, /<button type="button" class="nbv-table__all" data-cards-all aria-pressed="true">[\s\S]*?<span>Collapse all<\/span><\/button>/);
+assert.doesNotMatch(chtml, /Expand all/);
 // Each list has its own scope, so an open pile in My words is not open in a book.
 assert.notEqual(chtml.match(/data-scope="([^"]+)"/)[1], views.cardsHtml(entries.slice(1), a, new Set(), 'grid', now).match(/data-scope="([^"]+)"/)[1]);
 // No layout switch: one Expand all button, pressed while every pile is out.
@@ -892,7 +892,42 @@ assert.strictEqual(views.parseGoal('abc'), null);
   asked.length = 0;
   await ne.traceEtymons(['attest']);
   assert.deepEqual(asked, [], 'read once');
-  console.log('notebook-views: ok');
+  // Task 6 regressions: no nested interactive buttons in vocab-view, data-lang in families & map, map panel tabindex.
+{
+  const vv = load('vocab-view');
+  const daEntries = [
+    { id: 'v-da', lemma: 'give', sourceLang: 'da', definition: 'at overdrage', createdAt: now, updatedAt: now },
+    { id: 'v-da2', lemma: 'givet', sourceLang: 'da', definition: 'given (Danish)', createdAt: now, updatedAt: now },
+  ];
+  const entryHtml = vv.vocabEntryHtml(daEntries[0], false, now);
+  // role="button" sits on .vocab-row__main (sibling of .vocab-row__end), never wrapping nested <button> controls.
+  assert.match(entryHtml, /<div class="vocab-entry__toggle">\s*<div class="vocab-row__main" data-act="nb-toggle"[^>]*role="button"/);
+  const entryBtnInner = entryHtml.slice(entryHtml.indexOf('class="vocab-row__main"'), entryHtml.indexOf('class="vocab-row__end"'));
+  assert.doesNotMatch(entryBtnInner, /<button/, 'no nested <button> inside vocab entry role="button"');
+  assert.match(entryHtml, /data-act="nb-play" data-lemma="give" data-lang="da"/, 'vocab play button carries data-lang');
+  const recentHtml = vv.recentListHtml([{ q: 'give', at: now }], () => daEntries[0], now);
+  const recentBtnInner = recentHtml.slice(recentHtml.indexOf('class="vocab-row__main"'), recentHtml.indexOf('class="vocab-row__end"'));
+  assert.doesNotMatch(recentBtnInner, /<button/, 'recent list has no nested buttons inside role="button"');
+  assert.match(recentHtml, /data-act="lookup" data-q="give" data-lang="da"/, 'recent row carries data-lang');
+
+  // Families & Map carry data-lang for homographs; Map focus panel has tabindex="-1".
+  const homA = views.analyzeNotebook([
+    { id: 'h1', lemma: 'spectator', sourceLang: 'da', definition: 'observer (da)' },
+    { id: 'h2', lemma: 'inspect', sourceLang: 'da', definition: 'examine (da)' },
+    { id: 'h3', lemma: 'inspector', sourceLang: 'da', definition: 'examiner (da)' },
+  ]);
+  const famH = views.familiesHtml(homA, 'root');
+  assert.match(famH, /class="nbv-word"[^>]*data-act="lookup" data-q="inspect" data-lang="da"/, 'family wordChip carries data-lang');
+  assert.match(famH, /class="nbv-fam__peekw" data-act="lookup" data-q="inspect" data-lang="da"/, 'family peek carries data-lang');
+  const treeH = views.familiesHtml(homA, 'tree');
+  assert.match(treeH, /class="nbv-tree__word[^"]*" data-act="lookup" data-q="inspect" data-lang="da"/, 'word tree carries data-lang');
+  const mapH = views.mapHtml(homA, ['root']);
+  assert.match(mapH, /<aside class="nbv-map__panel" data-map-panel tabindex="-1"/, 'map focus panel is focusable with tabindex="-1"');
+  const mapD = views.notebookMapData(homA, ['root']);
+  assert.equal(mapD.nodes.find((n) => n.id === 'h2')?.lg, 'da', 'map word node carries lookup language');
+}
+
+console.log('notebook-views: ok');
 })().catch((error) => {
   console.error(error);
   process.exit(1);

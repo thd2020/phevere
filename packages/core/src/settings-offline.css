@@ -282,6 +282,7 @@
   background: var(--sv-card);
   border-left: 4px solid var(--sv-hue);
   box-shadow: -24px 0 48px -28px rgb(28 25 23 / 0.6);
+  padding: var(--pv-inset-top, env(safe-area-inset-top, 0px)) var(--pv-inset-right, env(safe-area-inset-right, 0px)) var(--pv-inset-bottom, env(safe-area-inset-bottom, 0px)) 0;
   user-select: text;
 }
 .sv.sv-inspector.is-entering { animation: sv-drawer 0.28s var(--sv-ease-out); }
@@ -381,7 +382,7 @@
     border-top: 4px solid var(--sv-hue);
     border-radius: 18px 18px 0 0;
     box-shadow: 0 -20px 40px -24px rgb(28 25 23 / 0.6);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding: 0 var(--pv-inset-right, env(safe-area-inset-right, 0px)) var(--pv-inset-bottom, env(safe-area-inset-bottom, 0px)) var(--pv-inset-left, env(safe-area-inset-left, 0px));
   }
   .sv-scrim { inset: 0; }
   .sv.sv-inspector.is-entering { animation-name: sv-sheet; }

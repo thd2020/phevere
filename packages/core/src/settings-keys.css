@@ -45,15 +45,16 @@
 .sv .sv-key.is-failed { --sv-state: var(--sv-error); }
 .sv .sv-key.is-highlight { animation: sv-ring 1.6s var(--sv-ease-out); }
 .sv .sv-key.is-testing::before { animation: sv-pulse 1s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate; }
-/* The status chip sits outside the flow so a status change never reflows the card under the pointer. */
+/* Flex-wrap header so long localized status badges (de/es/fr/pt-BR) never overlap provider titles. */
 .sv .sv-key__head {
   position: relative;
-  display: grid;
-  grid-template-columns: 34px minmax(0, 1fr);
-  align-items: start;
-  gap: 10px;
-  padding-right: 86px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 10px;
 }
+.sv .sv-key__head .sv-seal { flex: 0 0 auto; }
+.sv .sv-key__title { flex: 1 1 150px; min-width: 0; }
 .sv .sv-key.is-verified .sv-seal { color: var(--sv-teal); background: var(--sv-teal-tint); box-shadow: none; }
 .sv .sv-key.is-saved .sv-seal { color: var(--sv-ochre-deep); background: var(--sv-ochre-tint); box-shadow: none; }
 .sv .sv-key.is-failed .sv-seal { color: var(--sv-error); background: var(--sv-error-tint); box-shadow: none; }
@@ -69,9 +70,8 @@
 }
 .sv .sv-key__title p { margin: 0; font-size: 12.5px; line-height: 1.35; color: var(--sv-ink-soft); }
 .sv .sv-key__status {
-  position: absolute;
-  top: 0;
-  right: 0;
+  flex: 0 0 auto;
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 3px;

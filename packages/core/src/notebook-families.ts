@@ -14,6 +14,7 @@ import type { Morph, MorphKind } from './morphology';
 import { languageName } from './etymology';
 import { cachedEtymon, cachedRootGloss, sourcePageTitle, traceEtymons, traceRootGlosses, type WordEtymon } from './notebook-etymology';
 import { clean, esc, revealBelow, scrollerOf, type Family, type FamilyGrouping, type NotebookAnalysis, type TreeNode, type WordInfo } from './notebook-shared';
+import { vocabLookupLang } from './vocab-lang';
 import { formatList, formatNumber, formatPercent, rawHtml, t, tHtml, type MessageKey } from './i18n/runtime';
 
 const GROUP_KEY: Record<FamilyGrouping, MessageKey> = {
@@ -74,6 +75,11 @@ function formsOf(f: { label: string; forms?: unknown }): string[] {
   return [f.label, ...extra.filter((x) => x !== f.label)];
 }
 
+function lookupLangAttr(info: WordInfo): string {
+  const lang = vocabLookupLang({ lemma: clean(info.entry.lemma), sourceLang: clean(info.entry.sourceLang) });
+  return lang ? ` data-lang="${esc(lang)}"` : '';
+}
+
 function wordChip(info: WordInfo, highlight?: Morph, i = 0, forms: string[] = []): string {
   const lemma = clean(info.entry.lemma);
   let shown = esc(lemma);
@@ -95,7 +101,7 @@ function wordChip(info: WordInfo, highlight?: Morph, i = 0, forms: string[] = []
   } else if (highlight) {
     shown = [...lemma].map((ch) => (ch === highlight.label ? `<b>${esc(ch)}</b>` : esc(ch))).join('');
   }
-  return `<button type="button" class="nbv-word" style="--i:${Math.min(i, 24)}" data-act="lookup" data-q="${esc(lemma)}">${shown}</button>`;
+  return `<button type="button" class="nbv-word" style="--i:${Math.min(i, 24)}" data-act="lookup" data-q="${esc(lemma)}"${lookupLangAttr(info)}>${shown}</button>`;
 }
 
 function byLemma(a: NotebookAnalysis, ids: string[]): WordInfo[] {
@@ -131,7 +137,7 @@ function familyCard(c: CardSpec, i = 0): string {
     .slice(0, shown)
     .map((w) => {
       const lemma = esc(clean(w.entry.lemma));
-      return `<button type="button" class="nbv-fam__peekw" data-act="lookup" data-q="${lemma}">${lemma}</button>`;
+      return `<button type="button" class="nbv-fam__peekw" data-act="lookup" data-q="${lemma}"${lookupLangAttr(w)}>${lemma}</button>`;
     })
     .join(', ');
   const glyph = c.kind === 'deep' ? '*' : c.origin ? glyphFor(c.origin) : '';
@@ -363,6 +369,7 @@ const TRUNK = 26;
 interface Placed {
   id: string;
   label: string;
+  lang: string;
   x: number;
   depth: number;
   children: Placed[];
@@ -372,6 +379,7 @@ function placeTree(node: TreeNode, a: NotebookAnalysis, depth: number, cursor: {
   const w = a.words.get(node.id);
   if (!w) return null;
   const label = clean(w.entry.lemma);
+  const lang = vocabLookupLang({ lemma: label, sourceLang: clean(w.entry.sourceLang) });
   const children = node.children.map((c) => placeTree(c, a, depth + 1, cursor)).filter((c): c is Placed => !!c);
   let x: number;
   if (children.length) x = (children[0].x + children[children.length - 1].x) / 2;
@@ -380,7 +388,7 @@ function placeTree(node: TreeNode, a: NotebookAnalysis, depth: number, cursor: {
     x = cursor.x + width / 2;
     cursor.x += width;
   }
-  return { id: node.id, label, x, depth, children };
+  return { id: node.id, label, lang, x, depth, children };
 }
 
 function depthOf(p: Placed): number {
@@ -414,7 +422,7 @@ export function treeSvg(node: TreeNode, a: NotebookAnalysis): string {
       // A soft crown behind each tip, so even a one-branch tree reads as a tree.
       crowns += `<circle class="nbv-crown" style="--d:${c.depth}" cx="${(cx + (k % 2 ? -5 : 5)).toFixed(1)}" cy="${cy - 4}" r="${c.children.length ? 15 : 21}"/>`;
       leaves += `<g class="nbv-leaf" style="--d:${c.depth}" transform="translate(${cx.toFixed(1)} ${cy})"><ellipse rx="7" ry="3.6" transform="rotate(${k % 2 ? -32 : 32}) translate(${k % 2 ? -7 : 7} 0)"/><circle r="3.2"/></g>`;
-      labels += `<g class="nbv-tree__word" data-act="lookup" data-q="${esc(c.label)}" style="--d:${c.depth}" transform="translate(${cx.toFixed(1)} ${cy - 12})"><text text-anchor="middle">${esc(c.label)}</text></g>`;
+      labels += `<g class="nbv-tree__word" data-act="lookup" data-q="${esc(c.label)}"${c.lang ? ` data-lang="${esc(c.lang)}"` : ''} style="--d:${c.depth}" transform="translate(${cx.toFixed(1)} ${cy - 12})"><text text-anchor="middle">${esc(c.label)}</text></g>`;
       walk(c);
     }
   };
@@ -422,7 +430,7 @@ export function treeSvg(node: TreeNode, a: NotebookAnalysis): string {
   const baseY = height - GROUND;
   const trunk = `<path class="nbv-trunk" d="M${(root.x - 7).toFixed(1)} ${baseY} C${(root.x - 4).toFixed(1)} ${baseY - TRUNK * 0.6} ${(root.x - 3).toFixed(1)} ${y(0) + 6} ${root.x.toFixed(1)} ${y(0)} C${(root.x + 3).toFixed(1)} ${y(0) + 6} ${(root.x + 4).toFixed(1)} ${baseY - TRUNK * 0.6} ${(root.x + 7).toFixed(1)} ${baseY} Z"/>`;
   const ground = `<ellipse class="nbv-ground" cx="${root.x.toFixed(1)}" cy="${baseY + 1}" rx="${Math.min(width / 2 - 6, 70)}" ry="5"/>`;
-  const plate = `<g class="nbv-tree__word nbv-tree__base" data-act="lookup" data-q="${esc(root.label)}" transform="translate(${root.x.toFixed(1)} ${baseY + 22})"><text text-anchor="middle">${esc(root.label)}</text></g>`;
+  const plate = `<g class="nbv-tree__word nbv-tree__base" data-act="lookup" data-q="${esc(root.label)}"${root.lang ? ` data-lang="${esc(root.lang)}"` : ''} transform="translate(${root.x.toFixed(1)} ${baseY + 22})"><text text-anchor="middle">${esc(root.label)}</text></g>`;
   return `<svg class="nbv-tree-svg" viewBox="0 0 ${width.toFixed(0)} ${height}" width="${width.toFixed(0)}" height="${height}" role="img" aria-label="${tHtml('notebook.families.treeAria', { word: root.label })}">${ground}${crowns}${trunk}${branches}${leaves}${labels}${plate}</svg>`;
 }
 

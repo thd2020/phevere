@@ -250,6 +250,13 @@
 .nbv-card.is-flipped .nbv-card__flip { transform: rotate(180deg); }
 .nbv-card:not(.is-out) .nbv-card__flip { display: none; }
 
+/* Touch devices: raise card flip and Look up controls to >= 42px hit targets. */
+@media (pointer: coarse) {
+  .nbv-card__flip { width: 42px; height: 42px; }
+  .nbv-card__look { height: 42px; padding: 0 14px 0 11px; }
+  .nbv-card__back { padding-bottom: 58px; }
+}
+
 /* Reduced motion: the same moves, short and without overshoot. */
 @media (prefers-reduced-motion: reduce) {
   .nbv-table__felt,

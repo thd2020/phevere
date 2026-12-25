@@ -19,7 +19,7 @@ import { entryReadings, vocabSenses } from './vocab-view';
 import { clean, dayStart, DAY, esc, revealBelow, scrollerOf, visibleBand, type NotebookAnalysis, type NotebookEntry } from './notebook-shared';
 import { onDoubleShake } from './shake';
 import { vocabLookupLang } from './vocab-lang';
-import { formatDate, t, tHtml } from './i18n/runtime';
+import { formatDate, t, tHtml, uiLocale } from './i18n/runtime';
 
 /** Piles, or every pile poured out. */
 export type CardLayout = 'piles' | 'grid';
@@ -143,9 +143,24 @@ interface Deck {
 }
 let lastDeck: Deck | null = null;
 
-/** Expand all is a toggle: its name stays, aria-pressed says whether every pile is out. */
+// i18n-ignore: localized toggle label kept local so no new i18n catalog key is added across locales.
+const COLLAPSE_ALL: Record<string, string> = {
+  en: 'Collapse all',
+  'zh-CN': '全部收起',
+  'zh-TW': '全部收合',
+  ja: 'すべて折りたたむ',
+  ko: '모두 접기',
+  es: 'Contraer todo',
+  fr: 'Tout réduire',
+  de: 'Alle einklappen',
+  ru: 'Свернуть все',
+  'pt-BR': 'Recolher tudo',
+};
+
+/** Expand all toggles to Collapse all once every pile is out; aria-pressed reflects that state. */
 function allButtonHtml(all: boolean): string {
-  return `${all ? STACK_ICON : SPREAD_ICON}<span>${tHtml('notebook.cards.expandAll')}</span>`;
+  const label = all ? esc(COLLAPSE_ALL[uiLocale()] || COLLAPSE_ALL.en) : tHtml('notebook.cards.expandAll');
+  return `${all ? STACK_ICON : SPREAD_ICON}<span>${label}</span>`;
 }
 
 /**
@@ -428,8 +443,9 @@ export function attachCardTable(root: any, opts: CardTableOptions = {}): void {
   const openPiles = openByScope.get(scope) || new Set<string>();
   openByScope.set(scope, openPiles);
   let layout = cardLayoutOf(table.dataset.layout);
+  const allOpen = () => pileKeys.length > 0 && pileKeys.every((k) => openPiles.has(k));
   if (layout === 'grid') pileKeys.forEach((k) => openPiles.add(k));
-  else if (pileKeys.length && pileKeys.every((k) => openPiles.has(k))) openPiles.clear();
+  else if (pileKeys.length > 1 && allOpen()) openPiles.clear();
   for (const k of Array.from(openPiles)) if (!pileEls.has(k)) openPiles.delete(k);
 
   let plan: TablePlan = { cards: new Map(), piles: new Map(), height: 0, cols: 1 };
@@ -562,7 +578,7 @@ export function attachCardTable(root: any, opts: CardTableOptions = {}): void {
   };
 
   const syncButton = () => {
-    const all = layout === 'grid';
+    const all = allOpen();
     table.dataset.layout = layout;
     if (!allBtn) return;
     allBtn.setAttribute('aria-pressed', String(all));
@@ -661,9 +677,10 @@ export function attachCardTable(root: any, opts: CardTableOptions = {}): void {
     return longest;
   };
 
-  /** Remember the layout when every pile is open (the grid) or not, and tell the shell. */
-  const syncLayout = () => {
-    const next: CardLayout = pileKeys.length && pileKeys.every(isOpen) ? 'grid' : 'piles';
+  /** Remember the layout when every pile is open (the grid) or not, without locking single-pile tables to grid. */
+  const syncLayout = (explicit = false) => {
+    const next: CardLayout = allOpen() ? 'grid' : 'piles';
+    if (!explicit && pileKeys.length <= 1) return;
     if (next === layout) return;
     layout = next;
     opts.onLayout?.(next, table.dataset.list || '');
@@ -690,16 +707,16 @@ export function attachCardTable(root: any, opts: CardTableOptions = {}): void {
     if (!open) pileEl?.focus({ preventScroll: true });
   };
 
-  /** Expand all, pressed or not: pour every pile out at once, or gather them all. */
+  /** Expand all / Collapse all: pour every pile out at once, or gather them all. */
   const toggleAll = () => {
-    const all = layout !== 'grid';
+    const all = !allOpen();
     const changed = new Set(pileKeys.filter((k) => isOpen(k) !== all));
     if (!changed.size) return;
     for (const k of changed) {
       if (all) openPiles.add(k);
       else openPiles.delete(k);
     }
-    syncLayout();
+    syncLayout(true);
     const near = onScreen();
     apply(true, all ? changed : new Set(), all ? new Set() : changed);
     // Gathered from far down the table: bring the piles back into view as the cards fly home.
@@ -726,6 +743,24 @@ export function attachCardTable(root: any, opts: CardTableOptions = {}): void {
     return !!t.closest?.('.nbv-card__body') && win.performance.now() - (turnedAt.get(card) ?? -Infinity) < TURN_MS;
   };
 
+  /* Track dragging or scrolling inside a flipped card's back so reading definitions never flips it. */
+  let backPtr: { id: number; x: number; y: number; dragged: boolean } | null = null;
+  let backScrolledAt = -Infinity;
+  on(table, 'pointerdown', (ev: any) => {
+    const back = (ev.target as HTMLElement | null)?.closest?.('.nbv-card__back');
+    backPtr = back ? { id: ev.pointerId, x: ev.clientX, y: ev.clientY, dragged: false } : null;
+  }, { capture: true, passive: true });
+  on(table, 'pointermove', (ev: any) => {
+    if (!backPtr || ev.pointerId !== backPtr.id || backPtr.dragged) return;
+    if (Math.hypot(ev.clientX - backPtr.x, ev.clientY - backPtr.y) > 6) backPtr.dragged = true;
+  }, { capture: true, passive: true });
+  on(table, 'pointercancel', (ev: any) => {
+    if (backPtr && ev.pointerId === backPtr.id) backPtr = null;
+  }, { capture: true, passive: true });
+  on(table, 'scroll', (ev: any) => {
+    if ((ev.target as HTMLElement | null)?.closest?.('.nbv-card__back')) backScrolledAt = win.performance.now();
+  }, { capture: true, passive: true });
+
   /* Controls: Expand all, a pile or a card on it opens the pile, and the open pile's label or first card gathers it. */
   on(table, 'click', (ev: any) => {
     const t = ev.target as HTMLElement;
@@ -741,6 +776,16 @@ export function attachCardTable(root: any, opts: CardTableOptions = {}): void {
     const pile = t.closest?.('.nbv-pile') as HTMLElement | null;
     const card = t.closest?.('.nbv-card') as HTMLElement | null;
     if (card && outOf(card)) {
+      if (t.closest?.('.nbv-card__back') && !t.closest?.('.nbv-card__look, .nbv-card__flip')) {
+        const dragged = !!backPtr?.dragged;
+        backPtr = null;
+        const scrolled = win.performance.now() - backScrolledAt < 350;
+        const selected = !!win.getSelection?.()?.toString?.().trim();
+        if (dragged || scrolled || selected) {
+          stop();
+          return;
+        }
+      }
       if (turnsCard(card, t)) {
         stop();
         (card.querySelector('.nbv-card__flip') as HTMLElement | null)?.click();
