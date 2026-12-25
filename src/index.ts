@@ -1034,8 +1034,15 @@ ipcMain.on('quick-panel-choose', (_e, text: string) => closeQuickPanel(String(te
 ipcMain.on('quick-panel-cancel', () => closeQuickPanel(false));
 ipcMain.on('quick-panel-resize', (_e, height: number) => {
   if (!quickPanel || quickPanel.isDestroyed() || !Number.isFinite(height)) return;
-  const [w] = quickPanel.getSize();
-  quickPanel.setSize(w, Math.max(120, Math.min(560, Math.round(height))));
+  const b = quickPanel.getBounds();
+  const wa = screen.getDisplayMatching(b).workArea;
+  const maxH = Math.max(120, Math.min(560, wa.height - 20));
+  const nextH = Math.max(120, Math.min(maxH, Math.round(height)));
+  const maxY = wa.y + wa.height - nextH - 10;
+  const nextY = Math.max(wa.y + 10, Math.min(b.y, maxY));
+  const maxX = wa.x + wa.width - b.width - 10;
+  const nextX = Math.max(wa.x + 10, Math.min(b.x, maxX));
+  quickPanel.setBounds({ x: Math.round(nextX), y: Math.round(nextY), width: b.width, height: nextH }, false);
 });
 
 ipcMain.handle('quick-translate-get', () => ({

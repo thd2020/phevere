@@ -121,28 +121,34 @@ export async function copySelection(): Promise<{ text: string; backup: Clipboard
   const backup = backupClipboard();
   // A marker shows whether the copy landed: apps with no selection leave the clipboard alone.
   const marker = `\u2063phevere-${Date.now()}`;
-  clipboard.writeText(marker);
-  await sendCopy();
   let text = '';
-  for (let i = 0; i < 30; i++) {
-    await sleep(20);
-    const now = clipboard.readText();
-    if (now !== marker) {
-      text = now;
-      break;
+  try {
+    clipboard.writeText(marker);
+    await sendCopy();
+    for (let i = 0; i < 30; i++) {
+      await sleep(20);
+      const now = clipboard.readText();
+      if (now !== marker) {
+        text = now;
+        break;
+      }
     }
+  } finally {
+    restoreClipboard(backup);
   }
-  restoreClipboard(backup);
   return { text: text.trim() ? text : '', backup };
 }
 
 /** Paste `text` over the selection of the focused app, then put the clipboard back. */
 export async function pasteText(text: string, backup: ClipboardBackup): Promise<void> {
-  clipboard.writeText(text);
-  await sendPaste();
-  // The target reads the clipboard when it handles the paste; give it time before restoring.
-  await sleep(350);
-  if (clipboard.readText() === text) restoreClipboard(backup);
+  try {
+    clipboard.writeText(text);
+    await sendPaste();
+    // The target reads the clipboard when it handles the paste; give it time before restoring.
+    await sleep(350);
+  } finally {
+    if (clipboard.readText() === text) restoreClipboard(backup);
+  }
 }
 
 /** Keep the paragraph breaks and outer spacing of the selection around the translation. */

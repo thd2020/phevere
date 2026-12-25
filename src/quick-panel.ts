@@ -39,6 +39,13 @@ function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
+function syncSwapState(): void {
+  const detected = [...results.values()].find((r) => r.detected)?.detected || '';
+  const from = fromEl.value === 'auto' ? detected : fromEl.value;
+  const to = toEl.value;
+  swapEl.disabled = !to || to === 'auto' || !from || from === to;
+}
+
 function fillLanguages(languages: QuickPanelOpen['languages'], from: string, to: string): void {
   const opts = (auto: string) =>
     languages
@@ -48,6 +55,7 @@ function fillLanguages(languages: QuickPanelOpen['languages'], from: string, to:
   toEl.innerHTML = opts(tHtml('popup.quick.autoTarget'));
   fromEl.value = from;
   toEl.value = to;
+  syncSwapState();
 }
 
 function render(): void {
@@ -86,6 +94,7 @@ function translateAll(): void {
   if (fromEl.value && fromEl.value !== 'auto') sourceEl.lang = fromEl.value;
   else sourceEl.removeAttribute('lang');
   results = new Map(providers.map((p) => [p.id, { state: 'wait', text: '' } as Result]));
+  syncSwapState();
   render();
   for (const p of providers) {
     void api
@@ -95,6 +104,7 @@ function translateAll(): void {
         if (gen !== generation) return;
         results.set(p.id, hit?.text ? { state: 'ok', text: hit.text, detected: hit.detected } : { state: 'error', text: '' });
         if (fromEl.value === 'auto' && hit?.detected) sourceEl.lang = hit.detected;
+        syncSwapState();
         render();
         if (chooseWhenReady && providers[active]?.id === p.id) choose();
       });
@@ -133,6 +143,7 @@ swapEl.addEventListener('click', () => {
 });
 
 listEl.addEventListener('click', (ev) => {
+  if ((window.getSelection()?.toString() || '').trim()) return;
   const item = (ev.target as HTMLElement).closest<HTMLElement>('.qp-item');
   if (!item) return;
   active = Number(item.dataset.i) || 0;
