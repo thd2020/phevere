@@ -123,10 +123,9 @@ function navRow(act: string, icon: string, label: string, value = '', sub = '', 
 }
 
 function selectionBarSection(capture: CaptureInfo): string {
-  // What the LSPosed module does, for people who meet it here before reading the README.
-  const moduleAbout = t('mobile.capture.moduleAbout');
   const instant = switchRowHtml({ label: t('mobile.capture.popUpOnSelection'), on: !!capture.autoPopup, attrs: 'data-act="auto-popup"' });
   if (capture.moduleActive) {
+    const moduleAbout = t('mobile.capture.moduleAbout');
     const slot = typeof capture.barSlot === 'number' ? capture.barSlot : -1;
     const custom = slot >= 0;
     const status = `<span class="sv-pill sv-pill--ok">${ICON.check}${esc(capture.moduleFramework || 'LSPosed')}</span>`;
@@ -153,7 +152,6 @@ function selectionBarSection(capture: CaptureInfo): string {
     <div class="sv-ledger">
       ${instant}
       ${a11y}
-      ${navRowHtml({ label: t('mobile.capture.lsposedModule'), sub: moduleAbout, value: t('mobile.capture.moduleInactive'), attrs: 'data-act="selection-setup"' })}
     </div>`;
 }
 

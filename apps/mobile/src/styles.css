@@ -203,6 +203,14 @@ a { color: var(--md-sys-color-tertiary); }
   border-radius: 50%;
   animation: spin 0.7s var(--md-sys-motion) infinite;
 }
+.md-spinner--sm {
+  width: 16px;
+  height: 16px;
+  border-width: 2px;
+  border-color: color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  flex-shrink: 0;
+}
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .empty {
@@ -216,13 +224,14 @@ a { color: var(--md-sys-color-tertiary); }
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   column-gap: 12px;
+  min-width: 0;
   margin: 4px 0 14px;
 }
 /* IPA row spans under both the headword and its buttons, so chips sit side by side. */
 .head > .ipa-chips,
 .head > .ipa-line,
 .head > .lx-formline,
-.head > .lx-langs { grid-column: 1 / -1; }
+.head > .lx-langs { grid-column: 1 / -1; min-width: 0; }
 .head .word {
   flex: 1;
   min-width: 0;
@@ -297,6 +306,7 @@ html:not([data-mode="strip"]) .shell-lexicon {
 }
 html:not([data-mode="strip"]) .shell-lexicon .page {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -305,6 +315,7 @@ html:not([data-mode="strip"]) .shell-lexicon .page {
 }
 html:not([data-mode="strip"]) .shell-lexicon .lookup-flow {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
 }
@@ -318,26 +329,54 @@ html:not([data-mode="strip"]) .shell-lexicon .lexicon-pos-layout {
   height: auto;
   min-width: 0;
 }
+/* Landscape phones / short viewports: let the whole lookup scroll so definitions are never clipped. */
+@media (max-height: 540px) {
+  html:not([data-mode="strip"]) body:has(.shell-lexicon) { overflow: auto; }
+  html:not([data-mode="strip"]) .shell-lexicon {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+  html:not([data-mode="strip"]) .shell-lexicon .top { position: static; }
+  html:not([data-mode="strip"]) .shell-lexicon .lexicon-pos-layout {
+    height: auto;
+    min-height: 220px;
+  }
+  html:not([data-mode="strip"]) .shell-lexicon .lexicon-pos-panel { overflow-y: visible; }
+  html:not([data-mode="strip"]) .shell-lexicon .lexicon-pos-tabs {
+    position: sticky;
+    top: var(--pv-inset-top);
+    align-self: flex-start;
+    max-height: calc(100dvh - var(--nav-h) - var(--pv-inset-top) - var(--pv-inset-bottom));
+  }
+}
 .shell-lexicon .head { margin-bottom: 10px; }
-/* Pronunciations on one row that scrolls sideways, fading out at the edge. */
+/* Pronunciations on one row that scrolls sideways without overflowing narrow 390px viewports. */
 .shell-lexicon .head > .ipa-chips {
   flex-wrap: nowrap;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
+  max-width: calc(100% + 16px);
   margin-right: -16px;
-  padding-right: 24px;
+  padding-right: 32px;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
   mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
 }
 .shell-lexicon .head > .ipa-chips::-webkit-scrollbar { display: none; }
-/* The word's languages: one row that scrolls sideways, like the pronunciations. */
+/* The word's languages: one row that scrolls sideways without clipping at 390px. */
 .head > .lx-langs {
   flex-wrap: nowrap;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
-  padding-right: 20px;
-  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  max-width: calc(100% + 16px);
+  margin-right: -16px;
+  padding-right: 32px;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
 }
 .head > .lx-langs::-webkit-scrollbar { display: none; }
 .shell-lexicon .head > .ipa-chips .ipa-chip { flex: none; }
@@ -556,33 +595,6 @@ html:not([data-mode="strip"]) .shell-lexicon .lexicon-pos-layout {
 .sense-figure__frame.is-loaded { box-shadow: inset 0 0 0 1px rgb(28 25 23 / 0.08); }
 .sense-figure__frame.is-loaded img { opacity: 1; }
 .sense-figure.is-pending .sense-figure__frame { display: block; }
-.sense-figure__credit {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 5px 6px;
-  border-radius: 0 0 8px 8px;
-  background: rgb(28 25 23 / 0.78);
-  color: var(--md-sys-color-inverse-on-surface);
-  font-family: var(--md-font-ui);
-  font-size: 0.6rem;
-  line-height: 1.3;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s var(--md-sys-motion);
-}
-.sense-figure.is-open .sense-figure__credit { opacity: 1; pointer-events: auto; }
-.sense-figure__link {
-  border: 0;
-  padding: 0;
-  background: none;
-  font: inherit;
-  color: inherit;
-  text-align: left;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
 .word-family-row {
   display: flex;
   flex-wrap: wrap;
@@ -671,16 +683,17 @@ html:not([data-mode="strip"]) .shell-lexicon .lexicon-pos-layout {
   font-size: 0.92rem;
 }
 
-.ipa-chips { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 8px; }
+.ipa-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .ipa-chip {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   max-width: 100%;
+  min-height: 40px;
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-low);
   border-radius: 999px;
-  padding: 1px 2px 1px 8px;
+  padding: 0 2px 0 12px;
   font-family: var(--md-font-ipa);
   font-size: 0.86rem;
   line-height: 1.3;
@@ -700,11 +713,17 @@ html:not([data-mode="strip"]) .shell-lexicon .lexicon-pos-layout {
   border: 0;
   background: transparent;
   padding: 0;
-  width: 26px;
-  height: 26px;
+  width: 44px;
+  height: 44px;
+  margin: -2px -2px -2px 0;
   border-radius: 999px;
   color: var(--md-sys-color-tertiary);
   transition: background 0.18s var(--md-sys-motion), color 0.18s var(--md-sys-motion), transform 0.18s var(--md-sys-motion);
+}
+.ipa-chip button svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
 }
 @keyframes pv-speak {
   0%, 100% { transform: scale(1); }
@@ -1525,7 +1544,6 @@ select, .field {
   z-index: 4;
   top: calc(8px + var(--pv-inset-top));
   left: calc(8px + var(--pv-inset-left));
-  z-index: 2;
   background: rgb(20 18 16 / 0.55);
   color: #fff;
   -webkit-backdrop-filter: blur(12px);
@@ -1564,6 +1582,8 @@ select, .field {
   box-shadow: 0 -8px 28px rgb(0 0 0 / 0.28);
   transition: height 0.38s cubic-bezier(0.32, 0.72, 0, 1);
 }
+.scan-sheet.has-lang-sheet,
+.scan-sheet:has(.lang-sheet) { z-index: 30; }
 .scan-sheet[data-state="closed"] { box-shadow: none; }
 .scan-sheet[data-state="half"] { height: 50%; }
 .scan-sheet[data-state="full"] { height: calc(100% - 96px - var(--pv-inset-top)); }
@@ -1571,7 +1591,8 @@ select, .field {
 .scan-sheet__handle {
   display: grid;
   place-items: center;
-  height: 28px;
+  height: 44px;
+  min-height: 44px;
   flex-shrink: 0;
   touch-action: none;
   cursor: grab;
@@ -1584,7 +1605,7 @@ select, .field {
   padding: 0 16px calc(16px + var(--pv-inset-bottom));
   overscroll-behavior: contain;
 }
-.scan-toast .toast { z-index: 6; }
+.scan-toast .toast { z-index: 1100; }
 
 html[data-mode="strip"] body {
   background: transparent;
@@ -1624,7 +1645,7 @@ html[data-mode="strip"][data-popup="floating"] .shell { border-radius: 20px; }
   line-height: 1.3;
   letter-spacing: 0.01em;
   box-shadow: 0 4px 8px rgba(28, 25, 23, 0.28);
-  z-index: 950;
+  z-index: 1100;
   animation: toast-in 280ms var(--md-sys-motion);
 }
 .toast__msg {
@@ -1660,6 +1681,9 @@ html[data-notify="ios"] .toast {
   box-shadow: 0 8px 28px rgba(28, 25, 23, 0.16);
   animation: toast-in-ios 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+html[data-notify="ios"] .toast__action {
+  color: var(--md-sys-color-primary);
+}
 @keyframes toast-in {
   from { transform: translateY(12px); opacity: 0; }
   to { transform: none; opacity: 1; }
@@ -1685,10 +1709,11 @@ html[data-notify="ios"] .toast {
 .popup-bar .icon-btn svg { width: 20px; height: 20px; }
 .popup-bar__gap { flex: 1; }
 
-/* Result tabs: icon segmented control (label in aria-label / title). */
+/* Result tabs: icon segmented control (label in aria-label / title); adapts to 2 or 4 tabs. */
 .result-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 2px;
   padding: 3px;
   margin: 0 0 12px;
@@ -2279,6 +2304,29 @@ html[data-notify="ios"] .toast {
   font: 600 1.35rem/1.2 var(--md-font-display, 'Source Serif 4 Variable', Georgia, serif);
   letter-spacing: -0.01em;
   color: var(--md-sys-color-on-surface);
+}
+
+/* Settings → Learn preset pills: crisp ink on unselected pills ("8 s", etc.) and distinct ember fill when selected. */
+.sv.sv-learn .sv-pick {
+  min-height: 44px;
+  color: var(--sv-ink, var(--md-sys-color-on-surface));
+  background: var(--sv-paper-2, var(--md-sys-color-surface-container));
+  box-shadow: inset 0 0 0 1px var(--sv-line, var(--md-sys-color-outline-variant));
+}
+.sv.sv-learn .sv-pick.is-on,
+.sv.sv-learn .sv-pick:has(input[type='radio']:checked) {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  box-shadow: inset 0 0 0 1.5px var(--md-sys-color-primary);
+}
+.sv.sv-learn .sv-pick__tag {
+  color: var(--sv-teal-deep, var(--md-sys-color-on-tertiary-container));
+}
+
+/* Keep Continue and post-answer actions clear of the sticky app bar and fixed navigation bar. */
+.nbv-quiz__actions {
+  scroll-margin-top: calc(var(--pv-inset-top) + 76px);
+  scroll-margin-bottom: calc(var(--nav-h) + var(--pv-inset-bottom) + 24px);
 }
 
 /* A choice sheet (export format, a book with the same name). */

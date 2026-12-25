@@ -73,6 +73,7 @@ import {
   type BookSort,
   filterVocabByLang,
   languageDisplayName,
+  languageName,
   lookupNoticeText,
   vocabLangChipsHtml,
   vocabLanguages,
@@ -374,7 +375,6 @@ export function senseFigureHtml(img: SenseImage, index: number): string {
     <button type="button" class="sense-figure__frame${src ? ' is-loaded' : ''}" data-act="sense-figure" data-full="${esc(img.url || img.thumb)}" data-thumb="${esc(img.thumb)}" data-title="${esc(img.title)}" data-credit="${esc(img.credit)}" data-page="${esc(img.pageUrl)}" aria-label="${esc(label)}" title="${esc(label)}">
       <img data-pic="${esc(img.thumb)}"${src ? ` src="${esc(src)}"` : ''} alt="${esc(img.title)}" decoding="async" referrerpolicy="no-referrer" />
     </button>
-    <figcaption class="sense-figure__credit"><button type="button" class="sense-figure__link" data-act="sense-credit" data-url="${esc(img.pageUrl)}">${esc(img.credit)}</button></figcaption>
   </figure>`;
 }
 
@@ -503,6 +503,11 @@ function lexiconPane(
   }
   let allInner = wrapPane(posInner, 'lexicon-pane--pos');
 
+  // A prefix, suffix or root: its spellings and origin, the learner's words and the words built on it.
+  // Placed right after senses so DOM order matches the left navigation rail.
+  const morphSections = morphemeSections(result, own, 'act');
+  for (const s of morphSections) allInner += wrapPane(wrapGroup(s.id, s.label, `<div class="lx-family">${s.html}</div>`));
+
   const globalExamples = uniqueExamples(result.examples || [])
     .filter((ex) => !shown.has(exampleKey(ex)))
     .slice(0, 8);
@@ -559,10 +564,6 @@ function lexiconPane(
     familySections.push({ id: 'family', label: t('mobile.lexicon.section.family') });
     allInner += wrapPane(wrapGroup('family', t('mobile.lexicon.section.wordFamily'), familyHtml));
   }
-
-  // A prefix, suffix or root: its spellings and origin, the learner's words and the words built on it.
-  const morphSections = morphemeSections(result, own, 'act');
-  for (const s of morphSections) allInner += wrapPane(wrapGroup(s.id, s.label, `<div class="lx-family">${s.html}</div>`));
 
   const tocIds = [
     ...posSections.map((s) => s.id),
@@ -679,8 +680,14 @@ function translationPane(
     : pending
       ? tabPending(t('mobile.translation.translating'))
       : `<div class="error-message">${tHtml('mobile.translation.none')}</div>`;
+  const detected = result.detectedLanguage && result.detectedLanguage !== 'auto' ? result.detectedLanguage : '';
+  const effectiveFrom = sourceLang === 'auto' ? detected : sourceLang;
+  const canSwap = !!effectiveFrom && effectiveFrom !== 'auto' && !!targetLang && targetLang !== 'auto' && effectiveFrom !== targetLang;
+  let bar = langBarHtml(langs, sourceLang, targetLang);
+  if (canSwap) bar = bar.replace(/(<button[^>]*data-act="swap"[^>]*)\sdisabled(?=[\s>])/, '$1');
+  else if (!/\sdisabled(?=[\s>])/.test(bar)) bar = bar.replace(/(<button[^>]*data-act="swap"[^>]*)(>)/, '$1 disabled$2');
   return `
-    ${langBarHtml(langs, sourceLang, targetLang)}
+    ${bar}
     ${langMenu ? langSheetHtml(langMenu, langs, langMenu === 'from' ? sourceLang : targetLang, recentLangs) : ''}
     ${body}`;
 }
@@ -823,8 +830,10 @@ function formatEtymologyChain(result: DictionaryResult): string {
     parts.push(node(l.language || l.languageCode || '', l.term || '', shortGloss(l.gloss), false, l.languageCode || ''));
     parts.push(step(l.relation));
   }
-  // i18n-ignore: an English Wiktionary language name, like the chain's other language names.
-  parts.push(node('English', result.word || '', '', true, 'en'));
+  const headLang = result.detectedLanguage && result.detectedLanguage !== 'auto' ? result.detectedLanguage : 'en';
+  const headBase = headLang.toLowerCase().split('-')[0] || 'en';
+  const headLangLabel = (typeof languageName === 'function' ? languageName(headBase) : '') || headLang;
+  parts.push(node(headLangLabel, result.word || '', '', true, headLang));
   return `<div class="etymology-chain" role="list" aria-label="${tHtml('mobile.etymology.chain')}">${parts.join('')}</div>`;
 }
 
