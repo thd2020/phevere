@@ -239,7 +239,15 @@ export function scanTemplates(wikitext: string): RawTemplate[] {
 }
 
 function glossOf(t: RawTemplate, fallbackIndex: number): string | undefined {
-  return t.named.t || t.named.gloss || t.positional[fallbackIndex] || undefined;
+  const raw = t.named.t || t.named.gloss || t.positional[fallbackIndex];
+  if (!raw) return undefined;
+  const cleaned = raw
+    .replace(/\[\[[^\]|]+\|([^\]]+)\]\]/g, '$1')
+    .replace(/\[\[([^\]]+)\]\]/g, '$1')
+    .replace(/'''([^']*)'''/g, '$1')
+    .replace(/''([^']*)''/g, '$1')
+    .trim();
+  return cleaned || undefined;
 }
 
 const PREFIX_TEMPLATES = new Set(['pre', 'prefix']);

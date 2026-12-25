@@ -214,7 +214,7 @@ interface CachedSourceEntry {
 }
 
 interface WordSourceBucket {
-  v: 2;
+  v: 3;
   sources: Record<string, CachedSourceEntry>;
 }
 
@@ -1775,7 +1775,7 @@ export class DictionaryService extends BaseService {
         try {
           const saved = await store.get(bucketKey);
           const val = saved?.value as WordSourceBucket | undefined;
-          if (val && val.v === 2 && val.sources && typeof val.sources === 'object') {
+          if (val && val.v === 3 && val.sources && typeof val.sources === 'object') {
             this.wordBuckets.set(bucketKey, val);
             return val;
           }
@@ -1783,7 +1783,7 @@ export class DictionaryService extends BaseService {
           /* persistence optional */
         }
       }
-      const fresh: WordSourceBucket = { v: 2, sources: {} };
+      const fresh: WordSourceBucket = { v: 3, sources: {} };
       if (!this.wordBuckets.has(bucketKey)) this.wordBuckets.set(bucketKey, fresh);
       return this.wordBuckets.get(bucketKey)!;
     })().finally(() => {
@@ -1807,7 +1807,7 @@ export class DictionaryService extends BaseService {
       for (const k of keys) {
         const bucket = this.wordBuckets.get(k);
         if (!bucket) continue;
-        const snapshot: WordSourceBucket = { v: 2, sources: { ...bucket.sources } };
+        const snapshot: WordSourceBucket = { v: 3, sources: { ...bucket.sources } };
         const prev = this.bucketSaveChains.get(k) || Promise.resolve();
         const next = prev
           .then(() => Promise.resolve(store.set(k, snapshot, Date.now())))

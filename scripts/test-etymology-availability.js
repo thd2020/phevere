@@ -126,7 +126,7 @@ const plain = JSON.parse(JSON.stringify({
   assert.ok(!firstRun.etymology.includes('[Etymonline]'));
   await new Promise((r) => setTimeout(r, 20));
   const savedBucket = persisted.get('src-bucket:v2:orientation')?.value;
-  assert.ok(savedBucket && savedBucket.v === 2, 'Word bucket persisted.');
+  assert.ok(savedBucket && savedBucket.v === 3, 'Word bucket persisted.');
   assert.ok(savedBucket.sources['freeDictionary:orientation'], 'Successful freeDictionary cached.');
   assert.ok(savedBucket.sources['ety-wiktionary:orientation'], 'Successful Wiktionary etymology cached.');
   assert.ok(!savedBucket.sources['ety-etymonline:orientation'], 'Failed Etymonline must NOT be stored in cache.');

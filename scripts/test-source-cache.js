@@ -130,7 +130,7 @@ const flushMicrotasks = () => new Promise((r) => setTimeout(r, 20));
   await flushMicrotasks();
 
   const bucketAfterFirst = disk.get('src-bucket:v2:retryable')?.value;
-  assert.ok(bucketAfterFirst && bucketAfterFirst.v === 2, 'word bucket exists in store');
+  assert.ok(bucketAfterFirst && bucketAfterFirst.v === 3, 'word bucket exists in store');
   assert.equal(bucketAfterFirst.sources['wiktionary:retryable']?.status, 'ok');
   assert.equal(bucketAfterFirst.sources['datamuse:retryable']?.status, 'empty');
   assert.equal(bucketAfterFirst.sources['freeDictionary:retryable'], undefined, 'failed source must NOT be cached');
