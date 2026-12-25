@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Wrap a packaged Phevere.app in a UDZO .dmg (macOS hdiutil). No new npm deps.
+ * Wrap a packaged Phevere.app in a ULMO (LZMA) .dmg (macOS hdiutil, 10.15+). No new npm deps.
  *
  * Usage: node scripts/make-mac-dmg.js --dir out/phevere-darwin-arm64
  */
@@ -61,7 +61,7 @@ function main() {
       staging,
       '-ov',
       '-format',
-      'UDZO',
+      'ULMO',
       dest,
     ],
     { stdio: 'inherit' }

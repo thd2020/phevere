@@ -82,6 +82,7 @@ function linuxMakers() {
         options: {
           ...shared,
           license: 'MIT',
+          compressionLevel: 9,
         },
       }),
     );
@@ -102,7 +103,7 @@ function linuxMakers() {
           bin: 'phevere-appimage',
           icon: 'packaging/icon.png',
           categories: ['Education', 'Office', 'Dictionary'],
-          compressor: 'zstd',
+          compressor: 'xz',
         },
       }),
     );
@@ -110,6 +111,76 @@ function linuxMakers() {
     console.warn('[forge] skip AppImage maker (needs mksquashfs from squashfs-tools)');
   }
   return makers;
+}
+
+/**
+ * Keep only Phevere's 10 UI locales plus en-GB in packaged Chromium locale resources.
+ * Saves ~30 MiB raw (~4.5–4.9 MiB LZMA/ULMO). On macOS, run before signing so any
+ * future Developer ID signature covers the pruned Electron Framework bundle.
+ */
+const KEEP_ELECTRON_LOCALES = new Set([
+  'en-US',
+  'en-GB',
+  'zh-CN',
+  'zh-TW',
+  'ja',
+  'ko',
+  'es',
+  'fr',
+  'de',
+  'ru',
+  'pt-BR',
+]);
+
+const KEEP_MAC_LPROJ = new Set([
+  'base',
+  'en',
+  ...Array.from(KEEP_ELECTRON_LOCALES, (l) => l.toLowerCase()),
+  ...Array.from(KEEP_ELECTRON_LOCALES, (l) => l.replace(/-/g, '_').toLowerCase()),
+]);
+
+function pruneElectronLocales(appRoot, platform) {
+  if (platform === 'darwin') {
+    let appBundle = appRoot;
+    if (!fs.existsSync(path.join(appBundle, 'Contents', 'Frameworks')) && fs.existsSync(appRoot)) {
+      const appName = fs.readdirSync(appRoot).find((n) => n.endsWith('.app'));
+      if (appName) appBundle = path.join(appRoot, appName);
+    }
+    const fwRes = path.join(
+      appBundle,
+      'Contents',
+      'Frameworks',
+      'Electron Framework.framework',
+      'Versions',
+      'A',
+      'Resources',
+    );
+    if (!fs.existsSync(fwRes)) return;
+    let removed = 0;
+    for (const entry of fs.readdirSync(fwRes)) {
+      if (!entry.endsWith('.lproj')) continue;
+      const code = entry.slice(0, -'.lproj'.length).toLowerCase();
+      if (!KEEP_MAC_LPROJ.has(code)) {
+        fs.rmSync(path.join(fwRes, entry), { recursive: true, force: true });
+        removed += 1;
+      }
+    }
+    if (removed) console.log(`[forge] pruned ${removed} unused macOS Chromium locale bundles`);
+    return;
+  }
+
+  const localesDir = path.join(appRoot, 'locales');
+  if (!fs.existsSync(localesDir)) return;
+  let removed = 0;
+  for (const entry of fs.readdirSync(localesDir)) {
+    if (!entry.endsWith('.pak')) continue;
+    const code = entry.slice(0, -'.pak'.length);
+    if (!KEEP_ELECTRON_LOCALES.has(code)) {
+      fs.rmSync(path.join(localesDir, entry), { force: true });
+      removed += 1;
+    }
+  }
+  if (removed) console.log(`[forge] pruned ${removed} unused Electron locale paks`);
 }
 
 /**
@@ -220,6 +291,7 @@ module.exports = {
       const platform = pkg.platform;
       const arch = Array.isArray(pkg.arch) ? pkg.arch[0] : pkg.arch;
       for (const out of pkg.outputPaths || []) {
+        pruneElectronLocales(out, platform);
         verifyDir(out, platform, arch);
         if (platform === 'linux') writeAppImageLauncher(out);
       }
