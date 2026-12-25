@@ -55,6 +55,73 @@ const { extractIpaFromWikitext, formatPronunciationLine } = core('pronunciation.
   assert.deepStrictEqual(shown([{ ipa: 'ˈwɪm.zi', accent: 'us' }, { ipa: 'ˈwɪmzi', accent: 'other' }]), ['us ˈwɪm.zi']);
   // Another language keeps its own transcriptions, with no accent read into a Spanish r.
   assert.deepStrictEqual(shown([{ ipa: 'aˈmor', accent: 'other' }, { ipa: 'aˈmoɾ', accent: 'other' }], 'es'), ['other aˈmor', 'other aˈmoɾ']);
+
+  // Accents stay grouped together (UK | UK | US, never UK | US | UK).
+  assert.deepStrictEqual(
+    shown([
+      { ipa: 'ˈtɪŋk.tʃə', accent: 'uk' },
+      { ipa: 'ˈtɪŋk.tʃɚ', accent: 'us' },
+      { ipa: 'ˈtɪŋk.tjə', accent: 'uk' },
+    ]),
+    ['uk ˈtɪŋk.tʃə', 'uk ˈtɪŋk.tjə', 'us ˈtɪŋk.tʃɚ'],
+    'UK variants stay adjacent ahead of US',
+  );
+
+  // Identical US/UK IPA collapses to one chip when there are no distinct recordings,
+  // and stays two chips when UK and US carry distinct recordings.
+  assert.deepStrictEqual(
+    shown([
+      { ipa: 'ˈkæt', accent: 'uk' },
+      { ipa: 'ˈkæt', accent: 'us' },
+    ]),
+    ['other ˈkæt'],
+    'identical US/UK IPA without audio collapses to one unlabelled chip',
+  );
+  assert.deepStrictEqual(
+    shown([
+      { ipa: 'ˈkæt', accent: 'uk', audioUrl: 'https://example.org/uk.ogg' },
+      { ipa: 'ˈkæt', accent: 'us', audioUrl: 'https://example.org/us.ogg' },
+    ]),
+    ['uk ˈkæt', 'us ˈkæt'],
+    'identical US/UK IPA with distinct recordings keeps both chips',
+  );
+
+  // hintHasUs requires a boundary before "us" so Aus., focus.ogg, and radius_1.ogg are not US.
+  const { accentsFromHint } = core('pronunciation.ts');
+  assert.deepStrictEqual(accentsFromHint('Aus.'), ['other']);
+  assert.deepStrictEqual(accentsFromHint('focus.ogg'), ['other']);
+  assert.deepStrictEqual(accentsFromHint('radius_1.ogg'), ['other']);
+  assert.deepStrictEqual(accentsFromHint('en-au-focus.ogg'), ['other']);
+  assert.deepStrictEqual(accentsFromHint('en-us-focus.ogg'), ['us']);
+  assert.deepStrictEqual(accentsFromHint('us_focus.ogg'), ['us']);
+  assert.deepStrictEqual(accentsFromHint('GA'), ['us']);
+
+  // Multi-etymology level-4 ====Pronunciation==== headings are all extracted (and stop before other languages).
+  const multiEtyWiki = `==English==
+===Etymology 1===
+From Old English.
+====Pronunciation====
+* {{a|UK}} {{IPA|en|/tɪə/}}
+* {{a|US}} {{IPA|en|/tɪɚ/}}
+====Noun====
+# A drop of liquid from the eye.
+===Etymology 2===
+From Old English.
+====Pronunciation====
+* {{a|UK}} {{IPA|en|/tɛə/}}
+* {{a|US}} {{IPA|en|/tɛɚ/}}
+====Verb====
+# To rip apart.
+==French==
+===Pronunciation===
+* {{IPA|en|/fɒls/}}
+`;
+  const multiIpa = extractIpaFromWikitext(multiEtyWiki).map((p) => `${p.accent} ${p.ipa}`);
+  assert.deepStrictEqual(
+    multiIpa,
+    ['uk tɪə', 'us tɪɚ', 'uk tɛə', 'us tɛɚ'],
+    'level-4 Pronunciation sections across multiple etymologies are extracted without bleeding into other languages',
+  );
 }
 
 // Smart host priority ordering, accent-specific lookup, pure-JS MD5 Commons direct URL resolution, and capped recording wait.

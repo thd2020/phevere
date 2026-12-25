@@ -2823,7 +2823,7 @@ export class DictionaryService extends BaseService {
           : datamuseIpa
             ? [{ ipa: datamuseIpa, accent: 'us' as const, source: 'Datamuse' }]
             : undefined;
-      const ipaList = tidyPronunciations(mergePronunciations(pronunciations, fallbackIpa), sourceLanguage);
+      const ipaList = tidyPronunciations(mergePronunciations(pronunciations, fallbackIpa), entryCode);
       const ipaLine = formatPronunciationLine(ipaList) || pronunciation;
       const wordFamily = rankFamilyByFrequency(mergeWordFamilyGroupsFor(
         headword,
@@ -2832,7 +2832,7 @@ export class DictionaryService extends BaseService {
         familyFromEtymologyChain(etymologyChain, headword),
         buildWordFamily({
           surface: headword,
-          language: sourceLanguage,
+          language: entryCode,
           definitions: mergedDefinitions,
         }),
       ), familyFrequencies, phraseFrequencies);

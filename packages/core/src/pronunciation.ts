@@ -30,11 +30,16 @@ export function cleanIpa(raw?: string): string {
 }
 
 function hintHasUs(h: string): boolean {
-  return /\b(us|ga|genam|america|general american)\b/.test(h) || /[-_/]us[-_./]/.test(h) || /us[-_.]/.test(h);
+  return /\b(us|ga|genam|america|general american)\b/.test(h) || /[-_/]us[-_./]/.test(h) || /(?:^|[-_/\s])us[-_.]/.test(h);
 }
 
 function hintHasUk(h: string): boolean {
-  return /\b(uk|gb|rp|brit|received)\b/.test(h) || /[-_/]uk[-_./]/.test(h) || /[-_/]gb[-_./]/.test(h);
+  return (
+    /\b(uk|gb|rp|brit|received)\b/.test(h) ||
+    /[-_/]uk[-_./]/.test(h) ||
+    /[-_/]gb[-_./]/.test(h) ||
+    /(?:^|[-_/\s])(?:uk|gb)[-_.]/.test(h)
+  );
 }
 
 /** One IPA line may be tagged `a=RP,GA` — keep both, do not pick the first match. */
@@ -130,10 +135,24 @@ function parseWikiAudioTemplate(argsRaw: string): { url: string; accents: Accent
 /** Pull {{IPA|en|/…/|a=GA}} (and nearby {{a|RP}}) from English Pronunciation. */
 export function extractIpaFromWikitext(wikitext: string): Pronunciation[] {
   if (!wikitext) return [];
-  const start = wikitext.indexOf('==English==');
-  const english = start >= 0 ? wikitext.slice(start) : wikitext;
-  const pronMatch = english.match(/===\s*Pronunciation\s*===([\s\S]*?)(?=\n===\s*[A-Za-z]|\n==[^=]|$)/i);
-  const block = pronMatch ? pronMatch[1] : english.slice(0, 4000);
+  const startMatch = /^==\s*English\s*==\s*$/m.exec(wikitext);
+  let english = wikitext;
+  if (startMatch) {
+    const after = wikitext.slice(startMatch.index + startMatch[0].length);
+    const nextLang = after.search(/^==\s*[^=\n]+\s*==\s*$/m);
+    english = nextLang >= 0 ? after.slice(0, nextLang) : after;
+  }
+  const pronBlocks: string[] = [];
+  const pronRe = /^(={3,4})\s*Pronunciation(?:\s+\d+)?\s*\1\s*$/gim;
+  let pm: RegExpExecArray | null;
+  while ((pm = pronRe.exec(english))) {
+    const level = pm[1].length;
+    const bodyStart = pm.index + pm[0].length;
+    const rest = english.slice(bodyStart);
+    const nextHeading = new RegExp(`^={2,${level}}[^=\\n]`, 'm').exec(rest);
+    pronBlocks.push(nextHeading ? rest.slice(0, nextHeading.index) : rest);
+  }
+  const block = pronBlocks.length ? pronBlocks.join('\n') : english.slice(0, 4000);
   const lines = block.split('\n');
   const out: Pronunciation[] = [];
   const seen = new Set<string>();
@@ -363,9 +382,17 @@ export function tidyPronunciations(list: Pronunciation[] | undefined, lang?: str
     shown.push(g.p);
     keys.add(loose(g.p.ipa));
   };
-  show(uk[0]);
-  show(us[0]);
-  const labelled = shown.length > 0;
+  const samePrimary = uk[0] && us[0] && ipaKey(uk[0].p.ipa) === ipaKey(us[0].p.ipa);
+  const distinctAudio = !!(uk[0]?.p.audioUrl && us[0]?.p.audioUrl && uk[0].p.audioUrl !== us[0].p.audioUrl);
+  if (samePrimary && !distinctAudio) {
+    if (uk[0].p.audioUrl && !us[0].p.audioUrl) show(uk[0]);
+    else if (us[0].p.audioUrl && !uk[0].p.audioUrl) show(us[0]);
+    else show({ p: { ...uk[0].p, accent: 'other' } });
+  } else {
+    show(uk[0]);
+    show(us[0]);
+  }
+  const labelled = !!(uk[0] || us[0]);
   // Then the best-supported remaining transcription that sounds different from those shown.
   const rest = [...uk.slice(1), ...us.slice(1), ...other].sort((a, b) => b.count - a.count || a.first - b.first);
   let more = labelled ? 1 : 2;
@@ -375,6 +402,9 @@ export function tidyPronunciations(list: Pronunciation[] | undefined, lang?: str
     show(g);
     more -= 1;
   }
+  // Keep accents grouped cleanly (all UK chips adjacent, then US, then unlabelled) — never UK | US | UK.
+  const ACCENT_ORDER: Record<AccentTag, number> = { uk: 0, us: 1, other: 2 };
+  shown.sort((a, b) => ACCENT_ORDER[a.accent || 'other'] - ACCENT_ORDER[b.accent || 'other']);
   const audioOnly = all.filter((p) => !p.ipa && p.audioUrl);
   return [...shown, ...audioOnly];
 }
