@@ -410,6 +410,68 @@ configureCore({ ...coreConfig, lookupCache: { get: () => null, set: () => {} } }
   );
   assert.equal(latinMacron.detectedLanguage, 'la');
 
+  // Translation provider fixes: Youdao `from` mapping, DeepL Pro/Free endpoint + omitted auto source_lang + uppercased target_lang,
+  // and updateSignature coverage of synonyms/antonyms/collocations/examples & senses beyond 6.
+  {
+    const txCalls = [];
+    const txSvc = new DictionaryService();
+    txSvc.setYoudaoCredentials('yd-key', 'yd-secret');
+    txSvc.getYoudaoData = async (_text, from, to) => {
+      txCalls.push({ provider: 'youdao', from, to });
+      return { word: _text, definitions: [], translations: [{ language: to, text: 'ok' }] };
+    };
+    await txSvc.translateWithProvider('youdao', 'hello', 'zh', 'en');
+    await txSvc.translateWithProvider('youdao', 'bonjour', 'en', 'fr');
+    await txSvc.translateWithProvider('youdao', 'hallo', 'zh-TW', 'de');
+    await txSvc.translateWithProvider('youdao', 'world', 'en', 'auto');
+    assert.deepEqual(
+      txCalls,
+      [
+        { provider: 'youdao', from: 'en', to: 'zh-CHS' },
+        { provider: 'youdao', from: 'fr', to: 'en' },
+        { provider: 'youdao', from: 'de', to: 'zh-CHT' },
+        { provider: 'youdao', from: 'auto', to: 'en' },
+      ],
+      'Youdao maps en/fr/de/auto properly instead of defaulting to zh-CHS',
+    );
+
+    const deeplCalls = [];
+    txSvc.request = async (url, init) => {
+      deeplCalls.push({ url, body: String(init?.body || '') });
+      return { translations: [{ text: 'translated', detected_source_language: 'FR' }] };
+    };
+    txSvc.setDeepLApiKey('free-key:fx');
+    await txSvc.translateWithProvider('deepl', 'bonjour', 'en', 'auto');
+    txSvc.setDeepLApiKey('pro-key-no-fx');
+    await txSvc.translateWithProvider('deepl', 'hello', 'zh', 'en');
+    assert.equal(deeplCalls[0].url, 'https://api-free.deepl.com/v2/translate', ':fx key uses api-free.deepl.com');
+    assert.match(deeplCalls[0].body, /target_lang=EN-US/, 'en target_lang uppercased to EN-US');
+    assert.ok(!/source_lang=/.test(deeplCalls[0].body), 'auto source_lang omitted for DeepL');
+    assert.equal(deeplCalls[1].url, 'https://api.deepl.com/v2/translate', 'Pro key uses api.deepl.com');
+    assert.match(deeplCalls[1].body, /target_lang=ZH/, 'zh target_lang uppercased to ZH');
+    assert.match(deeplCalls[1].body, /source_lang=EN/, 'en source_lang uppercased to EN');
+
+    // updateSignature reflects late synonyms/collocations/examples and sense #7+.
+    const baseDefs = Array.from({ length: 8 }, (_, i) => ({
+      partOfSpeech: 'noun',
+      meaning: `Sense ${i + 1}.`,
+      source: 'Wiktionary',
+    }));
+    const r0 = { word: 'w', definitions: baseDefs, translations: [], examples: [], sources: [] };
+    const rLateSense7 = {
+      ...r0,
+      definitions: baseDefs.map((d, i) => (i === 7 ? { ...d, labels: ['alchemy'] } : d)),
+    };
+    const rLateColl = {
+      ...r0,
+      definitions: baseDefs.map((d, i) => (i === 0 ? { ...d, collocations: ['tincture of iodine'] } : d)),
+    };
+    const rLateSyn = { ...r0, synonyms: ['tint'] };
+    assert.notEqual(txSvc.updateSignature(r0), txSvc.updateSignature(rLateSense7), 'updateSignature catches sense #7+ changes');
+    assert.notEqual(txSvc.updateSignature(r0), txSvc.updateSignature(rLateColl), 'updateSignature catches collocation enrichment');
+    assert.notEqual(txSvc.updateSignature(r0), txSvc.updateSignature(rLateSyn), 'updateSignature catches top-level synonyms');
+  }
+
   // Built-in offline Easter egg for "phevere" regardless of letter case.
   configureCore({
     ...coreConfig,

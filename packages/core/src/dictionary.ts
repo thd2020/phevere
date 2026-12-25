@@ -90,7 +90,7 @@ import { budgetMs, cancelledError, connectionSilent, hostSilent, isCancelled, ne
 import { registerWiktionaryWikitextSource } from './sense-images';
 import { checkApiKey, type ApiKeyCheck, type ApiProviderId } from './api-key-check';
 import { detectLanguageLocal, englishCandidateWords, isAmbiguousHan, remoteFitsScript } from './lang-detect';
-import { isCmuWord, warmCmuIpa } from './cmu-ipa';
+import { isCmuWord } from './cmu-ipa';
 import { fetchInflections, hasInflections, selectInflections, type WordInflections } from './inflections';
 import { closestSpelling } from './vocab-lemma';
 import { capitalBelongsByWiktionary, caseVerdict, hasProperNoun } from './translation-case';
@@ -404,7 +404,6 @@ export class DictionaryService extends BaseService {
    * the same key gets the latest partial result and joins the remaining updates.
    */
   private inflight = new Map<string, { latest?: DictionaryResult; listeners: Set<(r: DictionaryResult) => void> }>();
-  private cmuWarm = setTimeout(() => warmCmuIpa(), 0);
   private remoteDetectMemo = new Map<string, string>();
   /** Unified per-word cache bucket storing only fetched source results (`ok` or confirmed `empty`). */
   private wordBuckets = new Map<string, WordSourceBucket>();
@@ -1731,8 +1730,10 @@ export class DictionaryService extends BaseService {
     return [
       (r.definitions || []).length,
       (r.definitions || [])
-        .slice(0, 6)
-        .map((d) => `${d.partOfSpeech}:${(d.meaning || '').slice(0, 28)}:${(d.grammar || []).join(',')}:${(d.labels || []).join(',')}`)
+        .map(
+          (d) =>
+            `${d.partOfSpeech}:${(d.meaning || '').slice(0, 28)}:${(d.grammar || []).join(',')}:${(d.labels || []).join(',')}:${(d.synonyms || []).join(',')}:${(d.antonyms || []).join(',')}:${(d.collocations || []).join(',')}:${(d.examples || []).map((e) => e.slice(0, 20)).join('|')}`,
+        )
         .join(';'),
       JSON.stringify(r.headGrammar || {}),
       (r.languages || []).map((l) => `${l.code}:${l.current ? 1 : 0}`).join(','),
@@ -1741,6 +1742,8 @@ export class DictionaryService extends BaseService {
       (r.pronunciations || []).map((p) => `${p.accent}:${p.ipa}:${p.audioUrl || ''}`).join(','),
       (r.translations || []).map((t) => t.text).join('|'),
       (r.examples || []).length,
+      (r.synonyms || []).length,
+      (r.antonyms || []).length,
       (r.etymology || '').length,
       JSON.stringify(r.metadata?.etymologyUnavailable || []),
       // A later family source or the frequencies can add words or reorder them in the same groups.
@@ -2231,7 +2234,7 @@ export class DictionaryService extends BaseService {
           this.cachedSource(
             'youdao',
             text,
-            () => this.getYoudaoData(text, 'zh-CHS', 'en'),
+            () => this.getYoudaoData(text, this.youdaoLang(sourceLanguage, 'auto'), 'en'),
             (d) => !!(d && (d.definitions?.length || d.translations?.length)),
             bucketWord,
             markMiss,
@@ -4922,6 +4925,39 @@ export class DictionaryService extends BaseService {
     return undefined;
   }
 
+  private youdaoLang(code?: string, fallback = 'auto'): string {
+    const raw = String(code || '').trim().toLowerCase().replace(/_/g, '-');
+    if (!raw || raw === 'auto') return fallback;
+    if (raw === 'zh-tw' || raw === 'zh-hk' || raw === 'zh-hant' || raw === 'zh-cht') return 'zh-CHT';
+    if (raw === 'zh' || raw.startsWith('zh-')) return 'zh-CHS';
+    return raw.split('-')[0];
+  }
+
+  private deeplHost(): string {
+    return this.deeplApiKey && !this.deeplApiKey.trim().endsWith(':fx')
+      ? 'api.deepl.com'
+      : 'api-free.deepl.com';
+  }
+
+  private deeplTargetLang(code: string): string {
+    const raw = String(code || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (!raw || raw === 'auto') return 'EN-US';
+    if (raw === 'en' || raw === 'en-us') return 'EN-US';
+    if (raw === 'en-gb' || raw === 'en-uk') return 'EN-GB';
+    if (raw === 'pt' || raw === 'pt-br') return 'PT-BR';
+    if (raw === 'pt-pt') return 'PT-PT';
+    if (raw === 'zh-tw' || raw === 'zh-hk' || raw === 'zh-hant' || raw === 'zh-cht') return 'ZH-HANT';
+    if (raw === 'zh' || raw.startsWith('zh-')) return 'ZH';
+    return raw.split('-')[0].toUpperCase();
+  }
+
+  private deeplSourceLang(code?: string): string | undefined {
+    const raw = String(code || '').trim().toLowerCase().replace(/_/g, '-');
+    if (!raw || raw === 'auto') return undefined;
+    if (raw.startsWith('zh')) return 'ZH';
+    return raw.split('-')[0].toUpperCase();
+  }
+
   /**
    * Get best available translation
    */
@@ -4934,12 +4970,9 @@ export class DictionaryService extends BaseService {
     if (provider === 'youdao') {
       if (!this.youdaoAppKey || !this.youdaoAppSecret) return null;
       try {
-        const from = sourceLanguage === 'ja' ? 'ja' : sourceLanguage === 'ko' ? 'ko' : 'zh-CHS';
-        const to =
-          targetLanguage === 'zh' || targetLanguage.startsWith('zh')
-            ? 'zh-CHS'
-            : targetLanguage || 'en';
-        const youdao = await this.getYoudaoData(text, from, to === 'en' ? 'en' : to);
+        const from = this.youdaoLang(sourceLanguage, 'auto');
+        const to = this.youdaoLang(targetLanguage, 'en');
+        const youdao = await this.getYoudaoData(text, from, to);
         const t = youdao?.translations?.[0];
         if (t?.text) return { ...t, source: 'Youdao API' };
       } catch (error) {
@@ -5083,8 +5116,9 @@ export class DictionaryService extends BaseService {
     if (provider === 'deepl') {
       if (!this.deeplApiKey) return null;
       try {
-        const body = `${items.map((t) => `text=${encodeURIComponent(t)}`).join('&')}&target_lang=${encodeURIComponent(targetLanguage)}`;
-        const r = await this.request<{ translations?: { text: string; detected_source_language?: string }[] }>('https://api-free.deepl.com/v2/translate', {
+        const target = this.deeplTargetLang(targetLanguage);
+        const body = `${items.map((t) => `text=${encodeURIComponent(t)}`).join('&')}&target_lang=${encodeURIComponent(target)}`;
+        const r = await this.request<{ translations?: { text: string; detected_source_language?: string }[] }>(`https://${this.deeplHost()}/v2/translate`, {
           method: 'POST',
           headers: { ...form, Authorization: `DeepL-Auth-Key ${this.deeplApiKey}` },
           body,
@@ -5245,7 +5279,7 @@ export class DictionaryService extends BaseService {
         }
         const p = order[next++];
         running += 1;
-        waitingOn = DictionaryService.TRANSLATION_HOSTS[p];
+        waitingOn = p === 'deepl' ? this.deeplHost() : DictionaryService.TRANSLATION_HOSTS[p];
         void this.translateWithProvider(p, text, targetLanguage, sourceLanguage)
           .catch((): null => null)
           .then((hit) => {
@@ -5287,21 +5321,27 @@ export class DictionaryService extends BaseService {
    */
   private async getDeepLTranslation(text: string, targetLanguage: string, sourceLanguage: string): Promise<Translation | null> {
     try {
-      const url = 'https://api-free.deepl.com/v2/translate';
-      const response = await this.request<{ translations: { text: string; detected_source_language: string }[] }>(url, {
+      const url = `https://${this.deeplHost()}/v2/translate`;
+      const target = this.deeplTargetLang(targetLanguage);
+      const source = this.deeplSourceLang(sourceLanguage);
+      const params = [`text=${encodeURIComponent(text)}`, `target_lang=${encodeURIComponent(target)}`];
+      if (source) params.push(`source_lang=${encodeURIComponent(source)}`);
+      const response = await this.request<{ translations: { text: string; detected_source_language?: string }[] }>(url, {
         method: 'POST',
         headers: {
           'Authorization': `DeepL-Auth-Key ${this.deeplApiKey}`,
           'Content-Type': 'application/x-www-form-urlencoded'
         },
-        body: `text=${encodeURIComponent(text)}&target_lang=${targetLanguage}&source_lang=${sourceLanguage}`
+        body: params.join('&')
       });
 
       if (response.translations && response.translations.length > 0) {
+        const detected = response.translations[0].detected_source_language?.toLowerCase();
         return {
           language: targetLanguage,
           text: response.translations[0].text,
-          confidence: 0.95
+          confidence: 0.95,
+          ...(detected ? { detectedSourceLanguage: detected } : {}),
         };
       }
 
