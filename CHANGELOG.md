@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.12] - 2026-12-25
+
+### Changed
+
+- Much smaller installers across every platform (2026-12-25):
+  - **Android:** switched release APKs to a universal ARM build (`arm64-v8a` + `armeabi-v7a`) with compressed native libraries, R8 shrinking, dead `sherpa-onnx` C/C++ libraries removed, English+Mandarin eSpeak data only (reclaiming old unpacked data on upgrade), and production sourcemaps and unused fonts stripped.
+  - **macOS, Windows, and Linux:** switched macOS DMGs to LZMA (`ULMO`), Linux AppImages to `xz`, and RPMs to max compression; removed production sourcemaps, Windows DirectML GPU DLLs, unused Chromium locales, bundled `sharp` (all desktop platforms now decode OCR images via Electron's built-in `nativeImage`), debug `sql.js` files, `koffi` source files, duplicate renderer lookup tables, and unused fonts; moved the desktop Kokoro `sherpa-onnx` runtime to download on demand alongside neural voices.
+  - **iOS:** stripped non-global release symbols, production sourcemaps, and unused fonts.
+
+### Fixed
+
+- Lookup, lexicon, audio, etymology, and translation (2026-12-25): stopped collocations from repeating verbatim inside sense examples (such as `tincture`), filtered Wiktionary umbrella headings (such as `"Scientific and alchemical senses."`) out of numbered senses, fixed sub-sense status label inheritance and `except` phrasing, grouped pronunciation pills cleanly by accent (`UK | UK | US`) with accurate variant IPA synthesis, repaired etymology template rendering (`doublet`, `glossary`, `la-new`, `{{m|la||...}}`) and macron lookup fallback (`tīnctūra`), fixed Youdao/DeepL translation parameters and the default `Detect → Chinese` language swap, stopped CJK word-family template leaks, and bumped the local lookup cache schema so upgraded installs refresh stale entries immediately.
+- Learning, review, word books, imports, and sync (2026-12-25): allowed unreviewed saved words to be studied inside single-book and user-made word books, stopped quiz reviews from bumping word metadata timestamps (preventing cross-device edit overwrites and resurrected deletes), fixed the background enrichment infinite retry loop, isolated cross-language homographs across word books and sync, fixed multi-line Anki/CSV and `.pvbook` imports, fixed Japanese dakuten and CJK quiz grading, multi-match cloze and `-e` stem masking, preview interval fuzz stability, progress charts, and flashcard/map leaks.
+- Desktop app, OCR, quick panel, settings, and updater (2026-12-25): fixed switching back from Full pop-up to Icon strip being overwritten, fixed live audio settings being ignored in Words and Learn, stopped OCR from capturing its own progress toast or clipping maximized windows, hardened IPC channel allowlists and external URL checks, fixed updater rollback/HTTP 416/quit ordering, narrow Settings scrolling, Quick Panel accidental text replacement on drag-select, and popup shortcut/zoom/rail bugs.
+- Mobile Android and iOS reliability and UI (2026-12-25): fixed iOS `.ogg`/404 audio 120-second hangs and mute-switch silence, fixed iOS binary `.pvbook`/`.apkg` imports and export-cancel state, added versioned SQLite sync between the iOS pop-up and main app, wired external `_blank` links and confirm delegates on iOS/Android, routed mobile TTS by word language, respected CC-CEDICT off-toggles, and fixed iOS toast Undo contrast, Scan overlay z-index stacking, and touch targets.
+
 ## [4.3.11] - 2026-12-25
 
 ### Added
