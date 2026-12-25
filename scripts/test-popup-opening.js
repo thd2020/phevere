@@ -172,6 +172,42 @@ app.whenReady().then(async () => {
   await tick();
   assert.equal(await js(`document.querySelector('.result-word')?.textContent`), 'beta',
     'a selection that reaches a just-expanded strip must replace the previous word');
+  // Background update for the same word preserves lexicon scrollTop; a new word or language resets it to 0.
+  const scrollCheck = await js(`(async () => {
+    const defs = Array.from({ length: 18 }, (_, i) => ({
+      partOfSpeech: 'noun',
+      meaning: 'Sense #' + (i + 1) + ' with enough text to overflow the panel vertically and require scrolling.',
+      source: 'Wiktionary',
+    }));
+    const r1 = { word: 'scrollword', detectedLanguage: 'en', definitions: defs, translations: [], examples: [], sources: ['Wiktionary'] };
+    currentResult = r1;
+    displayDictionaryResult(r1);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const p1 = document.querySelector('.lexicon-pos-panel');
+    p1.scrollTop = 120;
+    const before = p1.scrollTop;
+    const r1Updated = { ...r1, definitions: [...defs, { partOfSpeech: 'noun', meaning: 'Late background sense.', source: 'Wiktionary' }] };
+    currentResult = r1Updated;
+    displayDictionaryResult(r1Updated);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const afterSameWord = document.querySelector('.lexicon-pos-panel').scrollTop;
+    const rDiffLang = { ...r1, detectedLanguage: 'da' };
+    currentResult = rDiffLang;
+    displayDictionaryResult(rDiffLang);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const afterDiffLang = document.querySelector('.lexicon-pos-panel').scrollTop;
+    document.querySelector('.lexicon-pos-panel').scrollTop = 120;
+    const rNewWord = { ...r1, word: 'otherword', detectedLanguage: 'en' };
+    currentResult = rNewWord;
+    displayDictionaryResult(rNewWord);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const afterNewWord = document.querySelector('.lexicon-pos-panel').scrollTop;
+    return { before, afterSameWord, afterDiffLang, afterNewWord };
+  })()`);
+  assert.ok(scrollCheck.before > 0, `panel should scroll (got ${scrollCheck.before})`);
+  assert.equal(scrollCheck.afterSameWord, scrollCheck.before, 'same word+lang update must preserve scrollTop');
+  assert.equal(scrollCheck.afterDiffLang, 0, 'switching language on same spelling must reset scrollTop to 0');
+  assert.equal(scrollCheck.afterNewWord, 0, 'opening a brand-new word must reset scrollTop to 0');
   win.close();
   console.log('Popup opening passed: default strip, options without a switch for how lookups open and laid out cleanly, full pop-up with no strip first, in-place lookup with Back, the old pop-up choice moved once, successive and out-of-order selection payloads, restored strip, and a selection reaching a just-expanded strip.');
   app.exit(0);

@@ -2938,6 +2938,15 @@ function startAutoCloseTimeout() {
          const resultsContainer = document.getElementById('dictionary-results');
          showDictionaryResults(currentTab === 'lexicon' ? 'fill' : 'flow');
 
+         // Capture previous scroll state BEFORE createLexiconCard mutates lastLexiconWord/lastLexiconLang.
+         var prevPanel = currentTab === 'lexicon' ? resultsContainer.querySelector('.lexicon-pos-panel') : null;
+         var prevWordFold = foldLookupKey(lastLexiconWord || '');
+         var prevLexLang = lastLexiconLang;
+         var nextWordFold = foldLookupKey((result && result.word) || '');
+         var nextLexLang = (result && result.detectedLanguage) || '';
+         var sameLexiconWord = !!(prevPanel && prevWordFold && prevWordFold === nextWordFold && prevLexLang === nextLexLang);
+         var savedScrollTop = sameLexiconWord ? prevPanel.scrollTop : 0;
+
          let contentHtml = '';
          if (currentTab === 'translation') {
              const list = result.translations || [];
@@ -2963,13 +2972,10 @@ function startAutoCloseTimeout() {
              contentHtml = `<div class="error-message">${TH('popup.results.none')}</div>`;
          }
 
-          var prevPanel = currentTab === 'lexicon' ? resultsContainer.querySelector('.lexicon-pos-panel') : null;
-          var prevWordFold = foldLookupKey(lastLexiconWord || '');
-          var nextWordFold = foldLookupKey((result && result.word) || '');
-          var nextLexLang = (result && result.detectedLanguage) || '';
-          var sameLexiconWord = !!(prevPanel && prevWordFold && prevWordFold === nextWordFold && lastLexiconLang === nextLexLang);
-          var savedScrollTop = sameLexiconWord ? prevPanel.scrollTop : 0;
-          if (currentTab === 'lexicon') lastLexiconLang = nextLexLang;
+         if (currentTab === 'lexicon') {
+           lastLexiconWord = (result && result.word) || '';
+           lastLexiconLang = nextLexLang;
+         }
 
           resultsContainer.innerHTML = contentHtml;
           if (currentTab === 'lexicon') {
