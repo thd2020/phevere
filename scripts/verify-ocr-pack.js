@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Assert a packaged app dir (Phevere.app / win unpacked) contains the native
- * ONNX/sharp/gutenye files for its platform/arch, and no OCR models: those
- * come from the separate OCR pack (scripts/make-ocr-pack.js).
+ * ONNX/gutenye files for its platform/arch, and excludes sharp/@img and OCR models
+ * (models come from the separate OCR pack, scripts/make-ocr-pack.js).
  *
  * Usage:
  *   node scripts/verify-ocr-pack.js
@@ -115,18 +115,16 @@ function verifyDir(appRoot, platform, arch) {
     );
   }
 
-  const gutenye = path.join(unpacked, '@gutenye', 'ocr-node', 'build', 'index.js');
-  if (!exists(gutenye)) fail(`Packaged @gutenye/ocr-node missing: ${gutenye}`);
+  const gutenyeCommon = path.join(unpacked, '@gutenye', 'ocr-common', 'build', 'index.js');
+  if (!exists(gutenyeCommon)) fail(`Packaged @gutenye/ocr-common missing: ${gutenyeCommon}`);
 
-  const sharpPkg = path.join(unpacked, '@img', `sharp-${platform}-${arch}`, 'package.json');
-  const sharpWasm = path.join(unpacked, '@img', 'sharp-wasm32', 'package.json');
-  const sharpOk =
-    !usesSharp(platform) || exists(sharpPkg) || (platform === 'win32' && arch === 'arm64' && exists(sharpWasm));
-  if (!sharpOk) {
-    fail(
-      `Packaged sharp native missing: ${sharpPkg}` +
-        (platform === 'win32' && arch === 'arm64' ? ` (or wasm fallback ${sharpWasm})` : ''),
-    );
+  const gutenyeModels = path.join(unpacked, '@gutenye', 'ocr-models', 'node.js');
+  if (!exists(gutenyeModels)) fail(`Packaged @gutenye/ocr-models missing: ${gutenyeModels}`);
+
+  if (!usesSharp(platform)) {
+    for (const dir of [path.join(unpacked, 'sharp'), path.join(unpacked, '@img')]) {
+      if (exists(dir)) fail(`sharp/@img must not ship in packaged desktop apps (nativeImage is used): ${dir}`);
+    }
   }
 
   if (platform === 'darwin') {

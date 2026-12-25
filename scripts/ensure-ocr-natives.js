@@ -96,8 +96,10 @@ function sharpOk(platform, arch) {
 }
 
 function gutenyeOk() {
-  const p = path.join(ROOT, 'node_modules', '@gutenye', 'ocr-node', 'build', 'index.js');
-  if (!fs.existsSync(p)) fail('Missing @gutenye/ocr-node/build/index.js');
+  const common = path.join(ROOT, 'node_modules', '@gutenye', 'ocr-common', 'build', 'index.js');
+  if (!fs.existsSync(common)) fail('Missing @gutenye/ocr-common/build/index.js');
+  const models = path.join(ROOT, 'node_modules', '@gutenye', 'ocr-models', 'node.js');
+  if (!fs.existsSync(models)) fail('Missing @gutenye/ocr-models/node.js');
   const { patchGutenyeUnclip } = require('./patch-gutenye-unclip');
   patchGutenyeUnclip(ROOT);
 }

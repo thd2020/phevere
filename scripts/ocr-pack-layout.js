@@ -10,8 +10,6 @@ const ROOT = path.join(__dirname, '..');
 const OCR_SEED_PACKAGES = [
   'onnxruntime-node',
   'onnxruntime-common',
-  'sharp',
-  '@gutenye/ocr-node',
   '@gutenye/ocr-common',
   '@gutenye/ocr-models',
   'koffi',
@@ -35,11 +33,12 @@ const SHARP_PLATFORM = {
 };
 
 /**
- * Linux OCR decodes images with Electron's nativeImage (src/services/ocr-image-electron.ts):
- * sharp's bundled GLib aborts inside Electron there. Linux packages ship no sharp.
+ * All desktop platforms decode OCR images with Electron's nativeImage
+ * (src/services/ocr-image-electron.ts). Packaged apps ship no sharp/@img;
+ * sharp stays a dev/build-script dependency (installer icons & bitmaps).
  */
-function usesSharp(platform) {
-  return platform !== 'linux';
+function usesSharp() {
+  return false;
 }
 
 function argvFlag(name) {

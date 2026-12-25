@@ -2,17 +2,13 @@
  * electron-packager ignore for Forge's webpack plugin.
  *
  * The plugin's default ignore keeps only `/.webpack`, which drops webpack
- * externals (onnxruntime-node, sharp, @gutenye, koffi, sql.js). OCR then
- * cannot start in a packaged Mac zip. Keep those production trees.
+ * externals (onnxruntime-node, @gutenye/ocr-common, @gutenye/ocr-models, koffi).
+ * OCR then cannot start in a packaged app. Keep those production trees.
  *
  * Keep `/node_modules` itself — if the directory is ignored, packager never
  * visits children. Same for scoped roots (`/node_modules/@gutenye`): treating
  * `@gutenye` as a package name would drop every `@gutenye/*` tree.
- * Forge `packagerConfig.prune` is false so galactus does not drop nested
- * `@img` / optional natives.
- *
- * KEEP is computed on first ignore() call so `prePackage` can npm-install
- * the target-arch sharp binary first.
+ * Forge `packagerConfig.prune` is false so galactus does not drop optional natives.
  */
 'use strict';
 
@@ -32,14 +28,6 @@ function pkgDir(name) {
   return path.join(ROOT, 'node_modules', ...name.split('/'));
 }
 
-function addScopedPackages(keep, scope) {
-  const dir = path.join(ROOT, 'node_modules', scope);
-  if (!fs.existsSync(dir)) return;
-  for (const name of fs.readdirSync(dir)) {
-    if (fs.existsSync(path.join(dir, name, 'package.json'))) keep.add(`${scope}/${name}`);
-  }
-}
-
 function collectKeepPackages() {
   const keep = new Set(OCR_SEED_PACKAGES);
   const queue = [...OCR_SEED_PACKAGES];
@@ -54,10 +42,6 @@ function collectKeepPackages() {
       if (fs.existsSync(path.join(pkgDir(dep), 'package.json'))) queue.push(dep);
     }
   }
-  // sharp's @img/* binaries are usually hoisted; seed walk misses them if
-  // `sharp` itself is nested under @gutenye/ocr-node.
-  addScopedPackages(keep, '@img');
-  addScopedPackages(keep, '@gutenye');
   return keep;
 }
 
@@ -107,7 +91,12 @@ function packagerIgnore(file) {
 
   const pkg = topPackage(normalized);
   if (pkg) {
-    if (!usesSharp(platform) && (pkg === 'sharp' || pkg === '@img' || pkg.startsWith('@img/'))) return true;
+    if (
+      !usesSharp(platform) &&
+      (pkg === 'sharp' || pkg === '@img' || pkg.startsWith('@img/') || pkg === '@gutenye/ocr-node')
+    ) {
+      return true;
+    }
     if (isScopeOnly(pkg)) return !keepHasScope(pkg);
     if (!getKeep().has(pkg)) return true;
 
@@ -126,18 +115,6 @@ function packagerIgnore(file) {
     const koffiPlat = normalized.match(/^\/node_modules\/koffi\/build\/koffi\/([^/]+)/);
     if (koffiPlat) {
       return koffiPlat[1] !== `${platform}_${arch}`;
-    }
-
-    if (pkg.startsWith('@img/')) {
-      // sharp 0.33.5 has no win32-arm64 native; wasm32 is the OCR fallback.
-      if (pkg === '@img/sharp-wasm32' && platform === 'win32' && arch === 'arm64') {
-        return false;
-      }
-      const meta = readJson(path.join(pkgDir(pkg), 'package.json'));
-      const os = meta && Array.isArray(meta.os) ? meta.os : null;
-      const cpu = meta && Array.isArray(meta.cpu) ? meta.cpu : null;
-      if (os && !os.includes(platform)) return true;
-      if (cpu && !cpu.includes(arch)) return true;
     }
 
     return false;

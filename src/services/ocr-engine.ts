@@ -1,7 +1,7 @@
 /**
  * OCR engine facade (docs/OCR_CONTEXT_CAPTURE.md Phase 2).
  *
- * Primary: in-process onnxruntime-node + PP-OCR ONNX (via @gutenye/ocr-node)
+ * Primary: in-process onnxruntime-node + PP-OCR ONNX (via @gutenye/ocr-common + Electron nativeImage)
  * Fallback (dev / last resort): Python RapidOCR worker — not advertised in Settings
  */
 
@@ -225,11 +225,12 @@ async function loadOpenCvAndClipper(): Promise<{ cv: any; clipper: any }> {
 }
 
 /**
- * Linux: assemble the GutenYe backend ourselves so sharp never loads. Its
- * bundled GLib collides with the system GLib inside Electron; images go
- * through nativeImage instead (ocr-image-electron.ts).
+ * Assemble the GutenYe backend with Electron's Skia nativeImage instead of sharp
+ * across Windows, macOS, and Linux (ocr-image-electron.ts). Avoids bundling ~15-19 MiB
+ * of libvips/sharp natives and prevents GLib collisions on Linux.
  */
-async function loadGutenOcrLinux(): Promise<{ create: (opts: unknown) => Promise<any> }> {
+async function loadGutenOcr(): Promise<{ create: (opts: unknown) => Promise<any> }> {
+  assertOnnxNativeBinding();
   const file = (...parts: string[]) => {
     const abs = resolveNodeModuleFile(...parts);
     if (!abs) throw new Error(`Cannot find ${parts.join('/')} under node_modules`);
@@ -313,33 +314,6 @@ async function withoutOpencvProcessHandlers<T>(load: () => Promise<T>): Promise<
     }
     dropHandlersAddedSince(before);
   }
-}
-
-async function loadGutenOcr(): Promise<{ create: (opts: unknown) => Promise<any> }> {
-  assertOnnxNativeBinding();
-  if (process.platform === 'linux') return loadGutenOcrLinux();
-  const entry = resolveNodeModuleFile('@gutenye', 'ocr-node', 'build', 'index.js');
-  if (!entry) {
-    throw new Error('Cannot find @gutenye/ocr-node/build/index.js under node_modules');
-  }
-  const href = pathToFileURL(entry).href;
-  const mod = await importEsm(href);
-  // Replace GutenYe's OpenCV line-splitter with our leak-free, non-blocking implementation.
-  const commonAbs = resolveNodeModuleFile('@gutenye', 'ocr-common', 'build', 'index.js');
-  const backendAbs = resolveNodeModuleFile('@gutenye', 'ocr-common', 'build', 'backend', 'index.js');
-  if (commonAbs && backendAbs) {
-    const common = await importEsm(pathToFileURL(commonAbs).href);
-    const backend = await importEsm(pathToFileURL(backendAbs).href);
-    const { cv, clipper } = await loadOpenCvAndClipper();
-    common.registerBackend({
-      FileUtils: backend.FileUtils,
-      ImageRaw: backend.ImageRaw,
-      InferenceSession: backend.InferenceSession,
-      splitIntoLineImages: createSplitIntoLineImages(cv, clipper, backend.ImageRaw),
-      defaultModels: backend.defaultModels,
-    });
-  }
-  return mod.default || mod;
 }
 
 let gutenOcrLoad: Promise<{ create: (opts: unknown) => Promise<any> }> | null = null;

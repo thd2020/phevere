@@ -220,7 +220,7 @@ module.exports = {
       // @electron/packager has no `asarUnpack` array. AutoUnpackNativesPlugin
       // only unpacks `*.node`. Gutenye is ESM (`import()` cannot read asar).
       unpackDir:
-        '{node_modules/onnxruntime-node,node_modules/onnxruntime-common,node_modules/sharp,node_modules/@img,node_modules/@gutenye,node_modules/koffi,node_modules/sql.js}',
+        '{node_modules/onnxruntime-node,node_modules/onnxruntime-common,node_modules/@gutenye,node_modules/koffi,node_modules/sql.js}',
     },
     // Our ignore already keeps only .webpack + OCR/native trees. Default prune
     // uses galactus on package roots and can drop nested @img / optional natives.
