@@ -539,11 +539,7 @@ let macAxPromptOpen = false;
 let macAxPollTimer: ReturnType<typeof setInterval> | null = null;
 
 function broadcastMonitorMode(): void {
-  try {
-    mainWindow?.webContents.send('monitor-mode-changed', { mode: monitorSettings.mode });
-  } catch {
-    /* ignore */
-  }
+  broadcastToWindows('monitor-mode-changed', { mode: monitorSettings.mode });
 }
 
 function setMonitoringMode(mode: MonitorMode): void {
@@ -553,6 +549,7 @@ function setMonitoringMode(mode: MonitorMode): void {
   monitorSettings = mergeMonitorSettings({ mode }, monitorSettings);
   saveMonitorSettingsFile(monitorSettings);
   applyMonitoringFromMode();
+  applyHoverFromSettings();
   syncGlobalMonitorShortcuts();
   broadcastMonitorMode();
   updateTrayContextMenu();
@@ -664,6 +661,10 @@ function onTriggerShortcutAfterSelection(): void {
   }
   if (!ev || !String(ev.text || '').trim()) {
     log.debug('main', 'Trigger shortcut: no stored selection');
+    return;
+  }
+  if (ev.origin === 'search') {
+    log.debug('main', 'Trigger shortcut: ignoring search-origin entry');
     return;
   }
   const age = now - ev.timestamp;
@@ -854,11 +855,7 @@ function setHoverEnabled(enabled: boolean): void {
   saveMonitorSettingsFile(monitorSettings);
   applyHoverFromSettings();
   updateTrayContextMenu();
-  try {
-    mainWindow?.webContents.send('monitor-hover-changed', { hoverEnabled: enabled });
-  } catch {
-    /* ignore */
-  }
+  broadcastToWindows('monitor-hover-changed', { hoverEnabled: enabled });
   log.info('main', enabled ? 'Hover lookup enabled' : 'Hover lookup disabled');
   notifyUser(
     t(enabled ? 'main.notify.hoverOn' : 'main.notify.hoverOff', {
@@ -870,7 +867,7 @@ function setHoverEnabled(enabled: boolean): void {
 
 function applyHoverFromSettings(): void {
   const hover = ensureHoverLookup();
-  if (monitorSettings.hoverEnabled) {
+  if (monitorSettings.hoverEnabled && monitorSettings.mode !== 'off') {
     if (!hover.isRunning()) hover.start();
   } else if (hover.isRunning()) {
     hover.stop();
@@ -1460,7 +1457,6 @@ async function quitPhevere(): Promise<void> {
   if (appIsQuitting) return;
   appIsQuitting = true;
   log.info('main', 'Quit Phevere (orderly)');
-  await installPendingOnQuit();
 
   try {
     hoverLookup?.stop();
@@ -1525,6 +1521,10 @@ async function quitPhevere(): Promise<void> {
     bounded(stopSelectionMonitoring().catch((): undefined => undefined), 800),
     bounded(closeLocalDb().catch((): undefined => undefined), 700),
   ]);
+
+  // Launch any downloaded auto-update only after sync, selection/OCR, and SQLite have stopped
+  // so the Windows silent installer never races open file locks.
+  await installPendingOnQuit();
 
   const closeWin = (win: BrowserWindow | null | undefined) => {
     try {
@@ -3359,6 +3359,9 @@ ipcMain.handle(
     syncFixedAppShortcuts();
     applyHoverFromSettings();
     updateTrayContextMenu();
+    if (typeof payload?.hoverEnabled === 'boolean') {
+      broadcastToWindows('monitor-hover-changed', { hoverEnabled: monitorSettings.hoverEnabled });
+    }
     try {
       mainWindow?.webContents.send('monitor-shortcuts-changed', { ocrShortcut: monitorSettings.ocrShortcut });
     } catch {
@@ -4118,7 +4121,7 @@ ipcMain.handle('vocab-review', async (_e, id: string, grade: 1 | 2 | 3 | 4, deta
 ipcMain.handle('vocab-history', async () => listAnswerHistory());
 ipcMain.handle('review-goal-get', async () => getSyncedReviewGoal());
 ipcMain.handle('review-goal-set', async (_e, goal: number) => {
-  const n = Math.max(1, Math.min(200, Math.round(Number(goal) || 10)));
+  const n = Math.max(1, Math.min(999, Math.round(Number(goal) || 10)));
   await setSyncedReviewGoal(n);
   return { goal: n };
 });
@@ -4235,13 +4238,52 @@ function vocabEntriesFromJson(raw: string): vocabStore.VocabAddInput[] {
   return list.map((row: Record<string, unknown>) => vocabRowToInput(row));
 }
 
+function parseCsvRows(raw: string): string[][] {
+  const text = raw.replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cur);
+      cur = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(cur);
+      cur = '';
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.length > 0 || row.length > 0) {
+    row.push(cur);
+    if (row.some((c) => c.length > 0)) rows.push(row);
+  }
+  return rows;
+}
+
 function vocabEntriesFromCsv(raw: string): vocabStore.VocabAddInput[] {
-  const lines = raw.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.length);
-  if (lines.length < 2) return [];
-  const headers = splitCsvLine(lines[0]).map((h) => h.trim());
+  const rows = parseCsvRows(raw);
+  if (rows.length < 2) return [];
+  const headers = rows[0].map((h) => h.trim());
   const out: vocabStore.VocabAddInput[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cols = splitCsvLine(lines[i]);
+  for (let i = 1; i < rows.length; i++) {
+    const cols = rows[i];
     const row: Record<string, string> = {};
     headers.forEach((h, idx) => {
       row[h] = cols[idx] ?? '';
@@ -4268,34 +4310,6 @@ function vocabRowToInput(row: Record<string, unknown>): vocabStore.VocabAddInput
     sources,
     note: row.note ? String(row.note) : undefined,
   };
-}
-
-function splitCsvLine(line: string): string[] {
-  const out: string[] = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"' && line[i + 1] === '"') {
-        cur += '"';
-        i += 1;
-      } else if (ch === '"') {
-        inQuotes = false;
-      } else {
-        cur += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ',') {
-      out.push(cur);
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  out.push(cur);
-  return out;
 }
 
 // Offline dictionary packs
@@ -4744,19 +4758,44 @@ app.on('activate', () => {
   }
 });
 
+const EXTERNAL_PROTOCOLS = new Set(['https:', 'http:', 'mailto:']);
+const IN_APP_PROTOCOLS = new Set(['https:', 'http:']);
+
+function validateUrlProtocol(raw: unknown, allowed: ReadonlySet<string>): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return allowed.has(parsed.protocol) ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 // Cleanup on app quit
 ipcMain.on('open-external', (_event, url: string) => {
+  const safe = validateUrlProtocol(url, EXTERNAL_PROTOCOLS);
+  if (!safe) {
+    log.warn('main', 'Blocked unsafe open-external URL');
+    return;
+  }
   try {
-    log.debug('main', 'Open external', { host: new URL(url).hostname });
+    log.debug('main', 'Open external', { host: new URL(safe).hostname });
   } catch {
     log.debug('main', 'Open external');
   }
-  shell.openExternal(url);
+  void shell.openExternal(safe);
 });
 
 // Open URL inside Electron instead of external browser (user-toggle can call this)
 ipcMain.on('open-in-app', (_event, url: string) => {
-  createWebWindow(url);
+  const safe = validateUrlProtocol(url, IN_APP_PROTOCOLS);
+  if (!safe) {
+    log.warn('main', 'Blocked unsafe open-in-app URL');
+    return;
+  }
+  createWebWindow(safe);
 });
 
 // Open full dictionary window in-app for a given term
@@ -4870,18 +4909,20 @@ ipcMain.on('search-wikipedia', (_event, term: string, language?: string) => {
             });
 
 // Window control handlers
-ipcMain.on('window-minimize', () => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.minimize();
+ipcMain.on('window-minimize', (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed()) {
+    win.minimize();
   }
 });
 
-ipcMain.on('window-maximize', () => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMaximized()) {
-      mainWindow.unmaximize();
+ipcMain.on('window-maximize', (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed()) {
+    if (win.isMaximized()) {
+      win.unmaximize();
     } else {
-      mainWindow.maximize();
+      win.maximize();
     }
   }
 });
@@ -4997,6 +5038,12 @@ function installWikimediaUserAgentHeaders(): void {
 const openWebWindows: { [url: string]: BrowserWindow | null } = {};
 
 function createWebWindow(url: string): void {
+  const safeUrl = validateUrlProtocol(url, IN_APP_PROTOCOLS);
+  if (!safeUrl) {
+    log.warn('main', 'Blocked unsafe web window URL');
+    return;
+  }
+  url = safeUrl;
   // Do not de-duplicate by URL; users may search/open different targets rapidly
   // Use a per-URL map only to focus existing if identical URL is requested twice in a row
   if (openWebWindows[url] && !openWebWindows[url].isDestroyed()) {

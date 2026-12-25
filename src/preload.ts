@@ -159,6 +159,18 @@ contextBridge.exposeInMainWorld('nativeAPI', {
   stop: () => true,
 } as NativeAPI);
 
+const ALLOWED_SEND_CHANNELS = new Set([
+  'open-in-app',
+  'open-external',
+  'open-full-lookup',
+  'search-web',
+  'search-wikipedia',
+  'open-wiki',
+  'open-clipboard',
+  'show-settings',
+  'create-new-popup',
+]);
+
 // Expose IPC methods for communication with main process
 contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
@@ -204,8 +216,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAudioPrefs: () => ipcRenderer.invoke('audio-prefs-get'),
   setAudioPrefs: (patch: Record<string, unknown>) => ipcRenderer.invoke('audio-prefs-set', patch),
   onAudioPrefsChanged: (callback: (prefs: unknown) => void) => {
-    ipcRenderer.removeAllListeners('audio-prefs-changed');
-    ipcRenderer.on('audio-prefs-changed', (_e, prefs) => callback(prefs));
+    const listener = (_e: unknown, prefs: unknown) => callback(prefs);
+    ipcRenderer.on('audio-prefs-changed', listener);
+    return () => ipcRenderer.removeListener('audio-prefs-changed', listener);
   },
   speechVoices: () => ipcRenderer.invoke('speech-voices'),
   selectSpeechVoice: (id: string) => ipcRenderer.invoke('speech-select-voice', id),
@@ -377,6 +390,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.send('window-resize', { width, height, x, y, ...options });
   },
   send: (channel: string, ...args: any[]) => {
+    if (!ALLOWED_SEND_CHANNELS.has(channel)) return;
     ipcRenderer.send(channel, ...args);
   },
 });
@@ -695,7 +709,7 @@ declare global {
       cancelIpaSpeak?: () => Promise<{ ok: boolean }>;
       getAudioPrefs?: () => Promise<{ enabled: boolean; speed: number; volume: number; voice: string }>;
       setAudioPrefs?: (patch: Record<string, unknown>) => Promise<{ enabled: boolean; speed: number; volume: number; voice: string }>;
-      onAudioPrefsChanged?: (callback: (prefs: unknown) => void) => void;
+      onAudioPrefsChanged?: (callback: (prefs: unknown) => void) => () => void;
       speechVoices?: () => Promise<{ voices: Array<{ id: string; name: string; detail: string; installed: boolean; downloading: boolean; progress: number; error?: string }>; selected: string }>;
       selectSpeechVoice?: (id: string) => Promise<unknown>;
       cancelSpeechDownload?: (id: string) => Promise<unknown>;
