@@ -157,16 +157,13 @@ app.whenReady().then(async () => {
   await js(`requestInAppSelection('elsewhere', 10, 10)`);
   await tick();
   assert.deepEqual(shown, ['elsewhere']);
-  // Someone who had turned on the pop-up's old switch keeps the full pop-up.
+  // Stale localStorage.phevereSettings.expandableMode must not overwrite an explicit ?lookup=strip.
   await js(`localStorage.setItem('phevereSettings', JSON.stringify({ expandableMode: false, preloadContent: true }))`);
   await open();
-  await assertPanel('initial');
-  assert.deepEqual(appWrites, ['panel'], 'the old choice becomes the app setting');
-  assert.equal(await js(`JSON.parse(localStorage.getItem('phevereSettings')).expandableMode`), undefined);
-  lookupOpens = 'strip';
-  await open();
   assert.equal(await js(`document.getElementById('toolbar').classList.contains('collapsed')`), true,
-    'the old choice is moved once, so choosing Strip later sticks');
+    'explicit ?lookup=strip honors strip even when stale localStorage had expandableMode: false');
+  assert.deepEqual(appWrites, [], 'stale localStorage must not overwrite main lookupOpens back to panel');
+  assert.equal(await js(`JSON.parse(localStorage.getItem('phevereSettings')).expandableMode`), undefined);
   win.webContents.send('fixture-selection','alpha',10);
   await tick();
   // The user opens the strip; main may still see it as a strip and send the next selection.

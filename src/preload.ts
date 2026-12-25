@@ -537,6 +537,8 @@ contextBridge.exposeInMainWorld('popupAPI', {
 contextBridge.exposeInMainWorld('wikipediaAPI', {
   search: (term: string, language?: string, limit?: number): Promise<WikipediaSearchResult> => 
     ipcRenderer.invoke('wikipedia-search', term, language, limit),
+  searchHits: (term: string, language?: string, limit?: number): Promise<WikipediaSearchResult> =>
+    ipcRenderer.invoke('wikipedia-search-hits', term, language, limit),
   fetchArticleHtml: (title: string, language?: string): Promise<string> =>
     ipcRenderer.invoke('wikipedia-fetch-article-html', title, language),
   getRandom: (language?: string): Promise<WikipediaResult | null> => 
@@ -838,6 +840,7 @@ declare global {
     };
     wikipediaAPI: {
       search: (term: string, language?: string, limit?: number) => Promise<WikipediaSearchResult>;
+      searchHits?: (term: string, language?: string, limit?: number) => Promise<WikipediaSearchResult>;
       fetchArticleHtml?: (title: string, language?: string) => Promise<string>;
       getRandom: (language?: string) => Promise<WikipediaResult | null>;
       getCategories: (pageId: number, language?: string) => Promise<string[]>;

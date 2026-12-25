@@ -4461,6 +4461,15 @@ ipcMain.handle('wikipedia-search', async (event, term: string, language: string 
   }
 });
 
+ipcMain.handle('wikipedia-search-hits', async (_event, term: string, language: string = 'en', limit: number = 5) => {
+  try {
+    return await wikipediaService.searchHits(term, language, limit);
+  } catch (error) {
+    log.error('main', 'Wikipedia searchHits failed', { err: String(error) });
+    throw error;
+  }
+});
+
 ipcMain.handle('wikipedia-fetch-article-html', async (_event, title: string, language: string = 'en') => {
   try {
     const safeLang = /^[a-z]{2,12}(?:-[a-z0-9]{2,10})*$/i.test(String(language || '')) ? String(language).toLowerCase() : 'en';

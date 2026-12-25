@@ -608,12 +608,17 @@
         font-family: var(--font-ui);
         font-size: 10px;
         line-height: 1.3;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        max-height: calc(2.6em + 8px);
         opacity: 0;
         pointer-events: none;
         transition: opacity 0.18s var(--motion);
       }
       .sense-figure:hover .sense-figure__credit,
-      .sense-figure:focus-within .sense-figure__credit { opacity: 1; }
+      .sense-figure__frame:focus-visible + .sense-figure__credit { opacity: 1; }
       .pic-view {
         max-width: calc(100vw - 24px);
         max-height: calc(100vh - 24px);
@@ -628,11 +633,33 @@
       .pic-view[open] { animation: pic-view-in 0.32s cubic-bezier(0.16, 1, 0.3, 1); }
       @keyframes pic-view-in { from { opacity: 0; transform: scale(0.94); } }
       .pic-view__stage {
+        position: relative;
         overflow: hidden;
         width: fit-content;
         margin: 0 auto;
         border-radius: 8px;
       }
+      .pic-view__close {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        z-index: 2;
+        width: 30px;
+        height: 30px;
+        border: 0;
+        border-radius: 999px;
+        background: rgb(28 25 23 / 0.74);
+        color: #fffdf9;
+        font-family: var(--font-ui);
+        font-size: 18px;
+        line-height: 1;
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+        transition: background-color 0.16s var(--motion);
+      }
+      .pic-view__close:hover { background: rgb(28 25 23 / 0.94); }
+      .pic-view__close:focus-visible { outline: 2px solid #fffdf9; outline-offset: 2px; }
       .pic-view__img {
         display: block;
         user-select: none;
@@ -822,34 +849,36 @@
        * children too narrow from max-content and clipped the labels.
        */
       .lexicon-pos-tabs {
-        flex: 0 0 42px;
+        flex: 0 0 46px;
         align-self: stretch;
-        width: 42px;
+        width: 46px;
         min-height: 0;
         display: flex;
         flex-direction: column;
         overflow-x: hidden;
         overflow-y: auto;
+        scrollbar-width: thin;
         border-right: 1px solid var(--outline-variant);
         background: var(--surface);
         outline: none;
       }
-      .lexicon-pos-tabs::-webkit-scrollbar { width: 6px; }
+      .lexicon-pos-tabs::-webkit-scrollbar { width: 4px; }
       .lexicon-pos-tabs::-webkit-scrollbar-thumb { border-width: 1px; }
       .lexicon-rail-inner {
         display: flex;
         flex-direction: column;
-        gap: 10px;
-        padding: 10px 6px 12px 6px;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 4px 10px 4px;
       }
       .lexicon-rail-block {
         display: flex;
         flex-direction: column;
-        align-items: stretch;
+        align-items: center;
         gap: 2px;
       }
       .lexicon-rail-block + .lexicon-rail-block {
-        padding-top: 10px;
+        padding-top: 6px;
         border-top: 1px solid var(--outline-variant);
       }
       /*
@@ -1839,15 +1868,10 @@
         if (savedSettings) {
           settings = { ...settings, ...JSON.parse(savedSettings) };
         }
-        // The app keeps how lookups open (Settings → Capture) and says it in the page address.
-        // The pop-up's options used to have this switch; a full pop-up chosen there becomes the app's.
+        // The app keeps how lookups open (Settings → Capture) and passes it in ?lookup=.
+        // Always honor the explicit query param so stale localStorage.expandableMode never locks Full pop-up.
         if (lookupOpensParam === 'strip' || lookupOpensParam === 'panel') {
-          var chosenHere = settings.expandableMode === false;
           settings.expandableMode = lookupOpensParam === 'strip';
-          if (chosenHere && lookupOpensParam === 'strip') {
-            settings.expandableMode = false;
-            setAppLookupOpens('panel');
-          }
           saveSettings();
         }
 
@@ -1952,7 +1976,24 @@
 
                  // Handle Escape key and lookup history
          document.addEventListener('keydown', (e) => {
-           if (e.key === 'Escape') window.close();
+           if (e.key === 'Escape') {
+             if (e.defaultPrevented) return;
+             var openPic = document.querySelector('dialog.pic-view[open]');
+             if (openPic) {
+               e.preventDefault();
+               openPic.close();
+               return;
+             }
+             var settingsPanel = document.getElementById('settingsPanel');
+             if (settingsPanel && settingsPanel.classList.contains('show')) {
+               e.preventDefault();
+               settingsPanel.classList.remove('show');
+               return;
+             }
+             if (document.querySelector('.pv-menu, [role="menu"]')) return;
+             window.close();
+             return;
+           }
            if ((e.altKey || e.metaKey) && e.key === 'ArrowLeft') {
              e.preventDefault();
              lookupNavBack();
@@ -2003,11 +2044,15 @@
            if (evt.button !== 3 && evt.button !== 4) return;
            evt.preventDefault();
            evt.stopPropagation();
+           if (evt.type !== 'mouseup') return;
            if (evt.button === 3) lookupNavBack();
            else lookupNavForward();
          }
          document.addEventListener('mouseup', onMouseHistoryButton, true);
          document.addEventListener('auxclick', onMouseHistoryButton, true);
+         document.addEventListener('toggle', function (evt) {
+           if (evt.target && evt.target.tagName === 'DETAILS') fitPanelHeight();
+         }, true);
          if (window.electronAPI && typeof window.electronAPI.onPopupAppCommand === 'function') {
            window.electronAPI.onPopupAppCommand(function (cmd) {
              if (cmd === 'browser-backward') lookupNavBack();
@@ -2139,7 +2184,7 @@
           const activeIndex = Math.max(0, sources.findIndex(function (s) { return s.label === previousSource; }));
           resultsContainer.dataset.etymologyWord = wordKey;
           resultsContainer.dataset.etymologySource = sources[activeIndex]?.label || previousSource || '';
-          const chainHtml = formatEtymologyChain(result.etymologyChain, result.word || '');
+          const chainHtml = formatEtymologyChain(result.etymologyChain, result.word || '', result.detectedLanguage || '');
           const pending = !!(result.metadata && result.metadata.pendingEtymology) && sources.length === 0;
 
           let etymologyHtml = '';
@@ -2298,7 +2343,7 @@
         }
 
         /** Oldest ancestor first, ending at the headword: PIE *per- → Latin sēparātus → … → English separate. */
-        function formatEtymologyChain(chain, headword) {
+        function formatEtymologyChain(chain, headword, entryLang) {
           if (!Array.isArray(chain) || chain.length === 0) return '';
           var links = chain.slice(0, 8).filter(function (l) { return l && (l.term || l.language || l.languageCode); });
           if (!links.length) return '';
@@ -2331,8 +2376,10 @@
             // The relation on link i says how the newer form (link i-1, or the headword) came from it.
             parts.push(step(l.relation));
           }
+          var headCode = String(entryLang || 'en').trim().toLowerCase().split(/[-_]/)[0] || 'en';
           // i18n-ignore: an English Wiktionary language name, like the chain's other language names.
-          parts.push(node('English', headword || '', '', true, 'en'));
+          var headLangName = headCode === 'en' ? 'English' : (uiLanguageName(headCode) || headCode);
+          parts.push(node(headLangName, headword || '', '', true, headCode));
           return `<div class="etymology-chain" role="list" aria-label="${TH('popup.etymology.chain')}">${parts.join('')}</div>`;
         }
 
@@ -2621,9 +2668,16 @@ function startAutoCloseTimeout() {
             }
           }
           if (tabName === 'translation' && currentText) {
-            const want = (document.getElementById('targetLanguage') || {}).value;
-            const have = currentResult && ((currentResult.metadata && currentResult.metadata.targetLanguage) || currentResult.language);
-            if (want && have && want !== have) void lookupText(currentText, { force: true });
+            const wantTarget = (document.getElementById('targetLanguage') || {}).value;
+            const haveTarget = currentResult && ((currentResult.metadata && currentResult.metadata.targetLanguage) || currentResult.language);
+            const wantSource = (document.getElementById('sourceLanguage') || {}).value || 'auto';
+            const haveSource = currentResult && ((currentResult.metadata && currentResult.metadata.sourceLanguage) || currentResult.detectedLanguage);
+            const targetMismatch = !!(wantTarget && haveTarget && wantTarget !== haveTarget);
+            const sourceMismatch = !!(
+              (wantSource !== 'auto' && haveSource && wantSource !== haveSource) ||
+              (lastTxLookup.fold === foldLookupKey(currentText) && lastTxLookup.from && lastTxLookup.from !== wantSource)
+            );
+            if (targetMismatch || sourceMismatch) void lookupText(currentText, { force: true });
           }
        }
 
@@ -2642,6 +2696,8 @@ function startAutoCloseTimeout() {
                            }
                            /** The language picked in the entry's language switch, or '' for the detected one. */
                            var popupEntryLang = '';
+                           /** Last Translation-tab pair requested, so switching back notices sourceLanguage changes. */
+                           var lastTxLookup = { fold: '', from: '', to: '' };
                            async function lookupText(text, opts) {
           opts = opts || {};
           const silent = !!opts.silent;
@@ -2707,6 +2763,7 @@ function startAutoCloseTimeout() {
                 const sourceSelect = document.getElementById('sourceLanguage');
                 if (targetSelect) targetLang = targetSelect.value;
                 if (sourceSelect) sourceLang = sourceSelect.value;
+                lastTxLookup = { fold: folded, from: sourceLang || 'auto', to: targetLang || 'auto' };
               }
 
               if (!silent) {
@@ -2778,6 +2835,7 @@ function startAutoCloseTimeout() {
             sourceSelect.title = T('popup.translate.detected', { language: uiLanguageName(source) });
           }
         }
+        if (typeof window.syncSwapButtonState === 'function') window.syncSwapButtonState();
       }
 
       function showDictionaryResults(mode) {
@@ -2904,17 +2962,29 @@ function startAutoCloseTimeout() {
              contentHtml = `<div class="error-message">${TH('popup.results.none')}</div>`;
          }
 
+          var prevPanel = currentTab === 'lexicon' ? resultsContainer.querySelector('.lexicon-pos-panel') : null;
+          var prevWordFold = foldLookupKey(lastLexiconWord || '');
+          var nextWordFold = foldLookupKey((result && result.word) || '');
+          var sameLexiconWord = !!(prevPanel && prevWordFold && prevWordFold === nextWordFold);
+          var savedScrollTop = sameLexiconWord ? prevPanel.scrollTop : 0;
+
           resultsContainer.innerHTML = contentHtml;
           if (currentTab === 'lexicon') {
             requestAnimationFrame(function () {
               var firstGroup = document.querySelector('.lexicon-pos-group');
               var firstPos = firstGroup ? (firstGroup.getAttribute('data-pos') || '') : '';
-              highlightLexiconPosTab(lastLexiconPos || firstPos);
-              if (!lastLexiconPos || lastLexiconPos === firstPos) {
+              if (sameLexiconWord && savedScrollTop > 0) {
                 var panel = document.querySelector('.lexicon-pos-panel');
-                if (panel) panel.scrollTop = 0;
+                if (panel) panel.scrollTop = savedScrollTop;
+                onLexiconPosScroll();
               } else {
-                jumpToLexiconPos(lastLexiconPos, true);
+                highlightLexiconPosTab(lastLexiconPos || firstPos);
+                if (!lastLexiconPos || lastLexiconPos === firstPos) {
+                  var panel = document.querySelector('.lexicon-pos-panel');
+                  if (panel) panel.scrollTop = 0;
+                } else {
+                  jumpToLexiconPos(lastLexiconPos, true);
+                }
               }
             });
             void loadPopupSenseImages(result);
@@ -3154,6 +3224,7 @@ function startAutoCloseTimeout() {
             try {
               ipaAudioEl.pause();
               ipaAudioEl.currentTime = 0;
+              ipaAudioEl.onerror = failOnce;
               try { if (synthAudioEl) synthAudioEl.pause(); } catch (e) {}
               applyPlayback(ipaAudioEl, true);
               var replay = ipaAudioEl.play();
@@ -3173,11 +3244,21 @@ function startAutoCloseTimeout() {
 
         function recordedUrlsFromResult(result) {
           var list = (result && result.pronunciations) || [];
+          // Match the visual chip order (UK first, then US, then other — following displayed chips).
+          var order = [];
+          list.forEach(function (p) {
+            if (!p || !displayIpa(p.ipa)) return;
+            var a = p.accent === 'uk' || p.accent === 'us' ? p.accent : 'other';
+            if (order.indexOf(a) < 0) order.push(a);
+          });
+          ['uk', 'us', 'other'].forEach(function (a) {
+            if (order.indexOf(a) < 0) order.push(a);
+          });
           var urls = [];
           var seen = {};
-          ['us', 'uk', 'other'].forEach(function (a) {
+          order.forEach(function (a) {
             list.forEach(function (p) {
-              var accent = p && p.accent ? p.accent : 'other';
+              var accent = p && (p.accent === 'uk' || p.accent === 'us') ? p.accent : 'other';
               if (accent !== a) return;
               var u = canonAudioUrl((p && p.audioUrl) || '');
               if (!u || seen[u]) return;
@@ -3270,8 +3351,9 @@ function startAutoCloseTimeout() {
           } catch (e) {}
           if (myGen !== popupVoiceGen) return true;
           if (typeof playOnlineVoice === 'function' && navigator.onLine !== false) {
-            playOnlineVoice(word, base);
-            return true;
+            var ok = await playOnlineVoice(word, base);
+            if (myGen !== popupVoiceGen) return true;
+            if (ok) return true;
           }
           return false;
         }
@@ -3315,20 +3397,35 @@ function startAutoCloseTimeout() {
           return !!lookupInFlight || !!(currentResult && currentResult.metadata && currentResult.metadata.pendingPronunciation);
         }
 
+        function isEnglishLang(lang) {
+          return String(lang || 'en').toLowerCase().split(/[-_]/)[0] === 'en';
+        }
+
         function recordedUrlsForAccent(result, accent) {
           var a = String(accent || '').toLowerCase();
-          if (a !== 'us' && a !== 'uk') return [];
           var list = (result && result.pronunciations) || [];
-          var urls = [];
-          var seen = {};
+          if (a === 'us' || a === 'uk') {
+            var urls = [];
+            var seen = {};
+            list.forEach(function (p) {
+              if (!p || p.accent !== a) return;
+              var u = canonAudioUrl(p.audioUrl || '');
+              if (!u || seen[u]) return;
+              seen[u] = 1;
+              urls.push(u);
+            });
+            return urls;
+          }
+          var other = [];
+          var seenOther = {};
           list.forEach(function (p) {
-            if (!p || p.accent !== a) return;
+            if (!p || p.accent === 'us' || p.accent === 'uk') return;
             var u = canonAudioUrl(p.audioUrl || '');
-            if (!u || seen[u]) return;
-            seen[u] = 1;
-            urls.push(u);
+            if (!u || seenOther[u]) return;
+            seenOther[u] = 1;
+            other.push(u);
           });
-          return urls;
+          return other.length ? other : recordedUrlsFromResult(result);
         }
 
         async function playToolbarHuman(fromUpdate) {
@@ -3422,6 +3519,7 @@ function startAutoCloseTimeout() {
           if (audioPrefs.enabled === false) return;
           var ipa = (btn.getAttribute('data-ipa') || '').trim();
           var accent = btn.getAttribute('data-accent') || '';
+          var isVariant = btn.getAttribute('data-variant') === '1';
           if (!ipa) {
             showToast(T('popup.ipa.none'));
             return;
@@ -3429,8 +3527,8 @@ function startAutoCloseTimeout() {
           cancelPopupVoice();
           var myGen = popupVoiceGen;
           var myLookupSeq = lookupSeq;
-          // Non-English words play their recording / language voice rather than English IPA TTS.
-          if (!hasNeuralVoice(currentEntryLang())) {
+          // Non-English words (including Chinese) play their recording / language voice instead of English IPA TTS.
+          if (!isEnglishLang(currentEntryLang())) {
             void playToolbarHuman(false);
             return;
           }
@@ -3450,8 +3548,8 @@ function startAutoCloseTimeout() {
             }
           };
           try {
-            // Prefer the word's real human recording for this accent when available.
-            var accentUrls = recordedUrlsForAccent(currentResult, accent);
+            // A 2nd/variant IPA chip synthesizes that chip's specific IPA instead of replaying the primary recording.
+            var accentUrls = isVariant ? [] : recordedUrlsForAccent(currentResult, accent);
             if (accentUrls.length) {
               var cached = accentUrls.find(function (u) { return recordedAudioCache[u]; });
               if (cached) {
@@ -3567,12 +3665,19 @@ function startAutoCloseTimeout() {
           if (!root) return;
           var scroller = lexiconPanelScroller() || document.querySelector('.results-section');
           if (!scroller) return;
-          var marker = scroller.getBoundingClientRect().top + 20;
           var nodes = root.querySelectorAll('.lexicon-pos-panel [data-pos]');
-          var pos = nodes.length ? (nodes[0].getAttribute('data-pos') || '') : '';
-          nodes.forEach(function (g) {
-            if (g.getBoundingClientRect().top <= marker + 36) pos = g.getAttribute('data-pos') || pos;
-          });
+          if (!nodes.length) return;
+          var pos = nodes[0].getAttribute('data-pos') || '';
+          var atBottom = scroller.scrollHeight > scroller.clientHeight + 2 &&
+            scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
+          if (atBottom) {
+            pos = nodes[nodes.length - 1].getAttribute('data-pos') || pos;
+          } else {
+            var marker = scroller.getBoundingClientRect().top + 20;
+            nodes.forEach(function (g) {
+              if (g.getBoundingClientRect().top <= marker + 36) pos = g.getAttribute('data-pos') || pos;
+            });
+          }
           if (pos === lastLexiconPos) return;
           lastLexiconPos = pos;
           highlightLexiconPosTab(pos);
@@ -3762,6 +3867,7 @@ function startAutoCloseTimeout() {
           const list = Array.isArray(result.pronunciations) ? result.pronunciations.slice() : [];
           const chips = [];
           const used = new Set();
+          const accentSeen = Object.create(null);
           const chip = function (p) {
             const clean = displayIpa(p && p.ipa);
             if (!clean) return;
@@ -3769,12 +3875,14 @@ function startAutoCloseTimeout() {
             const key = accent + ':' + clean;
             if (used.has(key)) return;
             used.add(key);
+            const variant = !!accentSeen[accent];
+            accentSeen[accent] = 1;
             const tag = accent === 'us' ? 'US' : accent === 'uk' ? 'UK' : '';
             const label = TH(accent === 'us' ? 'popup.ipa.playUs' : accent === 'uk' ? 'popup.ipa.playUk' : 'popup.playPronunciation');
             chips.push(
               `<span class="ipa-chip">` +
                 `<span class="ipa-chip__text">${tag ? '<b>' + tag + '</b>' : ''}/${escapeHtml(clean)}/</span>` +
-                `<button type="button" class="tx-speak ipa-speak" data-accent="${escapeHtml(accent)}" data-ipa="${escapeHtml(clean)}" title="${label}" aria-label="${label}">${speakIcon()}</button>` +
+                `<button type="button" class="tx-speak ipa-speak" data-accent="${escapeHtml(accent)}" data-ipa="${escapeHtml(clean)}"${variant ? ' data-variant="1"' : ''} title="${label}" aria-label="${label}">${speakIcon()}</button>` +
               `</span>`
             );
           };
@@ -3909,7 +4017,10 @@ function startAutoCloseTimeout() {
                 img.parentNode.classList.add('is-loaded');
               } else {
                 const fig = img.closest('figure');
-                if (fig) fig.remove();
+                if (fig) {
+                  fig.remove();
+                  if (typeof fitPanelHeight === 'function') fitPanelHeight();
+                }
               }
             });
           });
@@ -3944,19 +4055,25 @@ function startAutoCloseTimeout() {
           if (!list) return;
           // Pictures arrive in steps, and a later step can move a picture to the sense it fits
           // better, so the figures follow the latest list.
+          let changed = false;
           list.forEach(function (img, i) {
             const body = document.querySelector('.definition-item[data-sense="' + i + '"] .definition-sense-body');
             if (!body) return;
             const present = body.querySelector('.sense-figure');
             const shown = present && present.querySelector('[data-page]');
             if (!img) {
-              if (present) present.remove();
+              if (present) {
+                present.remove();
+                changed = true;
+              }
               return;
             }
             if (shown && shown.getAttribute('data-page') === (img.pageUrl || '')) return;
             if (present) present.remove();
             body.insertAdjacentHTML('afterbegin', senseFigureHtml(img, i));
+            changed = true;
           });
+          if (changed && typeof fitPanelHeight === 'function') fitPanelHeight();
         }
 
         /**
@@ -3996,7 +4113,7 @@ function startAutoCloseTimeout() {
             return;
           }
           const senses = (result.definitions || []).filter(isUsablePopupDef).map(function (d) {
-            return { meaning: String(d.meaning || d.definition || ''), partOfSpeech: d.partOfSpeech };
+            return { meaning: String(d.meaning || d.definition || ''), partOfSpeech: d.partOfSpeech, frequency: d.frequency };
           });
           if (!senses.length) return;
           popupSenseImagesPending = key;
@@ -4033,20 +4150,38 @@ function startAutoCloseTimeout() {
           const title = btn.getAttribute('data-title') || '';
           const credit = btn.getAttribute('data-credit') || '';
           const page = btn.getAttribute('data-page') || '';
+          const thumbUrl = btn.getAttribute('data-thumb') || '';
+          const fullUrl = btn.getAttribute('data-sense-view') || '';
+          const btnImg = btn.querySelector && btn.querySelector('img');
+          const initialSrc =
+            popupPictures.ready.get(fullUrl) ||
+            popupPictures.ready.get(thumbUrl) ||
+            (btnImg && (btnImg.currentSrc || btnImg.getAttribute('src'))) ||
+            thumbUrl;
           dlg.innerHTML =
-            `<div class="pic-view__stage"><img class="pic-view__img" src="${escapeHtml(btn.getAttribute('data-thumb') || '')}" alt="${escapeHtml(title)}" referrerpolicy="no-referrer" tabindex="0" autofocus draggable="false"></div>` +
+            `<div class="pic-view__stage">` +
+              `<button type="button" class="pic-view__close" aria-label="${TH('common.close')}" title="${TH('common.close')}">×</button>` +
+              `<img class="pic-view__img" src="${escapeHtml(initialSrc)}" alt="${escapeHtml(title)}" referrerpolicy="no-referrer" tabindex="0" autofocus draggable="false">` +
+            `</div>` +
             `<p class="pic-view__cap"><span>${escapeHtml(title)}</span>` +
             (page ? `<button type="button" class="pic-view__credit" data-pic-credit="${escapeHtml(page)}">${escapeHtml(credit || 'Wikimedia Commons')}</button>` : '') +
             `</p>`;
-          // The thumbnail shows at once; the larger rendering replaces it when it has arrived.
+          // The ready thumbnail/blob shows at once; the larger rendering replaces it when it arrives.
           const img = dlg.querySelector('img');
-          const full = new Image();
-          full.referrerPolicy = 'no-referrer';
-          full.onload = function () { img.src = full.src; };
-          full.src = btn.getAttribute('data-sense-view') || '';
+          if (fullUrl && fullUrl !== thumbUrl && initialSrc !== popupPictures.ready.get(fullUrl)) {
+            void loadPopupPicture(fullUrl).then(function (resolved) {
+              if (resolved && img.isConnected) img.src = resolved;
+            });
+          }
           const lx = window.phevereLexicon;
-          if (lx && lx.wirePictureZoom) lx.wirePictureZoom(img);
+          const zoom = lx && lx.wirePictureZoom ? lx.wirePictureZoom(img) : null;
           dlg.addEventListener('click', function (e) {
+            const closeBtn = e.target.closest && e.target.closest('.pic-view__close');
+            if (closeBtn) {
+              dlg.close();
+              return;
+            }
+            if (zoom && zoom.gestured()) return;
             // The picture itself zooms and pans; only a click beside it closes the viewer.
             if (e.target === img) return;
             const link = e.target.closest && e.target.closest('[data-pic-credit]');
@@ -4058,7 +4193,10 @@ function startAutoCloseTimeout() {
             }
             dlg.close();
           });
-          dlg.addEventListener('close', function () { dlg.remove(); });
+          dlg.addEventListener('close', function () {
+            dlg.remove();
+            try { btn.blur(); } catch (e) {}
+          });
           document.body.appendChild(dlg);
           dlg.showModal();
         }
@@ -4311,14 +4449,15 @@ function startAutoCloseTimeout() {
           if (!lastLexiconPos || tocIds.indexOf(lastLexiconPos) < 0) {
             lastLexiconPos = order[0] || tocIds[0] || '';
           }
+          const secondarySections = formsSections
+            .concat(exampleSections)
+            .concat(relatedSections)
+            .concat(phraseSections)
+            .concat(familySections);
           const tabsHtml = [
             renderRailBlock('lexicon', posSections),
             renderRailBlock('', morphSections),
-            renderRailBlock('', formsSections),
-            renderRailBlock('', exampleSections),
-            renderRailBlock('', relatedSections),
-            renderRailBlock('', phraseSections),
-            renderRailBlock('', familySections),
+            renderRailBlock('', secondarySections),
           ].join('');
           const body = `<div class="lexicon-pos-layout"><nav class="lexicon-pos-tabs" role="tablist" aria-label="${TH('popup.lexicon.sections')}" tabindex="0"><div class="lexicon-rail-inner">${tabsHtml}</div></nav><div class="lexicon-pos-panel">${allInner}</div></div>`;
 
@@ -4565,7 +4704,9 @@ function startAutoCloseTimeout() {
          savedVocabFor = saved ? currentResult : null;
          btn.classList.toggle('is-saved', !!saved);
          btn.setAttribute('aria-pressed', saved ? 'true' : 'false');
-         btn.title = T(saved ? 'popup.removeFromMyWords' : 'popup.saveToMyWords');
+         const heartLabel = T(saved ? 'popup.removeFromMyWords' : 'popup.saveToMyWords');
+         btn.title = heartLabel;
+         btn.setAttribute('aria-label', heartLabel);
        }
 
        /*
@@ -4721,18 +4862,44 @@ function startAutoCloseTimeout() {
        function playOnlineVoice(text, lang) {
          var tl = String(lang || 'en').toLowerCase().indexOf('zh') === 0 ? 'zh-CN' : String(lang || 'en').split('-')[0];
          var pieces = onlineVoicePieces(text);
+         if (!pieces.length) return Promise.resolve(false);
          var run = ++onlineVoiceRun;
          var i = 0;
-         var next = function () {
-           if (run !== onlineVoiceRun || i >= pieces.length) return;
-           var el = new Audio('https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=' + encodeURIComponent(tl) + '&q=' + encodeURIComponent(pieces[i++]));
-           onlineVoiceEl = el;
-           applyPlayback(el, false);
-           el.onended = next;
-           el.onerror = function () { pvLog('[AUDIO-DEBUG] Online voice failed for ' + tl); };
-           el.play().catch(function () { pvLog('[AUDIO-DEBUG] Online voice could not play'); });
-         };
-         next();
+         return new Promise(function (resolve) {
+           var settled = false;
+           var done = function (ok) {
+             if (settled) return;
+             settled = true;
+             clearTimeout(timer);
+             resolve(ok);
+           };
+           var timer = setTimeout(function () {
+             if (run === onlineVoiceRun && onlineVoiceEl) {
+               try { onlineVoiceEl.pause(); onlineVoiceEl.src = ''; } catch (e) {}
+             }
+             done(false);
+           }, 4500);
+           var next = function () {
+             if (run !== onlineVoiceRun || i >= pieces.length) { done(true); return; }
+             var el = new Audio('https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=' + encodeURIComponent(tl) + '&q=' + encodeURIComponent(pieces[i++]));
+             onlineVoiceEl = el;
+             applyPlayback(el, false);
+             el.onplaying = function () { done(true); };
+             el.onended = next;
+             el.onerror = function () {
+               pvLog('[AUDIO-DEBUG] Online voice failed for ' + tl);
+               done(false);
+             };
+             var p = el.play();
+             if (p && typeof p.then === 'function') {
+               p.then(function () { done(true); }, function () {
+                 pvLog('[AUDIO-DEBUG] Online voice could not play');
+                 done(false);
+               });
+             }
+           };
+           next();
+         });
        }
 
        function playAudioWebSpeech(text, language) {
@@ -4988,6 +5155,29 @@ function startAutoCloseTimeout() {
              }
            }
 
+           function hasOption(select, val) {
+             return !!(select && val && [].some.call(select.options, function (o) { return o.value === val; }));
+           }
+
+           function resolveSwapTarget(from, to) {
+             if (from && from !== 'auto' && from !== to && hasOption(targetLanguage, from)) return from;
+             const detected = String(
+               (currentResult && (currentResult.detectedLanguage || (currentResult.metadata && currentResult.metadata.sourceLanguage))) || ''
+             ).trim().toLowerCase().split(/[-_]/)[0];
+             if (detected && detected !== 'auto' && detected !== to && hasOption(targetLanguage, detected)) return detected;
+             const fallback = to === 'en' ? 'zh' : 'en';
+             if (fallback !== to && hasOption(targetLanguage, fallback)) return fallback;
+             return '';
+           }
+
+           window.syncSwapButtonState = function syncSwapButtonState() {
+             if (!swapBtn || !sourceLanguage || !targetLanguage) return;
+             const from = sourceLanguage.value;
+             const to = targetLanguage.value;
+             const nextTo = resolveSwapTarget(from, to);
+             swapBtn.disabled = !(to && to !== 'auto' && hasOption(sourceLanguage, to) && nextTo && nextTo !== to);
+           };
+
            // The lists are named in the interface language, so they wait for it.
            void i18nReady().then(function () {
              // The markup's own short list, until the app's arrives (or for good, without one).
@@ -4997,10 +5187,12 @@ function startAutoCloseTimeout() {
                  if (o.value !== 'auto') o.textContent = languageOptionLabel(o.value, '', '');
                });
              });
+             window.syncSwapButtonState();
              if (window.dictionaryAPI && window.dictionaryAPI.getSupportedLanguages) {
                return window.dictionaryAPI.getSupportedLanguages().then(function (languages) {
                  fillLangSelect(sourceLanguage, languages, true, sourceLanguage && sourceLanguage.value);
                  fillLangSelect(targetLanguage, languages, false, targetLanguage && targetLanguage.value);
+                 window.syncSwapButtonState();
                }).catch(function () { /* keep markup defaults */ });
              }
            });
@@ -5009,9 +5201,12 @@ function startAutoCloseTimeout() {
              swapBtn.addEventListener('click', () => {
                const from = sourceLanguage.value;
                const to = targetLanguage.value;
-               if (to && to !== 'auto') sourceLanguage.value = to;
-               if (from && from !== 'auto') targetLanguage.value = from;
-               else if (from === 'auto' && to === 'zh') sourceLanguage.value = 'zh';
+               if (!to || to === 'auto' || !hasOption(sourceLanguage, to)) return;
+               const nextTo = resolveSwapTarget(from, to);
+               if (!nextTo || nextTo === to) return;
+               sourceLanguage.value = to;
+               targetLanguage.value = nextTo;
+               window.syncSwapButtonState();
                if (currentText && currentTab === 'translation') {
                  lookupText(currentText, { force: true });
                }
@@ -5020,37 +5215,20 @@ function startAutoCloseTimeout() {
 
            if (sourceLanguage && targetLanguage) {
              sourceLanguage.addEventListener('change', () => {
+               window.syncSwapButtonState();
                if (currentText && currentTab === 'translation') {
                  lookupText(currentText, { force: true });
                }
              });
 
              targetLanguage.addEventListener('change', () => {
+               window.syncSwapButtonState();
                if (currentText && currentTab === 'translation') {
                  lookupText(currentText, { force: true });
                }
              });
            }
          });
-
-         (function wirePopupTextSelectionLookup() {
-           var timer = null;
-           document.addEventListener('mouseup', function (e) {
-             var t = e.target;
-             if (t && t.closest && t.closest('button, input, textarea, select, a, .toolbar, .tx-speak, .language-select')) return;
-             var text = (window.getSelection() && window.getSelection().toString() || '').trim();
-             if (!text || text.length > 80) return;
-             if (!/[\p{L}\p{N}]/u.test(text)) return;
-             if (timer) clearTimeout(timer);
-             timer = setTimeout(function () {
-               var still = (window.getSelection() && window.getSelection().toString() || '').trim();
-               if (still !== text) return;
-               if (window.electronAPI && window.electronAPI.showPopup) {
-                 window.electronAPI.showPopup(e.screenX || 0, e.screenY || 0, text);
-               }
-             }, 280);
-           });
-         })();
 
            // Enter or Space on a focused word link opens it, as a click does.
            var wordClickTimer = null;
@@ -5193,12 +5371,13 @@ function startAutoCloseTimeout() {
                const lang = currentEntryLang();
                const supportedWiki = ['zh', 'ja', 'ko', 'fr', 'de', 'es', 'ru', 'pt', 'it'];
                let wikiLang = supportedWiki.indexOf(lang) >= 0 ? lang : 'en';
-               let result = await window.wikipediaAPI.search(q, wikiLang, 5);
+               const wikiSearch = window.wikipediaAPI.searchHits || window.wikipediaAPI.search;
+               let result = await wikiSearch(q, wikiLang, 5);
                if (myWikiSeq !== wikiRequestSeq || currentTab !== 'wikipedia') return;
                let items = (result && result.results) || [];
                if (!items.length && wikiLang !== 'en') {
                  wikiLang = 'en';
-                 result = await window.wikipediaAPI.search(q, 'en', 5);
+                 result = await wikiSearch(q, 'en', 5);
                  if (myWikiSeq !== wikiRequestSeq || currentTab !== 'wikipedia') return;
                  items = (result && result.results) || [];
                }
@@ -5313,8 +5492,13 @@ function startAutoCloseTimeout() {
            }
 
            async function showWikipediaPanel(term) {
-             activateTab('wikipedia');
-             await displayWikipediaResult(term);
+             currentTab = 'wikipedia';
+             syncTabIcons();
+             var rs = document.querySelector('.results-section');
+             if (rs) rs.classList.remove('is-reader');
+             var languageSelection = document.getElementById('languageSelection');
+             if (languageSelection) languageSelection.style.display = 'none';
+             await displayWikipediaResult(term || (currentResult && currentResult.word) || currentText);
            }
 
            var toastTimer = null;
