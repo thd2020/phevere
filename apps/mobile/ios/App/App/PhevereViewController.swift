@@ -37,7 +37,106 @@ final class PhevereWebView: WKWebView {
   }
 }
 
-final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKURLSchemeHandler, WKNavigationDelegate, UIDocumentPickerDelegate, PHPickerViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate, AVSpeechSynthesizerDelegate, ASWebAuthenticationPresentationContextProviding {
+/**
+ * Versioned store for phevere.sqlite shared by the full app and the stripMode pop-up WebViews.
+ * Matches Android's Notebook.java optimistic-concurrency protocol used by sqljs-vocab-db.ts so
+ * saves from the pop-up and main WebView never silently clobber each other.
+ */
+private final class WeakNotebookPage {
+  let id: ObjectIdentifier
+  weak var vc: PhevereViewController?
+  init(_ vc: PhevereViewController) {
+    self.id = ObjectIdentifier(vc)
+    self.vc = vc
+  }
+}
+
+private enum NotebookStore {
+  private static let fileName = "phevere.sqlite"
+  private static let queue = DispatchQueue(label: "com.phevere.notebook", qos: .userInitiated)
+  private static let pagesLock = NSLock()
+  private static var pages: [WeakNotebookPage] = []
+  private static var version: Int64 = 1
+
+  private static var fileURL: URL {
+    FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent(fileName)
+  }
+
+  static func register(_ page: PhevereViewController) {
+    let id = ObjectIdentifier(page)
+    pagesLock.lock()
+    pages.removeAll { $0.vc == nil || $0.id == id }
+    pages.append(WeakNotebookPage(page))
+    pagesLock.unlock()
+  }
+
+  static func unregister(id: ObjectIdentifier) {
+    pagesLock.lock()
+    pages.removeAll { $0.vc == nil || $0.id == id }
+    pagesLock.unlock()
+  }
+
+  static func currentVersion(_ done: @escaping (Int64) -> Void) {
+    queue.async {
+      done(version)
+    }
+  }
+
+  static func read(_ done: @escaping (Result<[String: Any], Error>) -> Void) {
+    queue.async {
+      let url = fileURL
+      let v = version
+      if !FileManager.default.fileExists(atPath: url.path) {
+        done(.success(["b64": NSNull(), "version": v]))
+        return
+      }
+      do {
+        let data = try Data(contentsOf: url)
+        done(.success(["b64": data.base64EncodedString(), "version": v]))
+      } catch {
+        done(.failure(error))
+      }
+    }
+  }
+
+  static func write(
+    b64: String,
+    base: Int64,
+    from sender: PhevereViewController,
+    done: @escaping (Result<[String: Any], Error>) -> Void
+  ) {
+    queue.async {
+      if base != version {
+        done(.success(["conflict": true, "version": version]))
+        return
+      }
+      guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) else {
+        done(.failure(NSError(domain: "phevere", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid notebook data"])))
+        return
+      }
+      do {
+        try data.write(to: fileURL, options: .atomic)
+        version += 1
+        let next = version
+        pagesLock.lock()
+        pages.removeAll { $0.vc == nil }
+        let others = pages.compactMap { $0.vc }.filter { $0 !== sender }
+        pagesLock.unlock()
+        DispatchQueue.main.async {
+          for page in others {
+            page.notifyNotebookChanged(next)
+          }
+        }
+        done(.success(["ok": true, "version": next]))
+      } catch {
+        done(.failure(error))
+      }
+    }
+  }
+}
+
+final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate, PHPickerViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate, AVSpeechSynthesizerDelegate, ASWebAuthenticationPresentationContextProviding {
   var stripMode = false
   private var web: PhevereWebView!
   private var pendingJsId: String?
@@ -47,7 +146,11 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
   private let synth = AVSpeechSynthesizer()
   private var player: AVPlayer?
   private var playerEnd: NSObjectProtocol?
+  private var playerFail: NSObjectProtocol?
+  private var playerStatusObs: NSKeyValueObservation?
   private var pendingSpeakId: String?
+  private var pendingClose: (() -> Void)?
+  private var pendingCloseWork: DispatchWorkItem?
   /// Bumped by every speak and stop, so a Neural render that finishes late is dropped.
   private var speakToken = 0
   private var authSession: ASWebAuthenticationSession?
@@ -56,6 +159,9 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
   private var pageReady = false
 
   deinit {
+    NotebookStore.unregister(id: ObjectIdentifier(self))
+    pendingCloseWork?.cancel()
+    stopPlayback()
     NotificationCenter.default.removeObserver(self)
   }
 
@@ -86,8 +192,10 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
     PhevereWebView.installLegacyMenuItem()
     web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     web.navigationDelegate = self
+    web.uiDelegate = self
     web.scrollView.contentInsetAdjustmentBehavior = .never
     view.addSubview(web)
+    NotebookStore.register(self)
     if !stripMode {
       let pan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgeSwipe(_:)))
       pan.edges = .left
@@ -211,6 +319,29 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
       } catch {
         fail(id, error.localizedDescription)
       }
+    case "notebookRead":
+      NotebookStore.read { [weak self] result in
+        switch result {
+        case .success(let obj): self?.resolve(id, obj)
+        case .failure(let err): self?.fail(id, err.localizedDescription)
+        }
+      }
+    case "notebookWrite":
+      let b64 = params["b64"] as? String ?? ""
+      let base = (params["base"] as? NSNumber)?.int64Value ?? -1
+      NotebookStore.write(b64: b64, base: base, from: self) { [weak self] result in
+        switch result {
+        case .success(let obj): self?.resolve(id, obj)
+        case .failure(let err): self?.fail(id, err.localizedDescription)
+        }
+      }
+    case "notebookVersion":
+      NotebookStore.currentVersion { [weak self] version in
+        self?.resolve(id, ["version": version])
+      }
+    case "notebookFlushed":
+      resolve(id, ["ok": true])
+      completePendingClose()
     case "getPendingText":
       pageReady = true
       if (!stripMode) {
@@ -289,6 +420,7 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
       chooseOcr()
     case "pickFile":
       pendingJsId = id
+      exportingFile = false
       let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item])
       picker.delegate = self
       present(picker, animated: true)
@@ -376,7 +508,7 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
       if let s = params["url"] as? String, let url = URL(string: s) {
         play(url, rate: Float(params["rate"] as? Double ?? 1), volume: Float(min(1, params["volume"] as? Double ?? 1)))
       } else {
-        finishSpeak(ok: true)
+        failSpeak("Invalid audio URL")
       }
     case "stopAudio":
       speakToken += 1
@@ -396,25 +528,37 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
       edgeBack?.isEnabled = params["on"] as? Bool ?? false
       resolve(id, ["ok": true])
     case "closeStrip":
-      dismiss(animated: true)
       resolve(id, ["ok": true])
+      flushThen { [weak self] in
+        self?.dismiss(animated: true)
+      }
     case "expandStrip":
       if let q = params["q"] as? String, !q.isEmpty {
         IncomingStore.text = q
         IncomingStore.origin = "search"
       }
-      dismiss(animated: true) {
-        NotificationCenter.default.post(name: .phevereExpand, object: nil)
-      }
       resolve(id, ["ok": true])
+      flushThen { [weak self] in
+        self?.dismiss(animated: true) {
+          NotificationCenter.default.post(name: .phevereExpand, object: nil)
+        }
+      }
     default:
       fail(id, "Unknown method \(method)")
     }
   }
 
+  /** Configure audio playback so pronunciations are heard even when the iPhone silent switch is on. */
+  private func activateAudioSession() {
+    let session = AVAudioSession.sharedInstance()
+    try? session.setCategory(.playback)
+    try? session.setActive(true)
+  }
+
   /** Apple voices; an IPA chip always speaks here, as Android's eSpeak reads [[phonemes]]. */
   private func speakSystem(id: String, params: [String: Any], text: String, lang: String, rate: Double, volume: Float) {
     pendingSpeakId = id
+    activateAudioSession()
     let utterance: AVSpeechUtterance?
     if params["phonemes"] as? Bool == true {
       utterance = Self.ipaUtterance(ipa: params["ipa"] as? String ?? "", word: params["word"] as? String ?? "")
@@ -431,20 +575,134 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
     synth.speak(u)
   }
 
-  /** Plays a pronunciation clip or a Neural voice's WAV; the page hears back when it ends. */
+  /** Plays a pronunciation clip or a Neural voice's WAV; rejects immediately on load/format errors. */
   private func play(_ url: URL, rate: Float, volume: Float) {
+    stopPlayback()
+    activateAudioSession()
     let item = AVPlayerItem(url: url)
-    player = AVPlayer(playerItem: item)
+    let current = AVPlayer(playerItem: item)
+    player = current
     playerEnd = NotificationCenter.default.addObserver(
       forName: .AVPlayerItemDidPlayToEndTime,
       object: item,
       queue: .main
     ) { [weak self] _ in
-      self?.finishSpeak(ok: true)
+      guard let self = self, self.player === current else { return }
+      self.stopPlayback()
+      self.finishSpeak(ok: true)
     }
-    player?.volume = volume
-    player?.play()
-    if rate > 0 { player?.rate = rate }
+    playerFail = NotificationCenter.default.addObserver(
+      forName: .AVPlayerItemFailedToPlayToEndTime,
+      object: item,
+      queue: .main
+    ) { [weak self] note in
+      guard let self = self, self.player === current else { return }
+      let err = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
+        ?? item.error?.localizedDescription
+        ?? "Could not play audio"
+      self.stopPlayback()
+      self.failSpeak(err)
+    }
+    playerStatusObs = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+      guard observed.status == .failed else { return }
+      let msg = observed.error?.localizedDescription ?? "Could not play audio"
+      DispatchQueue.main.async {
+        guard let self = self, self.player === current else { return }
+        self.stopPlayback()
+        self.failSpeak(msg)
+      }
+    }
+    current.volume = volume
+    current.play()
+    if rate > 0 { current.rate = rate }
+  }
+
+  fileprivate func notifyNotebookChanged(_ version: Int64) {
+    let js = "window.__pvNotebookChanged && window.__pvNotebookChanged(\(version))"
+    web?.evaluateJavaScript(js, completionHandler: nil)
+  }
+
+  private func completePendingClose() {
+    guard let run = pendingClose else { return }
+    pendingClose = nil
+    pendingCloseWork?.cancel()
+    pendingCloseWork = nil
+    run()
+  }
+
+  private func flushThen(_ action: @escaping () -> Void) {
+    guard let web = web else {
+      action()
+      return
+    }
+    if pendingClose != nil { return }
+    pendingClose = action
+    let timeout = DispatchWorkItem { [weak self] in
+      self?.completePendingClose()
+    }
+    pendingCloseWork = timeout
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: timeout)
+    web.evaluateJavaScript("window.__pvFlushNotebook ? window.__pvFlushNotebook() : false") { [weak self] value, _ in
+      if (value as? Bool) != true {
+        self?.completePendingClose()
+      }
+    }
+  }
+
+  private func alertPresenter() -> UIViewController? {
+    guard view.window != nil else { return nil }
+    var host: UIViewController = self
+    while let next = host.presentedViewController {
+      if next.isBeingDismissed { return nil }
+      host = next
+    }
+    return host.isBeingDismissed ? nil : host
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    runJavaScriptConfirmPanelWithMessage message: String,
+    initiatedByFrame frame: WKFrameInfo,
+    completionHandler: @escaping (Bool) -> Void
+  ) {
+    guard let host = alertPresenter() else {
+      completionHandler(false)
+      return
+    }
+    let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
+    alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+    host.present(alert, animated: true)
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    runJavaScriptAlertPanelWithMessage message: String,
+    initiatedByFrame frame: WKFrameInfo,
+    completionHandler: @escaping () -> Void
+  ) {
+    guard let host = alertPresenter() else {
+      completionHandler()
+      return
+    }
+    let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+    host.present(alert, animated: true)
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    createWebViewWith configuration: WKWebViewConfiguration,
+    for navigationAction: WKNavigationAction,
+    windowFeatures: WKWindowFeatures
+  ) -> WKWebView? {
+    if navigationAction.targetFrame == nil,
+       let url = navigationAction.request.url,
+       let scheme = url.scheme?.lowercased(),
+       scheme == "http" || scheme == "https" || scheme == "mailto" {
+      UIApplication.shared.open(url)
+    }
+    return nil
   }
 
   func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
@@ -581,12 +839,20 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-    fail(pendingJsId, "Cancelled")
+    exportingFile = false
+    pendingSaveText = ""
+    let id = pendingJsId
+    pendingJsId = nil
+    fail(id, "Cancelled")
   }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    let id = pendingJsId
+    pendingJsId = nil
     guard let url = urls.first else {
-      fail(pendingJsId, "Cancelled")
+      exportingFile = false
+      pendingSaveText = ""
+      fail(id, "Cancelled")
       return
     }
     let _ = url.startAccessingSecurityScopedResource()
@@ -594,14 +860,18 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
     if exportingFile {
       exportingFile = false
       pendingSaveText = ""
-      resolve(pendingJsId, ["ok": true])
+      resolve(id, ["ok": true])
       return
     }
     do {
       let data = try Data(contentsOf: url)
-      resolve(pendingJsId, ["name": url.lastPathComponent, "text": String(data: data, encoding: .utf8) ?? ""])
+      resolve(id, [
+        "name": url.lastPathComponent,
+        "text": String(data: data, encoding: .utf8) ?? "",
+        "b64": data.base64EncodedString()
+      ])
     } catch {
-      fail(pendingJsId, error.localizedDescription)
+      fail(id, error.localizedDescription)
     }
   }
 
@@ -641,13 +911,25 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
     resolve(id, ["ok": ok])
   }
 
+  private func failSpeak(_ message: String) {
+    guard let id = pendingSpeakId else { return }
+    pendingSpeakId = nil
+    fail(id, message)
+  }
+
   private func stopPlayback() {
-    player?.pause()
-    player = nil
+    playerStatusObs?.invalidate()
+    playerStatusObs = nil
     if let obs = playerEnd {
       NotificationCenter.default.removeObserver(obs)
       playerEnd = nil
     }
+    if let obs = playerFail {
+      NotificationCenter.default.removeObserver(obs)
+      playerFail = nil
+    }
+    player?.pause()
+    player = nil
   }
 
   private func pushInsets() {
@@ -665,7 +947,7 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
     guard let data = try? JSONSerialization.data(withJSONObject: obj),
           let json = String(data: data, encoding: .utf8) else { return }
     let js = "window.__pvResolve && window.__pvResolve(\(Self.jsonString(id)), \(Self.jsonString(json)))"
-    DispatchQueue.main.async { self.web.evaluateJavaScript(js, completionHandler: nil) }
+    DispatchQueue.main.async { [weak self] in self?.web?.evaluateJavaScript(js, completionHandler: nil) }
   }
 
   private func fail(_ id: String?, _ msg: String) {
