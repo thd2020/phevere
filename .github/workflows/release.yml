@@ -481,8 +481,16 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
+          # Build an x86_64-enabled signed APK for the CI emulator upgrade test below.
+          ./gradlew assembleRelease -PincludeX86=true --no-daemon
+          python ../scripts/check-apk-16kb.py app/build/outputs/apk/release/app-release.apk
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/phevere-upgrade-test.apk"
+          # Clear native-lib packaging intermediates so no x86_64 .so can linger in the phone APK.
+          rm -rf app/build/intermediates/merged_native_libs app/build/intermediates/stripped_native_libs app/build/outputs/apk/release
+          # Build the lean universal ARM release APK (arm64-v8a + armeabi-v7a) published to phones.
           ./gradlew assembleRelease --no-daemon
           python ../scripts/check-apk-16kb.py app/build/outputs/apk/release/app-release.apk
+          python -c "import zipfile, sys; z = zipfile.ZipFile('app/build/outputs/apk/release/app-release.apk'); names = z.namelist(); abis = sorted({n.split('/')[1] for n in names if n.startswith('lib/') and n.endswith('.so')}); dead = [n for n in names if n.endswith(('.map', 'libsherpa-onnx-c-api.so', 'libsherpa-onnx-cxx-api.so'))]; print('Release APK ABIs:', abis); sys.exit(0 if abis == ['arm64-v8a', 'armeabi-v7a'] and not dead else f'Unexpected ABIs={abis} dead={dead}')"
       - name: Remove temporary signing material
         if: always() && steps.signing.outcome == 'success'
         run: rm -f -- "$RUNNER_TEMP/phevere-release.jks"
@@ -568,14 +576,14 @@ jobs:
             [ -n "$name" ] || continue
             gh release download "$tag" --pattern "$name" --dir "$RUNNER_TEMP/baseline" --clobber
             sha="$("$APKSIGNER" verify --print-certs "$RUNNER_TEMP/baseline/$name" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
-            if [ "${sha,,}" = "${EXPECTED_SHA256,,}" ]; then
+            if [ "${sha,,}" = "${EXPECTED_SHA256,,}" ] && python -c "import zipfile, sys; z = zipfile.ZipFile(sys.argv[1]); sys.exit(0 if any(n.startswith('lib/x86_64/') for n in z.namelist()) else 1)" "$RUNNER_TEMP/baseline/$name"; then
               echo "apk=$RUNNER_TEMP/baseline/$name" >> "$GITHUB_OUTPUT"
               echo "Upgrade baseline: $tag ($name)"
               exit 0
             fi
             rm -f "$RUNNER_TEMP/baseline/$name"
           done
-          echo "::warning::No earlier release APK carries the approved certificate; skipping the upgrade test."
+          echo "::warning::No earlier release APK carries the approved certificate and x86_64 emulator libs; skipping the upgrade test."
       - name: Enable emulator acceleration
         if: steps.baseline.outputs.apk != ''
         run: sudo chmod 666 /dev/kvm
@@ -586,7 +594,7 @@ jobs:
           api-level: 35
           arch: x86_64
           disable-animations: true
-          script: bash scripts/test-android-upgrade.sh "${{ steps.baseline.outputs.apk }}" "${{ steps.pkg.outputs.file }}"
+          script: bash scripts/test-android-upgrade.sh "${{ steps.baseline.outputs.apk }}" "${{ runner.temp }}/phevere-upgrade-test.apk"
       - name: Remove existing asset with the same name
         env:
           GH_TOKEN: ${{ github.token }}
