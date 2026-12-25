@@ -1,6 +1,6 @@
 # Multilingual dictionary and pronunciation
 
-Updated 2026-12-26: English IPA chips now always speak their own IPA transcription (Kokoro neural IPA when installed, else eSpeak NG / platform IPA) while the toolbar speaker plays recorded human clips; sense ordering prioritizes status/register tiering and modern Datamuse rankings over noisy 1961 SemCor counts; lowercase words whose English entry lives on a capitalised Wiktionary page (such as "sufi" / "Sufi") keep their English badge and senses across reloads and language switches.
+Updated 2026-12-26: English IPA chips now always speak their own IPA transcription (Kokoro neural IPA when installed, else eSpeak NG / platform IPA) while the toolbar speaker plays recorded human clips; sense ordering prioritizes status/register tiering and modern Datamuse rankings over noisy 1961 SemCor counts; lowercase words whose English entry lives on a capitalised Wiktionary page (such as "sufi" / "Sufi") keep their English badge and senses across reloads and language switches; switching to the Translation tab with an explicit target language never renders a stale `auto`-target preload.
 
 Updated 2026-12-18: single-language non-English entries such as French and Spanish now show their language tag alongside Latin and multilingual entries, and overlapping audio requests cancel cleanly.
 

@@ -1684,6 +1684,8 @@
         lookupFold = nextFold || '';
         currentResult = null;
         lookupInFlight = null;
+        popupTargetLang = 'auto';
+        popupSourceSelect = '';
         activeWikiTerm = '';
         activeWikiArticleOpen = false;
         wikiRequestSeq += 1;
@@ -1966,10 +1968,10 @@
         document.querySelectorAll('.tab-icon').forEach(tab => {
           tab.addEventListener('click', () => {
             const wasExpanded = isExpanded;
-            activateTab(tab.dataset.tab);
+            const started = activateTab(tab.dataset.tab);
             restoreLookupPanelSize();
             const t = currentText || window['__popupCurrentText'] || '';
-            if (!wasExpanded && t && tab.dataset.tab !== 'wikipedia') void lookupText(t);
+            if (!wasExpanded && !started && t && tab.dataset.tab !== 'wikipedia') void lookupText(t);
           });
         });
 
@@ -2647,6 +2649,12 @@ function startAutoCloseTimeout() {
         });
       }
 
+      function resultTargetLang(res) {
+        if (!res) return '';
+        var txLang = res.translations && res.translations[0] && res.translations[0].language;
+        return String(txLang || (res.metadata && res.metadata.targetLanguage) || res.language || '').toLowerCase().split('-')[0];
+      }
+
              function activateTab(tabName) {
          if (tabName === 'dictionary') tabName = 'lexicon';
          currentTab = tabName;
@@ -2658,6 +2666,26 @@ function startAutoCloseTimeout() {
          const languageSelection = document.getElementById('languageSelection');
          languageSelection.style.display = tabName === 'translation' ? 'block' : 'none';
 
+          // Check whether the active or in-flight lookup matches the chosen From/To selectors
+          // BEFORE rendering so a Lexicon preload (auto -> en for Japanese) never flashes ENGLISH
+          // under "To: 中文 (Chinese)".
+          if (tabName === 'translation' && currentText) {
+            const wantTarget = String((document.getElementById('targetLanguage') || {}).value || '').toLowerCase().split('-')[0];
+            const haveTarget = resultTargetLang(currentResult);
+            const wantSource = String((document.getElementById('sourceLanguage') || {}).value || 'auto').toLowerCase().split('-')[0];
+            const haveSource = currentResult && String((currentResult.metadata && currentResult.metadata.sourceLanguage) || currentResult.detectedLanguage || '').toLowerCase().split('-')[0];
+            const inFlightMismatch = !!lookupInFlight && ((wantTarget && popupTargetLang !== wantTarget) || (wantSource !== 'auto' && popupSourceSelect !== wantSource));
+            const targetMismatch = !!(wantTarget && (haveTarget ? haveTarget !== wantTarget : popupTargetLang !== wantTarget));
+            const sourceMismatch = !!(
+              (wantSource !== 'auto' && (haveSource ? haveSource !== wantSource : popupSourceSelect !== wantSource)) ||
+              (lastTxLookup.fold === foldLookupKey(currentText) && lastTxLookup.from && lastTxLookup.from !== wantSource)
+            );
+            if (inFlightMismatch || (currentResult && (targetMismatch || sourceMismatch))) {
+              void lookupText(currentText, { force: true });
+              return true;
+            }
+          }
+
                    // Re-render content for the activated tab
           if (tabName === 'wikipedia') {
             void displayWikipediaResult((currentResult && currentResult.word) || currentText);
@@ -2668,18 +2696,7 @@ function startAutoCloseTimeout() {
               displayDictionaryResult(currentResult);
             }
           }
-          if (tabName === 'translation' && currentText) {
-            const wantTarget = (document.getElementById('targetLanguage') || {}).value;
-            const haveTarget = currentResult && ((currentResult.metadata && currentResult.metadata.targetLanguage) || currentResult.language);
-            const wantSource = (document.getElementById('sourceLanguage') || {}).value || 'auto';
-            const haveSource = currentResult && ((currentResult.metadata && currentResult.metadata.sourceLanguage) || currentResult.detectedLanguage);
-            const targetMismatch = !!(wantTarget && haveTarget && wantTarget !== haveTarget);
-            const sourceMismatch = !!(
-              (wantSource !== 'auto' && haveSource && wantSource !== haveSource) ||
-              (lastTxLookup.fold === foldLookupKey(currentText) && lastTxLookup.from && lastTxLookup.from !== wantSource)
-            );
-            if (targetMismatch || sourceMismatch) void lookupText(currentText, { force: true });
-          }
+          return false;
        }
 
                            function isUsablePopupDef(d) {
@@ -2697,6 +2714,9 @@ function startAutoCloseTimeout() {
                            }
                            /** The language picked in the entry's language switch, or '' for the detected one. */
                            var popupEntryLang = '';
+                           /** Target and source language requested by the active/in-flight popup lookup. */
+                           var popupTargetLang = 'auto';
+                           var popupSourceSelect = '';
                            /** Last Translation-tab pair requested, so switching back notices sourceLanguage changes. */
                            var lastTxLookup = { fold: '', from: '', to: '' };
                            async function lookupText(text, opts) {
@@ -2711,6 +2731,23 @@ function startAutoCloseTimeout() {
           if (folded && folded !== lookupFold) {
             clearStaleLookupUi(folded);
           }
+          // Compute requested From/To BEFORE cache/in-flight checks so switching from a Lexicon
+          // preload (auto -> en for Japanese) to Translation (To: zh) never joins the wrong target.
+          let targetLang = 'auto';
+          let sourceLang = opts.sourceLanguage || undefined;
+          if (!sourceLang && currentTab === 'translation') {
+            const targetSelect = document.getElementById('targetLanguage');
+            const sourceSelect = document.getElementById('sourceLanguage');
+            if (targetSelect && targetSelect.value) targetLang = targetSelect.value;
+            if (sourceSelect && sourceSelect.value) sourceLang = sourceSelect.value;
+          }
+          const wantTargetNorm = String(targetLang || 'auto').toLowerCase().split('-')[0];
+          const wantSourceNorm = String(sourceLang || '').toLowerCase().split('-')[0];
+          const curTargetMatches = wantTargetNorm === 'auto' || resultTargetLang(currentResult) === wantTargetNorm;
+          const curSourceMatches =
+            !wantSourceNorm ||
+            wantSourceNorm === 'auto' ||
+            String((currentResult && currentResult.detectedLanguage) || '').toLowerCase().split('-')[0] === wantSourceNorm;
           if (
             !force &&
             folded &&
@@ -2718,14 +2755,24 @@ function startAutoCloseTimeout() {
             foldLookupKey(currentResult.word || '') === folded &&
             popupResultRank(currentResult) >= 2 &&
             // An entry opened in a picked language is not what a fresh lookup of the word shows.
-            (opts.sourceLanguage || '') === popupEntryLang
+            (opts.sourceLanguage || '') === popupEntryLang &&
+            curTargetMatches &&
+            curSourceMatches
           ) {
             currentText = text;
             window['__popupCurrentText'] = text;
             if (!silent) displayDictionaryResult(currentResult);
             return;
           }
-          if (!force && folded && lookupInFlight && lookupFold === folded) {
+          if (
+            !force &&
+            folded &&
+            lookupInFlight &&
+            lookupFold === folded &&
+            (opts.sourceLanguage || '') === popupEntryLang &&
+            popupTargetLang === wantTargetNorm &&
+            popupSourceSelect === wantSourceNorm
+          ) {
             currentText = text;
             window['__popupCurrentText'] = text;
             if (!silent && !isExpanded) {
@@ -2747,6 +2794,11 @@ function startAutoCloseTimeout() {
           const mySeq = ++lookupSeq;
           lookupFold = folded;
           popupEntryLang = opts.sourceLanguage || '';
+          popupTargetLang = wantTargetNorm;
+          popupSourceSelect = wantSourceNorm;
+          if (!opts.sourceLanguage && currentTab === 'translation') {
+            lastTxLookup = { fold: folded, from: sourceLang || 'auto', to: targetLang || 'auto' };
+          }
           if (!silent) {
             showLoading({
               title: T('popup.loading.lookingUp'),
@@ -2755,18 +2807,6 @@ function startAutoCloseTimeout() {
           }
           try {
             if (window.dictionaryAPI) {
-              // Lexicon uses auto pairing. Translation tab honours From/To.
-              let targetLang = 'auto';
-              // A language picked in the entry's language switch.
-              let sourceLang = opts.sourceLanguage || undefined;
-              if (!sourceLang && currentTab === 'translation') {
-                const targetSelect = document.getElementById('targetLanguage');
-                const sourceSelect = document.getElementById('sourceLanguage');
-                if (targetSelect) targetLang = targetSelect.value;
-                if (sourceSelect) sourceLang = sourceSelect.value;
-                lastTxLookup = { fold: folded, from: sourceLang || 'auto', to: targetLang || 'auto' };
-              }
-
               if (!silent) {
                 showLoading({
                   title: T('popup.loading.lookingUp'),
@@ -2795,8 +2835,9 @@ function startAutoCloseTimeout() {
                 return;
               }
               const sameLemma = currentResult && foldLookupKey(currentResult.word || '') === folded;
-              // A language picked in the switch replaces the entry even when it has less (no IPA).
-              if (opts.sourceLanguage || !sameLemma || popupResultRank(resolved) >= popupResultRank(currentResult)) {
+              const targetChanged = wantTargetNorm !== 'auto' && resultTargetLang(currentResult) !== wantTargetNorm;
+              // A forced refresh, language pick, or target-language switch replaces the entry even if rank differs.
+              if (force || opts.sourceLanguage || targetChanged || !sameLemma || popupResultRank(resolved) >= popupResultRank(currentResult)) {
                 currentResult = resolved;
               }
               syncLanguageSelectsFromResult(currentResult);
@@ -2903,14 +2944,22 @@ function startAutoCloseTimeout() {
           if (!keys.some(function (k) { return k && norm(k) === cur; })) return;
           // After a pick in the language switch, only that language's entry may land.
           if (popupEntryLang && updated.detectedLanguage !== popupEntryLang) return;
+          // On the Translation tab with an explicit To language, ignore updates targeting another
+          // language (e.g. a late ja->en Lexicon preload), and allow updates matching the chosen To.
+          var wantTxTarget = currentTab === 'translation'
+            ? String((document.getElementById('targetLanguage') || {}).value || '').toLowerCase().split('-')[0]
+            : '';
+          var updTarget = resultTargetLang(updated);
+          if (wantTxTarget && updTarget && updTarget !== wantTxTarget) return;
+          var txTargetUpdate = !!(wantTxTarget && updTarget === wantTxTarget && resultTargetLang(currentResult) !== wantTxTarget);
           const sameLemma = currentResult && norm(currentResult.word) === cur;
           const sameLang = !currentResult || currentResult.detectedLanguage === updated.detectedLanguage;
           const prevLangCount = currentResult && Array.isArray(currentResult.languages) ? currentResult.languages.length : 0;
           const nextLangCount = Array.isArray(updated.languages) ? updated.languages.length : 0;
           const langSettled = !popupEntryLang && nextLangCount > prevLangCount;
           const prevPendingDefs = !!(currentResult && currentResult.metadata && currentResult.metadata.pendingDefinitions);
-          if (sameLemma && !sameLang && !popupEntryLang && !langSettled && !prevPendingDefs) return;
-          if (sameLemma && sameLang && !langSettled && !prevPendingDefs && popupResultRank(updated) < popupResultRank(currentResult)) return;
+          if (!txTargetUpdate && sameLemma && !sameLang && !popupEntryLang && !langSettled && !prevPendingDefs) return;
+          if (!txTargetUpdate && sameLemma && sameLang && !langSettled && !prevPendingDefs && popupResultRank(updated) < popupResultRank(currentResult)) return;
           currentResult = updated;
           if (isExpanded) {
             if (currentTab === 'etymology') displayEtymologyResult(updated);
