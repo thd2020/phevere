@@ -312,14 +312,19 @@ export function readFormOf(jsonl: string, word: string, lang = 'en'): FormOfRead
     ({ s }) =>
       !isRestatement(String(s.glosses?.[0] || ''), [w, ...lemmas]) &&
       !(plural && tagsOf(s).includes('plural-only')) &&
-      // "had" forming the past perfect is a use of have its own entry describes.
-      !tagsOf(s).includes('auxiliary'),
+      // "had" forming the past perfect is a use of have its own entry describes; only skip auxiliary
+      // senses when the word actually has a verb form-of ("had" -> "have"), never for modal verbs
+      // like "must" whose only alt-of is an unrelated noun ("musth").
+      !(formPos.has('verb') && tagsOf(s).includes('auxiliary')),
   );
   // One sense of its own in another part of speech is allowed for unrelated homographs (the verb
   // "mice", the adjective "oxen"), but a verb participle with a standalone non-minor adjective
-  // entry ("paginated", "encrypted", "rested") stays on its own page so its adjective sense is not lost.
+  // entry ("paginated", "encrypted", "rested") or a modal/auxiliary verb ("must", "shall", "ought")
+  // stays on its own page so its primary senses are never lost.
   const isParticipialAdj = formPos.has('verb') && (own[0]?.pos === 'adj' || own[0]?.pos === 'adjective');
-  if (!own.length || (own.length === 1 && !formPos.has(own[0].pos) && !isParticipialAdj)) {
+  const isModalOrAux = (x?: { s: KaikkiSense; pos: string }) =>
+    !!x && x.pos === 'verb' && tagsOf(x.s).some((t) => t === 'auxiliary' || t === 'modal');
+  if (!own.length || (own.length === 1 && !formPos.has(own[0].pos) && !isParticipialAdj && !isModalOrAux(own[0]))) {
     return { lemmas, groups, plural, labels, ipa };
   }
   return none;
@@ -403,10 +408,28 @@ const DATAMUSE_POS_TAG: Record<string, string> = {
 
 /** Ordered canonical parts of speech from a Datamuse `md=dpr` entry's `tags`. */
 export function datamusePosOrder(entry: DatamuseEntry | null | undefined): string[] {
+  const rawTags = (entry?.tags || []).map((t) => String(t || '').trim().toLowerCase());
   const out: string[] = [];
-  for (const tag of entry?.tags || []) {
-    const pos = DATAMUSE_POS_TAG[String(tag || '').trim().toLowerCase()];
+  for (const tag of rawTags) {
+    const pos = DATAMUSE_POS_TAG[tag];
     if (pos && !out.includes(pos)) out.push(pos);
+  }
+  // Datamuse marks proper-noun-dominated words (`tags` contains 'prop', e.g. August, May, Kern)
+  // with 'n' first from proper-noun counts, and puts modal verbs' noun homographs (`can`, `will`,
+  // `must`, `may`, `might`) before 'v'. Promote `defs[0]`'s non-noun POS when it leads `defs`.
+  const firstDef = String(entry?.defs?.[0] || '');
+  const [firstCode = '', firstGloss = ''] = firstDef.split('\t');
+  const firstPos = DATAMUSE_POS_TAG[firstCode.trim().toLowerCase()];
+  const isProp = rawTags.includes('prop');
+  const isModalLead = firstPos === 'verb' && /^\([^()]{1,60}\b(?:modal|auxiliary)\b/i.test(firstGloss.trim());
+  if (firstPos && firstPos !== 'noun' && out[0] === 'noun' && (isProp || isModalLead)) {
+    const idx = out.indexOf(firstPos);
+    if (idx > 0) {
+      out.splice(idx, 1);
+      out.unshift(firstPos);
+    } else if (idx < 0) {
+      out.unshift(firstPos);
+    }
   }
   return out;
 }

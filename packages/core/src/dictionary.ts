@@ -83,6 +83,8 @@ export interface Definition {
   labels?: string[];
   /** Phrases the word is usually found in under this sense: "make a proposition". */
   collocations?: string[];
+  /** True when the source explicitly tagged this sense as a Proper noun (Wiktionary Proper noun, Datamuse N). */
+  properNoun?: boolean;
 }
 
 import { BaseService, DictionaryError, withBudget, withTimeout } from './base';
@@ -2603,7 +2605,7 @@ export class DictionaryService extends BaseService {
           }
           if (data?.definitions?.length > 0) {
             definitions.push(
-              ...data.definitions.map((d: Definition, i: number) => ({ ...d, senseOrder: 50 + i })),
+              ...data.definitions.map((d: Definition, i: number) => ({ ...d, senseOrder: 4000 + i })),
             );
             examples.push(...(data.examples || []));
             synonyms.push(...(data.synonyms || []));
@@ -2625,7 +2627,7 @@ export class DictionaryService extends BaseService {
           if (data && data.definitions && data.definitions.length > 0) {
             // Do NOT pre-filter identical meanings against Free Dictionary: mergeSimilarDefinitions
             // deduplicates them while preserving Wiktionary's grammar/labels/collocations.
-            const newDefinitions = data.definitions.map((d: Definition, i: number) => ({ ...d, source: 'Wiktionary', senseOrder: 40 + i }));
+            const newDefinitions = data.definitions.map((d: Definition, i: number) => ({ ...d, source: 'Wiktionary', senseOrder: 3000 + i }));
             definitions.push(...newDefinitions);
             try {
               const exampleSnippets: string[] = [];
@@ -2645,9 +2647,20 @@ export class DictionaryService extends BaseService {
           if (typeof data?.ipa === 'string') datamuseIpa = data.ipa;
           if (typeof data?.defHeadword === 'string' && !datamuseHeadword) datamuseHeadword = data.defHeadword;
           if (Array.isArray(data?.posOrder) && data.posOrder.length) datamusePos = data.posOrder;
-          if (Array.isArray(data?.rankedHints) && data.rankedHints.length) datamuseHints = data.rankedHints;
+          if (Array.isArray(data?.rankedHints) && data.rankedHints.length) {
+            datamuseHints = data.rankedHints;
+          } else if (Array.isArray(data?.definitions) && data.definitions.length) {
+            // Backfill rankedHints from older cached Datamuse entries that predate the field.
+            datamuseHints = data.definitions
+              .filter((d: Definition) => !d.properNoun && d.meaning)
+              .map((d: Definition) => ({ partOfSpeech: d.partOfSpeech, meaning: d.meaning }));
+          }
           if (data && (data.definitions.length > 0 || data.synonyms.length > 0)) {
-            if (data.definitions.length > 0) definitions.push(...data.definitions);
+            if (data.definitions.length > 0) {
+              definitions.push(
+                ...data.definitions.map((d: Definition, i: number) => ({ ...d, senseOrder: 6000 + i })),
+              );
+            }
             if (data.synonyms.length > 0) synonyms.push(...data.synonyms);
             sources.push('Datamuse');
           }
@@ -2706,7 +2719,9 @@ export class DictionaryService extends BaseService {
           break;
         case 'oxford':
           if (data) {
-            if (data.definitions?.length) definitions.unshift(...data.definitions);
+            if (data.definitions?.length) {
+              definitions.unshift(...data.definitions.map((d: Definition, i: number) => ({ ...d, senseOrder: 100 + i })));
+            }
             if (!pronunciation && data.pronunciation) pronunciation = data.pronunciation;
             if (!etymology && data.etymology && skipEtymology) etymology = data.etymology;
             sources.push('Oxford Dictionary API');
@@ -2722,7 +2737,9 @@ export class DictionaryService extends BaseService {
           break;
         case 'wordsApi':
           if (data) {
-            if (data.definitions?.length) definitions.push(...data.definitions);
+            if (data.definitions?.length) {
+              definitions.push(...data.definitions.map((d: Definition, i: number) => ({ ...d, senseOrder: 500 + i })));
+            }
             if (data.synonyms?.length) synonyms.push(...data.synonyms);
             if (data.antonyms?.length) antonyms.push(...data.antonyms);
             if (!pronunciation && data.pronunciation) pronunciation = data.pronunciation;
@@ -2731,7 +2748,9 @@ export class DictionaryService extends BaseService {
           break;
         case 'collins':
           if (data) {
-            if (data.definitions?.length) definitions.push(...data.definitions);
+            if (data.definitions?.length) {
+              definitions.push(...data.definitions.map((d: Definition, i: number) => ({ ...d, senseOrder: 300 + i })));
+            }
             if (data.examples?.length) examples.push(...data.examples);
             sources.push('Collins Dictionary API');
           }
@@ -2839,24 +2858,27 @@ export class DictionaryService extends BaseService {
         ) as Definition[],
         isFormOfSense,
       );
-      const orderOpts =
-        datamusePos.length || datamuseHints.length
-          ? { preferredPosOrder: datamusePos, rankedHints: datamuseHints }
-          : undefined;
+      // Apply Kaikki structured notes BEFORE frequency ordering so alignSenseNotes runs in
+      // page order and senseStatusTier sees Kaikki's archaic/obsolete/slang/domain tags.
+      let effectiveHeadGrammar = headGrammar ? cloneHeadGrammar(headGrammar) : undefined;
+      let notedDefinitions = readingOrder;
+      if (englishEntry && notedDefinitions.length && kaikkiNotes?.length) {
+        const applied = applyKaikkiNotesToDefs(notedDefinitions, kaikkiNotes, effectiveHeadGrammar);
+        notedDefinitions = applied.definitions;
+        effectiveHeadGrammar = applied.headGrammar;
+      }
+      const orderOpts = englishEntry
+        ? (datamusePos.length || datamuseHints.length
+            ? { preferredPosOrder: datamusePos, rankedHints: datamuseHints }
+            : undefined)
+        : { statusOnly: true };
       const ordered = formOfSensesLast(
-        usageOrder && englishEntry ? orderSensesByFrequency(text, readingOrder, orderOpts) : readingOrder,
+        orderSensesByFrequency(text, notedDefinitions, orderOpts),
         isFormOfSense,
       );
-      // Enrich English senses with Kaikki structured notes (zero extra network) and the universal
-      // offline WordNet 3.1 grammar baseline for any sense/POS lacking explicit tags.
-      let effectiveHeadGrammar = headGrammar ? cloneHeadGrammar(headGrammar) : undefined;
+      // Enrich English senses with the universal offline WordNet 3.1 grammar baseline.
       let enrichedDefinitions = ordered;
       if (englishEntry && enrichedDefinitions.length) {
-        if (kaikkiNotes?.length) {
-          const applied = applyKaikkiNotesToDefs(enrichedDefinitions, kaikkiNotes, effectiveHeadGrammar);
-          enrichedDefinitions = applied.definitions;
-          effectiveHeadGrammar = applied.headGrammar;
-        }
         const wnGram = wordnetGrammarFor(text, enrichedDefinitions);
         enrichedDefinitions = enrichedDefinitions.map((d, idx) => {
           const add = wnGram.senses[idx];
@@ -3009,6 +3031,7 @@ export class DictionaryService extends BaseService {
     const schedule = () => {
       if (!flushTimer) flushTimer = setTimeout(() => flush(), UPDATE_COALESCE_MS);
     };
+    if (frequencyReady) void frequencyReady.then(() => schedule()).catch((): undefined => undefined);
     onAllPrimariesSettled = () => {
       if (!this.hasRealDefinitions(holder?.current || result)) schedule();
     };
@@ -3782,7 +3805,8 @@ export class DictionaryService extends BaseService {
                 partOfSpeech: this.normalizePartOfSpeech(entry.partOfSpeech),
                 meaning,
                 examples,
-                source: 'Wiktionary'
+                source: 'Wiktionary',
+                ...(/proper\s+noun/i.test(String(entry.partOfSpeech || '')) ? { properNoun: true } : {}),
               };
               part.senses[i] = sense;
               definitions.push(sense);
@@ -4260,6 +4284,7 @@ export class DictionaryService extends BaseService {
 
   private static readonly DATAMUSE_POS: Record<string, string> = {
     n: 'noun',
+    N: 'noun',
     v: 'verb',
     adj: 'adjective',
     adv: 'adverb',
@@ -4324,6 +4349,7 @@ export class DictionaryService extends BaseService {
         const rawMeaning = rest.join('\t').trim();
         if (!rawMeaning) continue;
         const partOfSpeech = DictionaryService.DATAMUSE_POS[pos] || pos || 'unknown';
+        const isProper = pos === 'N';
         const inline = extractInlineSenseNotes(rawMeaning);
         const meaning = inline.meaning || rawMeaning;
         definitions.push({
@@ -4331,12 +4357,13 @@ export class DictionaryService extends BaseService {
           meaning,
           ...(inline.grammar.length ? { grammar: inline.grammar } : {}),
           ...(inline.labels.length ? { labels: inline.labels } : {}),
+          ...(isProper ? { properNoun: true } : {}),
           source: 'Datamuse',
           // No defHeadword: WordNet defines this very form ("savings": a fund of money), as
           // pluralHasOwnSense judges it, rather than lending it its lemma's senses.
           ...(!top.defHeadword && isOwnNounGloss(String(raw)) ? { ownSense: true } : {}),
         });
-        rankedHints.push({ partOfSpeech, meaning });
+        if (!isProper) rankedHints.push({ partOfSpeech, meaning });
       }
     }
 

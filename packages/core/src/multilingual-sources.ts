@@ -38,11 +38,14 @@ export interface SourceSenses {
 
 const EMPTY = (): SourceSenses => ({ definitions: [], examples: [] });
 const MAX_SENSES = 24;
-/** Dedicated dictionaries sort ahead of Wiktionary (40+); kaikki repeats Wiktionary, so after it. */
-const ORDER_DEDICATED = 20;
-const ORDER_KAIKKI = 60;
-/** Senses written in the reader's own choice of language sit after the dedicated dictionaries. */
-const ORDER_EDITION = 30;
+/**
+ * Non-overlapping reading-order bands aligned with dictionary.ts and definition-merge.ts:
+ * dedicated bilingual dicts (1000) < edition Wiktionaries (2000) < Wiktionary (3000+) <
+ * Free Dictionary (4000+) < Kaikki (5000) < Datamuse (6000+) < offline packs / default (7000).
+ */
+const ORDER_DEDICATED = 1000;
+const ORDER_EDITION = 2000;
+const ORDER_KAIKKI = 5000;
 
 const HIRAGANA_ONLY = /^[぀-ゟー]+$/;
 const ENDS_IN_KANA = /[぀-ゟ]$/;

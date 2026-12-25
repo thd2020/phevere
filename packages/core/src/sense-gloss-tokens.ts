@@ -47,7 +47,8 @@ function stem(word: string): string {
   }
   const ending = ENDINGS.find((e) => w.endsWith(e) && w.length - e.length >= 4);
   if (ending) w = w.slice(0, -ending.length);
-  else if (/[ey]$/.test(w) && w.length >= 4) w = w.slice(0, -1);
+  else if (w.endsWith('e') && (w.length >= 5 || /[vkz]e$/.test(w))) w = w.slice(0, -1);
+  else if (w.endsWith('y') && w.length >= 6) w = w.slice(0, -1);
   return w.slice(0, 7);
 }
 

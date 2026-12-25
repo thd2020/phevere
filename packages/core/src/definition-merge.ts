@@ -31,7 +31,18 @@ export interface MergeableDefinition {
   grammar?: string[];
   labels?: string[];
   collocations?: string[];
+  /** True when the source explicitly tagged this sense as a Proper noun (Wiktionary Proper noun, Datamuse N). */
+  properNoun?: boolean;
 }
+
+/** Default senseOrder for sources without an explicit reading-order slot (offline packs, Youdao). */
+const DEFAULT_SENSE_ORDER = 7000;
+
+const SUBSCRIPT_MAP: Record<string, string> = {
+  '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4', '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9',
+  '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9',
+  '−': '-', '–': '-', '—': '-',
+};
 
 /**
  * Strip sense numbers, parenthetical asides, and normalize for comparison. `keepAsides` keeps the
@@ -43,9 +54,14 @@ export function normalizeMeaningForMerge(raw: string, keepAsides = false): strin
     .normalize('NFC')
     // Wiktionary's inline <style> text (.mw-parser-output .defdate{…}) kept two copies of a sense apart.
     .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    // Collapse inline chemical/math <sub>/<sup> tags directly onto adjacent characters ("CH<sub>2</sub>" -> "CH2").
+    .replace(/<\/?(?:sub|sup)\b[^>]*>/gi, '')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&[a-z]+;/gi, ' ')
+    .replace(/[₀-₉⁰-⁹−–—]/g, (ch) => SUBSCRIPT_MAP[ch] || ch)
     .toLowerCase()
+    // Normalize spaced chemical formula digits ("ch 2 =ch-" -> "ch2=ch-").
+    .replace(/\b([a-z]{1,2})\s+(\d)\b/g, '$1$2')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201c\u201d]/g, '"');
 
@@ -396,8 +412,10 @@ export function mergeSimilarDefinitions(defs: MergeableDefinition[]): MergeableD
       antonyms: unionUnique(base.antonyms, incoming.antonyms),
       sources,
       source: formatSourceLabel(sources),
-      senseOrder: Math.min(base.senseOrder ?? 80, incoming.senseOrder ?? 80),
+      senseOrder: Math.min(base.senseOrder ?? DEFAULT_SENSE_ORDER, incoming.senseOrder ?? DEFAULT_SENSE_ORDER),
       ...(base.ownSense || incoming.ownSense ? { ownSense: true } : {}),
+      // Keep properNoun only when every merged source marks this sense as proper.
+      ...(base.properNoun && incoming.properNoun ? { properNoun: true } : {}),
       ...notesUnion(
         base,
         incoming,
@@ -415,12 +433,15 @@ export function mergeSimilarDefinitions(defs: MergeableDefinition[]): MergeableD
 
 function sourceRank(def: MergeableDefinition): number {
   const blob = `${def.source || ''} ${(def.sources || []).join(' ')}`.toLowerCase();
-  if (blob.includes('free dictionary')) return 0;
-  if (blob.includes('wiktionary')) return 1;
-  if (blob.includes('wordnet')) return 2;
-  if (blob.includes('webster') || blob.includes('gcide')) return 3;
-  if (blob.includes('datamuse')) return 4;
-  return 5;
+  if (blob.includes('oxford')) return 0;
+  if (blob.includes('collins')) return 1;
+  if (blob.includes('wordsapi')) return 2;
+  if (blob.includes('wiktionary')) return 3;
+  if (blob.includes('free dictionary')) return 4;
+  if (blob.includes('wordnet')) return 5;
+  if (blob.includes('webster') || blob.includes('gcide')) return 6;
+  if (blob.includes('datamuse')) return 7;
+  return 8;
 }
 
 /**
@@ -497,8 +518,8 @@ export function formOfSensesLast<T extends MergeableDefinition>(defs: T[], isFor
 /** Free Dictionary / Wiktionary native order first (common-reading), then other packs. */
 export function sortDefinitionsByReadingOrder(defs: MergeableDefinition[]): MergeableDefinition[] {
   return [...(defs || [])].sort((a, b) => {
-    const oa = a.senseOrder ?? 80;
-    const ob = b.senseOrder ?? 80;
+    const oa = a.senseOrder ?? DEFAULT_SENSE_ORDER;
+    const ob = b.senseOrder ?? DEFAULT_SENSE_ORDER;
     if (oa !== ob) return oa - ob;
     return sourceRank(a) - sourceRank(b);
   });

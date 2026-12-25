@@ -20,7 +20,7 @@
  * adjective syntax markers (`attributive` / `predicative` / `postpositive`).
  */
 
-import { canonicalPos, type MergeableDefinition } from './definition-merge';
+import { canonicalPos, normalizeMeaningForMerge, type MergeableDefinition } from './definition-merge';
 import { glossTokens } from './sense-gloss-tokens';
 import { isUmbrellaHeadingGloss } from './sense-notes';
 
@@ -42,8 +42,10 @@ export interface SenseFrequencyData {
 export interface SenseOrderOptions {
   /** Preferred POS order from a frequency-ranked source (e.g. Datamuse `md=dpr` `tags`). */
   preferredPosOrder?: string[];
-  /** Externally ranked glosses (e.g. Datamuse `defs`), used when WordNet lacks SemCor counts. */
+  /** Externally ranked glosses (e.g. Datamuse `defs`), used as modern usage-frequency hints. */
   rankedHints?: Array<{ partOfSpeech: string; meaning: string }>;
+  /** Non-English entries: apply Layer 1 status/register tiering only, skipping English WordNet. */
+  statusOnly?: boolean;
 }
 
 export interface WordNetGrammarBaseline {
@@ -137,7 +139,7 @@ export function senseFrequencyReady(): boolean {
   return table !== null;
 }
 
-/** Whether `word` is an attested English lemma in WordNet 3.1 (~84k lemmas, instant once loaded). */
+/** Whether `word` is an attested English lemma in WordNet 3.1 (~70k lemmas, instant once loaded). */
 export function isWordnetWord(word: string): boolean {
   if (!table) return false;
   const key = normalizeHeadwordKey(word);
@@ -167,21 +169,38 @@ const CLOSED_CLASS = new Set([
 /* ------------------------------------------- Layer 1: Status / Register Tiering */
 
 const STUB_GLOSS_RE =
-  /^(?:this term needs a definition\b|\{\{rfdef\}\}|(?:senses|meanings)\s+relating\s+to\b|(?:see(?:\s+also)?|same as|cf\.?|compare)\s+[\p{L}\s',.-]{1,45}\.?$|(?:(?:a|n|v|adv|imp|pret|pres|pl|compar|superl|p\.\s*p|p\.\s*pr|pr\.\s*p|vb\.\s*n|3d\s+pers\.?\s+sing\.?(?:\s+pres\.?)?)\.(?:\s*(?:&|and|or|,)\s*(?:a|n|v|adv|imp|pret|pres|pl|compar|superl|p\.\s*p|p\.\s*pr|pr\.\s*p|vb\.\s*n)\.)*)\s+(?:of|from)\s+)/iu;
+  /^(?:this term needs a definition\b|\{\{rfdef\}\}|(?:senses|meanings)\s+relating\s+to\b|(?:see(?:\s+also)?|same as|cf\.?|compare)\s+[\p{L}\s',.-]{1,45}\.?$|(?:obsolete|archaic)\s+(?:spelling|form)\s+of\b|(?:(?:a|n|v|adv|imp|pret|pres|pl|compar|superl|p\.\s*p|p\.\s*pr|pr\.\s*p|vb\.\s*n|3d\s+pers\.?\s+sing\.?(?:\s+pres\.?)?)\.(?:\s*(?:&|and|or|,)\s*(?:a|n|v|adv|imp|pret|pres|pl|compar|superl|p\.\s*p|p\.\s*pr|pr\.\s*p|vb\.\s*n)\.)*)\s+(?:of|from)\s+)/iu;
 
 const TIER3_LABEL_RE = /(?:^|[\s,;/(-])(?:obsolete|extinct|obs\.)(?=$|[\s,;)/-])|\b(?:obsolete|extinct)\b/i;
+/** "obsolete except US", "obsolete in UK" — still live in a major variety, so do not mark dead. */
+const OBSOLETE_QUALIFIED_LIVE_RE = /\bobsolete\s+(?:except|outside|in\s+(?:uk|us|britain|america|england|australia|canada))\b/i;
 
 const TIER2_LABEL_RE =
-  /(?:^|[\s,;/(-])(?:arch\.|hist\.)(?=$|[\s,;)/-])|\b(?:rare|archaic|historical|proscribed|eye[- ]dialect|nonce[- ]word|nonce|pronunciation[- ]spelling|misconstruction|obsolescent|antiquated)\b/i;
+  /(?:^|[\s,;/(-])(?:arch\.|hist\.)(?=$|[\s,;)/-])|\b(?:rare|uncommon|archaic|historical|proscribed|eye[- ]dialect|nonce[- ]word|nonce|pronunciation[- ]spelling|misconstruction|obsolescent|antiquated|outdated|disused)\b/i;
+/** "rare in the singular", "rarely countable" — grammar note, not a rare sense. */
+const RARE_GRAMMAR_NOTE_RE = /\brare\s+(?:in\s+(?:the\s+)?(?:singular|plural)|as\s+(?:a|an)\b)/i;
 
 const TIER1_DOMAIN_RE =
-  /(?:^|[\s,;/(-])(?:her\.|naut\.)(?=$|[\s,;)/-])|\b(?:heraldry|alchemy|falconry|tincture|mineralogy|nautical|mining|archery|horology|prosody|biblical criticism|astrology|numismatics|philately|vexillology|fencing|hunting|angling|weaving|printing|typesetting|bookbinding|fortification|ecclesiastical|canon law|liturgy|occult|tarot|rhetoric|versification|cribbage|whist|farriery|cooperage|masonry|metallurgy|shipbuilding|equestrianism|card games|bowling|billiards|snooker)\b/i;
+  /(?:^|[\s,;/(-])(?:her\.|naut\.)(?=$|[\s,;)/-])|\b(?:heraldry|heraldic charge|alchemy|falconry|tincture|mineralogy|nautical|mining|archery|horology|prosody|biblical criticism|astrology|numismatics|philately|vexillology|fencing|hunting|angling|weaving|bookbinding|fortification|ecclesiastical|canon law|liturgy|occult|tarot|rhetoric|versification|cribbage|whist|farriery|cooperage|masonry|metallurgy|shipbuilding|equestrianism|card games|bowling|bowls|billiards|snooker)\b/i;
 
 const TIER1_STYLE_RE =
-  /(?:^|[\s,;/(-])(?:vulg\.|poet\.)(?=$|[\s,;)/-])|\b(?:slang|vulgar|offensive|derogatory|pejorative|taboo|literary|poetic|humorous|jocular|facetious|dated|old[- ]fashioned|non[- ]?standard|substandard|hypercorrect|euphemistic|childish|baby talk|thieves'? cant|formerly)\b/i;
+  /(?:^|[\s,;/(-])(?:vulg\.|poet\.)(?=$|[\s,;)/-])|\b(?:slang|vulgar|offensive|derogatory|pejorative|taboo|slur|profanity|impolite|rude|literary|poetic|bookish|humorous|jocular|facetious|ironic|sarcastic|dated|old[- ]fashioned|non[- ]?standard|substandard|hypercorrect|euphemistic|euphemism|childish|baby talk|thieves'? cant|cant|jargon|formerly)\b/i;
+const FORMERLY_ALSO_RE = /\bformerly\s+also\b/i;
 
 const TIER1_REGION_RE =
-  /(?:^|[\s,;/(-])(?:dial\.|prov\.|scot\.)(?=$|[\s,;)/-])|\b(?:dialect|dialectal|regional|local|provincial|scotland|scottish|scots|northern england|yorkshire|ireland|irish|hiberno-english|appalachia|appalachian|cornwall|cornish|wales|welsh|geordie|lancashire|midlands|devon|sussex|cumbria|east anglia|ulster|cockney|northumbria|west country|somerset|dorset|norfolk|suffolk|kent|cheshire|shropshire|newfoundland|scouse|brummie|mancunian)\b/i;
+  /(?:^|[\s,;/(-])(?:dial\.|prov\.|scot\.)(?=$|[\s,;)/-])|\b(?:dialect|dialectal|regional|provincial|scotland|scottish|scots|northern england|yorkshire|ireland|irish|hiberno-english|appalachia|appalachian|cornwall|cornish|wales|welsh|geordie|lancashire|midlands|devon|sussex|cumbria|east anglia|ulster|cockney|northumbria|west country|somerset|dorset|norfolk|suffolk|kent|cheshire|shropshire|newfoundland|scouse|brummie|mancunian)\b/i;
+const STANDALONE_LOCAL_RE = /(?:^|[,;/]\s*)local(?:\s*[,;/]|$)/i;
+
+const INLINE_TIER3_PROSE_RE = /^obsolete\s+(?:term|word|form|spelling|unit|sense|variant)\b/i;
+const INLINE_TIER2_PROSE_RE = /^(?:(?:archaic|rare|historical|uncommon|outdated)\s+(?:term|word|form|spelling|unit|sense|variant)\b|alternative\s+(?:form|spelling)\s+of\b)/i;
+const INLINE_TIER1_PROSE_RE = /^slang\s+(?:for|term)\b/i;
+
+/** Proper-noun, place-name, personal-name, and case-mismatched acronym glosses on lowercase lookups. */
+const LOWERCASE_PROPER_GLOSS_RE =
+  /^(?:(?:a|an)\s+(?:(?:male|female|unisex|gender[- ]neutral)\s+given\s+name|surname|family\s+name|patronymic)\b|(?:a|an)\s+(?:unincorporated\s+community|barangay|municipality|census[- ]designated\s+place|civil\s+parish|township|ghost\s+town|hamlet|suburb|borough|village|town|city|county|river|lake|mountain|island|district|commune|prefecture|province)\s+(?:in|of)\b|(?:a|an)\s+city,\s+the\s+(?:county\s+seat|parish\s+seat|capital)\s+of\b|alternative\s+letter[- ]case\s+form\s+of\b|(?:\([^()]{1,60}\)\s*)*(?:acronym|initialism|abbreviation)\s+of\b)/i;
+
+/** Sub-headings ("Mentally simple, particularly:") and dangling back-references ("in this way", "Such fish..."). */
+const DANGLING_SENSE_RE = /:\s*$|\b(?:in this way|in that way|in such a (?:way|manner))\b|^Such\s+(?:a|an|\p{L}+)\b/iu;
 
 function plainGloss(raw: string): string {
   return String(raw || '')
@@ -199,9 +218,11 @@ function plainGloss(raw: string): string {
 function labelTier(text: string): number {
   const s = String(text || '').trim();
   if (!s) return 0;
-  if (TIER3_LABEL_RE.test(s)) return 3;
-  if (TIER2_LABEL_RE.test(s)) return 2;
-  if (TIER1_DOMAIN_RE.test(s) || TIER1_STYLE_RE.test(s) || TIER1_REGION_RE.test(s)) return 1;
+  if (TIER3_LABEL_RE.test(s) && !OBSOLETE_QUALIFIED_LIVE_RE.test(s)) return 3;
+  if (TIER2_LABEL_RE.test(s) && !RARE_GRAMMAR_NOTE_RE.test(s)) return 2;
+  if (TIER1_DOMAIN_RE.test(s)) return 1;
+  if (TIER1_STYLE_RE.test(s) && !FORMERLY_ALSO_RE.test(s)) return 1;
+  if (TIER1_REGION_RE.test(s) || STANDALONE_LOCAL_RE.test(s)) return 1;
   return 0;
 }
 
@@ -209,12 +230,12 @@ function labelTier(text: string): number {
  * Universal status/register/scope tier for any definition:
  * - 0: core modern / unlabelled / standard-register / grammar-only
  * - 1: specialized niche domain, slang, vulgar, literary, poetic, humorous, dated, nonstandard, narrow dialect/regional
- * - 2: rare, archaic, historical, proscribed, eye dialect, nonce-word
+ * - 2: rare, uncommon, archaic, historical, proscribed, eye dialect, nonce-word, alternative form, or proper-noun/acronym on a lowercase query
  * - 3: obsolete, extinct, or stub/heading/circular cross-reference gloss
  */
-export function senseStatusTier(def: MergeableDefinition): number {
+export function senseStatusTier(def: MergeableDefinition, headword = ''): number {
   const plain = plainGloss(def?.meaning || '');
-  if (!plain || STUB_GLOSS_RE.test(plain) || isUmbrellaHeadingGloss(plain)) return 3;
+  if (!plain || STUB_GLOSS_RE.test(plain) || INLINE_TIER3_PROSE_RE.test(plain) || isUmbrellaHeadingGloss(plain)) return 3;
 
   let tier = 0;
   for (const lbl of def.labels || []) {
@@ -223,25 +244,52 @@ export function senseStatusTier(def: MergeableDefinition): number {
     if (tier === 3) return 3;
   }
 
-  // Inspect up to 3 adjacent leading parenthetical label groups in the meaning.
+  // Inspect up to 3 adjacent leading parenthetical or square-bracket label groups in the meaning.
   let rest = plain;
   for (let i = 0; i < 3; i += 1) {
-    const m = /^\(([^()]{1,90})\)\s*/.exec(rest);
+    const m = /^(?:\(([^()]{1,140})\)|\[([^[\]]{1,36})\])\s*/.exec(rest);
     if (!m) break;
-    const t = labelTier(m[1]);
+    const t = labelTier(m[1] || m[2]);
     if (t > tier) tier = t;
     if (tier === 3) return 3;
     rest = rest.slice(m[0].length);
   }
 
   // Also check short trailing status tags such as "[Obs.]", "[Archaic]", "[Rare]".
-  const trail = /\[([^[\]]{1,24})\]\s*\.?\s*$/.exec(plain);
+  const trail = /\[([^[\]]{1,36})\]\s*\.?\s*$/.exec(plain);
   if (trail) {
     const t = labelTier(trail[1]);
     if (t > tier) tier = t;
+    if (tier === 3) return 3;
+  }
+
+  if (INLINE_TIER2_PROSE_RE.test(rest) && tier < 2) tier = 2;
+  else if (INLINE_TIER1_PROSE_RE.test(rest) && tier < 1) tier = 1;
+
+  // On a lowercase query (e.g. "wasp", "kern", "crux", "nerf", "snug", "friar"), demote
+  // proper-noun, toponym, surname/given-name, and case-mismatched acronym glosses below common senses.
+  const hw = String(headword || '').trim();
+  const isLowerQuery = !!hw && hw === hw.toLowerCase() && /\p{Ll}/u.test(hw);
+  if (isLowerQuery && tier < 2) {
+    if (def.properNoun || LOWERCASE_PROPER_GLOSS_RE.test(plain) || LOWERCASE_PROPER_GLOSS_RE.test(rest)) {
+      tier = 2;
+    }
   }
 
   return tier;
+}
+
+function isDanglingSense(def: MergeableDefinition): boolean {
+  const plain = plainGloss(def?.meaning || '');
+  return !!plain && DANGLING_SENSE_RE.test(plain);
+}
+
+function isModalVerbSense(def: MergeableDefinition): boolean {
+  if (canonicalPos(def.partOfSpeech) !== 'verb') return false;
+  if ((def.grammar || []).some((g) => /\b(?:modal|auxiliary)\b/i.test(g))) return true;
+  if ((def.labels || []).some((l) => /\b(?:modal|auxiliary)\b/i.test(l))) return true;
+  const plain = plainGloss(def.meaning || '');
+  return /^\([^()]{1,60}\b(?:modal|auxiliary)\b[^()]*\)/i.test(plain);
 }
 
 /* ------------------------------------------- Layer 3: UK <-> US Spelling Fallback */
@@ -455,11 +503,21 @@ export function frequencyBand(count: number): number {
 /** Share of the definition's weighted tokens a WordNet sense must contain to count as a match. */
 const MIN_COVERAGE = 0.3;
 /** Senses within this fraction of the best coverage count as a tie; the more common one wins. */
-const NEAR_TIE = 0.75;
+const NEAR_TIE = 0.85;
 /** A definition token no sense of the lemma uses still dilutes the match, at half the top weight. */
 const UNSEEN_TOKEN_SHARE = 0.5;
-/** A definition keeps its match only if it covers the sense this well relative to the best claimant. */
-const RIVAL_SHARE = 0.6;
+/** A definition keeps its match only if its normalized coverage is this close to the best claimant. */
+const RIVAL_SHARE = 0.55;
+/**
+ * Minimum SemCor count treated as reliable corpus evidence. SemCor is a 226k-word 1961 corpus,
+ * so 1–3 hits (e.g. vinyl=radical c=1, affinity=antibody c=1, squint=strabismus c=3) are noise.
+ */
+const MIN_STRONG_SEMCOR = 4;
+
+/** Strong frequency band: 0 for weak/noise SemCor counts (< 4), else log2(count) doubling bands (2, 3, 4, …). */
+function strongBand(count: number): number {
+  return count >= MIN_STRONG_SEMCOR ? Math.floor(Math.log2(count)) : 0;
+}
 
 function lemmaWeights(senses: WordNetSense[]): Map<string, number> {
   const df = new Map<string, number>();
@@ -472,56 +530,137 @@ function lemmaWeights(senses: WordNetSense[]): Map<string, number> {
 /**
  * Weighted overlap of one definition with each WordNet sense, or null when
  * the definition has no token any sense uses.
+ * Synonyms boost matches when present in a sense without diluting the denominator with unseen words.
  */
 function overlapRow(
   def: MergeableDefinition,
   senses: WordNetSense[],
   weight: Map<string, number>,
   skip: Set<string>,
-): { coverage: number[]; hits: number[] } | null {
-  const text = [def.meaning, ...(def.synonyms || []).slice(0, 8)].join(' ; ');
-  const all = glossTokens(text).filter((t) => !skip.has(t));
+): { coverage: number[]; hits: number[]; matches: number[]; tokenCount: number } | null {
+  const all = glossTokens(def.meaning || '').filter((t) => !skip.has(t));
+  const synTokens = glossTokens((def.synonyms || []).slice(0, 6).join(' ; ')).filter((t) => !skip.has(t) && !all.includes(t) && weight.has(t));
   const known = all.filter((t) => weight.has(t));
-  if (!known.length) return null;
+  if (!known.length && !synTokens.length) return null;
   const unseen = Math.log(1 + senses.length) * UNSEEN_TOKEN_SHARE;
   let total = 0;
   for (const t of all) total += (weight.get(t) ?? unseen) ** 2;
-  const hits = senses.map((sense) => {
+  if (total <= 0) {
+    for (const t of synTokens) total += weight.get(t)! ** 2;
+  }
+  const hits: number[] = [];
+  const matches: number[] = [];
+  const coverage: number[] = [];
+  for (const sense of senses) {
     const own = new Set(sense.tokens);
     let hit = 0;
-    for (const t of known) if (own.has(t)) hit += weight.get(t)! ** 2;
-    return hit;
-  });
-  return { coverage: hits.map((h) => h / total), hits };
+    let m = 0;
+    for (const t of known) {
+      if (own.has(t)) {
+        hit += weight.get(t)! ** 2;
+        m += 1;
+      }
+    }
+    for (const t of synTokens) {
+      if (own.has(t)) {
+        hit += (weight.get(t)! ** 2) * 0.6;
+        m += 1;
+      }
+    }
+    hits.push(hit);
+    matches.push(m);
+    coverage.push(Math.min(1, hit / total));
+  }
+  return { coverage, hits, matches, tokenCount: all.length };
 }
 
 /**
  * Align the definitions of one part of speech to that part of speech's
  * WordNet senses; -1 marks no confident match.
  *
- * Simplified Lesk with a most-frequent-sense prior (and earliest sense-number
- * prior when SemCor counts are tied at 0).
+ * Simplified Lesk with anti-hijack guards:
+ * - Long glosses (>= 4 content tokens) need >= 2 matched tokens so one incidental word
+ *   ("vertical", "control", "dish") never hijacks an unrelated high-count sense.
+ * - Short glosses (<= 3 tokens) matching 1 token need high coverage (>= 0.45).
+ * - Rival pruning compares normalized coverage (not raw hit sum), so verbose glosses
+ *   never strip matches from concise #1 definitions, and falls back to the second-best sense.
  */
 function alignGroup(defs: MergeableDefinition[], senses: WordNetSense[], skip: Set<string>): number[] {
   if (!senses.length) return defs.map(() => -1);
   const weight = lemmaWeights(senses);
   const rows = defs.map((d) => overlapRow(d, senses, weight, skip));
-  const picks = rows.map((row) => {
+
+  const validAt = (row: NonNullable<(typeof rows)[number]>, i: number): boolean => {
+    const cov = row.coverage[i];
+    if (cov < MIN_COVERAGE) return false;
+    if (row.tokenCount >= 5 && row.matches[i] < 2) return false;
+    if (row.matches[i] === 1 && cov < 0.35) return false;
+    return true;
+  };
+
+  const bestFor = (row: (typeof rows)[number], blocked?: Set<number>): number => {
     if (!row) return -1;
-    const top = Math.max(...row.coverage);
+    let top = 0;
+    for (let i = 0; i < senses.length; i += 1) {
+      if (blocked?.has(i) || !validAt(row, i)) continue;
+      if (row.coverage[i] > top) top = row.coverage[i];
+    }
     if (top < MIN_COVERAGE) return -1;
     let best = -1;
-    for (let i = 0; i < senses.length; i++) {
+    for (let i = 0; i < senses.length; i += 1) {
+      if (blocked?.has(i) || !validAt(row, i)) continue;
       if (row.coverage[i] < top * NEAR_TIE) continue;
       if (best < 0 || senses[i].count > senses[best].count) best = i;
     }
     return best;
-  });
-  const strongest = senses.map(() => 0);
+  };
+
+  const picks = rows.map((row) => bestFor(row));
+  const strongestCov = senses.map(() => 0);
   picks.forEach((at, d) => {
-    if (at >= 0) strongest[at] = Math.max(strongest[at], rows[d]!.hits[at]);
+    if (at >= 0) strongestCov[at] = Math.max(strongestCov[at], rows[d]!.coverage[at]);
   });
-  return picks.map((at, d) => (at >= 0 && rows[d]!.hits[at] >= strongest[at] * RIVAL_SHARE ? at : -1));
+  return picks.map((at, d) => {
+    if (at < 0) return -1;
+    if (rows[d]!.coverage[at] >= strongestCov[at] * RIVAL_SHARE) return at;
+    // Try falling back to another synset this definition covers well (e.g. "Not occupied; empty" -> vacant#2).
+    const alt = bestFor(rows[d], new Set([at]));
+    return alt >= 0 && rows[d]!.coverage[alt] >= strongestCov[alt] * RIVAL_SHARE ? alt : -1;
+  });
+}
+
+/**
+ * Align definitions in one POS to Datamuse's modern ranked glosses (`rankedHints`):
+ * exact / normalized gloss matches take priority (since Datamuse glosses come directly from
+ * Wiktionary/WordNet), falling back to weighted token overlap for reworded glosses.
+ */
+function alignToRankedHints(
+  defs: MergeableDefinition[],
+  rawHints: Array<{ meaning: string; tokens: string[] }>,
+  skip: Set<string>,
+): number[] {
+  if (!rawHints.length) return defs.map(() => -1);
+  const normHints = rawHints.map((h) => normalizeMeaningForMerge(h.meaning));
+  const exactPicks = defs.map((d) => {
+    const nd = normalizeMeaningForMerge(d.meaning);
+    if (!nd) return -1;
+    const exact = normHints.indexOf(nd);
+    if (exact >= 0) return exact;
+    // Prefix/containment match for slightly trimmed or expanded glosses of the same sense.
+    if (nd.length >= 16) {
+      for (let i = 0; i < normHints.length; i += 1) {
+        const nh = normHints[i];
+        if (!nh || nh.length < 16) continue;
+        const [short, long] = nd.length <= nh.length ? [nd, nh] : [nh, nd];
+        if (long.includes(short) && short.length / long.length >= 0.72) return i;
+      }
+    }
+    return -1;
+  });
+
+  const hintSenses: WordNetSense[] = rawHints.map((h) => ({ count: 0, tokens: h.tokens }));
+  const leskPicks = alignGroup(defs, hintSenses, skip);
+  return exactPicks.map((ex, i) => (ex >= 0 ? ex : leskPicks[i]));
 }
 
 /**
@@ -568,21 +707,26 @@ function sourceConsensusScore(def: MergeableDefinition): number {
   return 1;
 }
 
-function hasTierInversion<T extends MergeableDefinition>(defs: T[]): boolean {
-  const posTiers = new Map<string, number[]>();
+function hasTierInversion<T extends MergeableDefinition>(defs: T[], headword = '', checkDangling = true): boolean {
+  const posKeys = new Map<string, Array<{ tier: number; dangling: boolean }>>();
   for (const d of defs) {
     const pos = canonicalPos(d.partOfSpeech);
-    const t = senseStatusTier(d);
-    let arr = posTiers.get(pos);
-    if (!arr) posTiers.set(pos, (arr = []));
-    // Within a POS, a higher-tier (more obscure/obsolete) sense preceding a lower-tier sense.
-    if (arr.length && arr[arr.length - 1] > t) return true;
-    arr.push(t);
+    const tier = senseStatusTier(d, headword);
+    const dangling = checkDangling && isDanglingSense(d);
+    let arr = posKeys.get(pos);
+    if (!arr) posKeys.set(pos, (arr = []));
+    // Within a POS, a higher-tier sense or (for English) a dangling sub-heading/back-reference preceding a better sense.
+    if (arr.length) {
+      const prev = arr[arr.length - 1];
+      if (prev.tier > tier) return true;
+      if (checkDangling && prev.tier === tier && prev.dangling && !dangling) return true;
+    }
+    arr.push({ tier, dangling });
   }
-  // Across POSes, a dead/demoted POS (best tier > 0) preceding a live POS with lower best tier.
+  // Across POSes, a demoted POS preceding a live POS with lower best tier.
   let maxBest = 0;
-  for (const arr of posTiers.values()) {
-    const best = Math.min(...arr);
+  for (const arr of posKeys.values()) {
+    const best = Math.min(...arr.map((x) => x.tier));
     if (best < maxBest) return true;
     if (best > maxBest) maxBest = best;
   }
@@ -590,12 +734,13 @@ function hasTierInversion<T extends MergeableDefinition>(defs: T[]): boolean {
 }
 
 /**
- * Reorder merged English senses using all 5 layers:
- * 1. Status/register/scope tiering (runs even before WordNet loads or for unknown words)
- * 2. No backward neighbor band copying; Tier 1–3 never inherit a neighbor's band
- * 3. Expanded WordNet 3.1 (polysemous SemCor counts + sense-number rank prior + monoPos + UK↔US fallback)
- * 4. External ranked hints (`preferredPosOrder`, `rankedHints`) & cross-source consensus
- * 5. Stable tie-breaking by original order
+ * Reorder merged senses using status tiering + modern Datamuse ranking + cleaned WordNet 3.1:
+ * 1. Status/register/proper-noun tiering (runs for every language and even before WordNet loads)
+ * 2. Dangling sub-headings / back-references never jump ahead of standalone senses
+ * 3. Modern frequency-ranked hints (Datamuse `md=dpr`) when available
+ * 4. Strong WordNet 3.1 SemCor frequency bands (count >= 4, proper nouns & example sentences stripped)
+ *    plus safe offline sense-number ordering when all Tier-0 senses align to WordNet
+ * 5. Cross-source consensus & stable original reading order on ties
  */
 export function orderSensesByFrequency<T extends MergeableDefinition>(
   headword: string,
@@ -604,18 +749,20 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
 ): T[] {
   if (!defs || defs.length < 2) return defs || [];
 
-  const hasOpts = !!(opts?.preferredPosOrder?.length || opts?.rankedHints?.length);
-  if (!table) {
+  const statusOnly = !!opts?.statusOnly;
+  const hasOpts = !statusOnly && !!(opts?.preferredPosOrder?.length || opts?.rankedHints?.length);
+  if (!statusOnly && !table) {
     void warmSenseFrequency();
-    if (!hasOpts && !hasTierInversion(defs)) return defs;
+    if (!hasOpts && !hasTierInversion(defs, headword)) return defs;
   }
+  if (statusOnly && !hasTierInversion(defs, headword, false)) return defs;
 
-  const wnHit = table ? lookupEntry(headword) : null;
-  const monoHit = !wnHit && table ? lookupMonoPos(headword) : null;
+  const wnHit = !statusOnly && table ? lookupEntry(headword) : null;
+  const monoHit = !statusOnly && !wnHit && table ? lookupMonoPos(headword) : null;
 
   // When nothing has evidence (not in WordNet, no external hints, no tier inversion,
   // and all senses share the same consensus score), return the input reference untouched.
-  if (!wnHit && !monoHit && !hasOpts && !hasTierInversion(defs)) {
+  if (!wnHit && !monoHit && !hasOpts && !hasTierInversion(defs, headword)) {
     const c0 = sourceConsensusScore(defs[0]);
     if (defs.every((d) => sourceConsensusScore(d) === c0)) return defs;
   }
@@ -626,14 +773,16 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
     ...(monoHit ? glossTokens(monoHit.matchedKey) : []),
   ]);
 
-  const preferredPos = (opts?.preferredPosOrder || []).map((p) => canonicalPos(p));
-  const hintsByPos = new Map<string, WordNetSense[]>();
-  for (const h of opts?.rankedHints || []) {
-    const pos = canonicalPos(h.partOfSpeech);
-    const toks = glossTokens(h.meaning);
-    if (!toks.length) continue;
-    if (!hintsByPos.has(pos)) hintsByPos.set(pos, []);
-    hintsByPos.get(pos)!.push({ count: 0, tokens: toks });
+  const preferredPos = statusOnly ? [] : (opts?.preferredPosOrder || []).map((p) => canonicalPos(p));
+  const hintsByPos = new Map<string, Array<{ meaning: string; tokens: string[] }>>();
+  if (!statusOnly) {
+    for (const h of opts?.rankedHints || []) {
+      const pos = canonicalPos(h.partOfSpeech);
+      const toks = glossTokens(h.meaning);
+      if (!toks.length && !normalizeMeaningForMerge(h.meaning)) continue;
+      if (!hintsByPos.has(pos)) hintsByPos.set(pos, []);
+      hintsByPos.get(pos)!.push({ meaning: h.meaning, tokens: toks });
+    }
   }
 
   const groups = new Map<string, T[]>();
@@ -647,41 +796,46 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
     pos: string;
     members: T[];
     deadTier: number;
-    closedClass: boolean;
-    wnPosScore: number;
     bestTier: number;
+    modalLead: boolean;
+    closedClass: boolean;
+    interjection: boolean;
+    wnPosScore: number;
+    wnStrongTotal: number;
     prefRank: number;
     wnSenseCount: number;
     origIndex: number;
   }
 
+  const firstHintPos = !statusOnly && opts?.rankedHints?.length ? canonicalPos(opts.rankedHints[0].partOfSpeech) : '';
   let anyFrequencyAdded = false;
   const rankedGroups: RankedGroup[] = [];
   let groupIndex = 0;
 
   for (const [pos, rawMembers] of groups) {
     const members = rawMembers.slice();
-    const tiers = members.map((m) => senseStatusTier(m));
+    const tiers = members.map((m) => senseStatusTier(m, headword));
+    const danglingFlags = statusOnly ? members.map(() => false) : members.map((m) => isDanglingSense(m));
     const bestTier = Math.min(...tiers);
     const deadTier = bestTier >= 2 ? bestTier : 0;
-    const wn = WN_POS[pos];
+    const wn = statusOnly ? undefined : WN_POS[pos];
     const wnSenses = wn && wnHit ? wnHit.entry[wn] || [] : [];
 
     // Align senses within this POS to WordNet (if present) and external rankedHints (if present).
     const wnAligned = wnSenses.length ? alignGroup(members, wnSenses, skip) : members.map(() => -1);
     const hints = hintsByPos.get(pos) || [];
-    const hintAligned = hints.length ? alignGroup(members, hints, skip) : members.map(() => -1);
+    const hintAligned = hints.length ? alignToRankedHints(members, hints, skip) : members.map(() => -1);
 
     const scored = members.map((def, i) => {
       const at = wnAligned[i];
       let item = def;
-      let band = -1;
+      let sBand = 0;
       let wnRank = Number.POSITIVE_INFINITY;
       if (at >= 0) {
         const count = wnSenses[at].count;
         item = { ...def, frequency: count };
         anyFrequencyAdded = true;
-        band = frequencyBand(count);
+        sBand = strongBand(count);
         wnRank = at + 1;
       }
       const hAt = hintAligned[i];
@@ -690,74 +844,127 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
         item,
         i,
         tier: tiers[i],
-        band,
+        dangling: danglingFlags[i],
+        sBand,
         wnRank,
         hintRank,
         consensus: sourceConsensusScore(def),
       };
     });
 
+    // Only use zero-SemCor WordNet lexicographer sense numbers offline (no Datamuse hints)
+    // AND when every standalone Tier-0 sense in this POS aligned to WordNet, so an unaligned
+    // modern sense is never buried behind an arbitrary 0-count WordNet sense.
+    const tier0Standalone = scored.filter((s) => s.tier === 0 && !s.dangling);
+    const anyHintMatched = scored.some((s) => s.hintRank < Number.POSITIVE_INFINITY);
+    const useOfflineWnRank =
+      !statusOnly &&
+      !anyHintMatched &&
+      tier0Standalone.length >= 2 &&
+      tier0Standalone.every((s) => s.wnRank < Number.POSITIVE_INFINITY);
+
     scored.sort((a, b) => {
-      // 1. Status/register tier (0 < 1 < 2 < 3) ALWAYS comes first.
+      // 1. Status/register/proper-noun tier (0 < 1 < 2 < 3) ALWAYS comes first.
       if (a.tier !== b.tier) return a.tier - b.tier;
-      // 2. SemCor frequency band (higher wins; aligned count=0 is band 0 > unaligned -1).
-      if (a.band !== b.band) return b.band - a.band;
-      // 3. When both align to zero-count WordNet senses (band === 0), use WordNet's
-      //    lexicographer sense-number order (sense 1 > sense 2 > ...).
-      //    When band >= 1 (same non-zero SemCor doubling band, e.g. bank 20 vs 25),
-      //    preserve source order rather than overriding by sense number.
-      if (a.band === 0 && a.wnRank !== b.wnRank) return a.wnRank - b.wnRank;
-      // 4. External ranked hints (e.g. Datamuse) when WordNet didn't align either sense.
-      if (a.band < 0 && a.hintRank !== b.hintRank) return a.hintRank - b.hintRank;
-      // 5. Cross-source consensus within same tier and band.
+      // 2. Standalone senses precede dangling sub-headings / back-references within the same tier.
+      if (a.dangling !== b.dangling) return a.dangling ? 1 : -1;
+      if (!statusOnly) {
+        // 3. Modern frequency-ranked hints (Datamuse) take precedence over 1961 SemCor when present.
+        if (a.hintRank !== b.hintRank) return a.hintRank - b.hintRank;
+        // 4. Strong WordNet SemCor doubling band (count >= 4; noise counts 0–3 stay at 0).
+        if (a.sBand !== b.sBand) return b.sBand - a.sBand;
+        // 5. Offline zero-SemCor WordNet sense-number tie-break only when every Tier-0 sense aligned.
+        if (useOfflineWnRank && a.sBand === 0 && a.wnRank !== b.wnRank) return a.wnRank - b.wnRank;
+      }
+      // 6. Cross-source consensus within same tier and rank.
       if (a.consensus !== b.consensus) return b.consensus - a.consensus;
-      // 6. Stable tie-break by original order.
+      // 7. Stable tie-break by original order.
       return a.i - b.i;
     });
 
-    // POS-level score.
+    // POS-level score (English only; statusOnly keeps original POS order after tiering).
     let wnPosScore = 0;
-    if (!wn) {
-      wnPosScore = CLOSED_CLASS.has(pos) ? 1000 : -1;
-    } else if (wnHit) {
-      if (wnSenses.length) {
-        const total = wnSenses.reduce((n, s) => n + s.count, 0);
-        wnPosScore = total > 0 ? 100 + frequencyBand(total) : 50;
-      } else {
-        wnPosScore = 0;
+    let wnStrongTotal = 0;
+    if (!statusOnly) {
+      if (!wn) {
+        // Legitimate leading closed-class function words are promoted by `closedLead` below;
+        // do not give minor preposition/conjunction senses an unconditional 1000 score.
+        wnPosScore = pos === 'interjection' ? 50 : CLOSED_CLASS.has(pos) ? 0 : -1;
+      } else if (wnHit) {
+        if (wnSenses.length) {
+          const total = wnSenses.reduce((n, s) => n + s.count, 0);
+          wnStrongTotal = total;
+          // Only counts >= MIN_STRONG_SEMCOR (4) earn the strong corpus bonus; 1–3 hits stay at
+          // attested baseline 50 so a single 1961 hit never crushes another attested POS.
+          wnPosScore = total >= MIN_STRONG_SEMCOR ? 100 + Math.floor(Math.log2(total)) : 50;
+        } else {
+          wnPosScore = 0;
+        }
+      } else if (monoHit) {
+        wnPosScore = wn === monoHit.pos ? 50 : 0;
       }
-    } else if (monoHit) {
-      wnPosScore = wn === monoHit.pos ? 50 : 0;
     }
 
     const prefIdx = preferredPos.indexOf(pos);
+    const hasModal = pos === 'verb' && members.some((m, i) => tiers[i] === 0 && isModalVerbSense(m));
+    const modalLead = hasModal && (firstHintPos === 'verb' || (!firstHintPos && bestTier === 0));
     rankedGroups.push({
       pos,
       members: scored.map((s) => s.item),
       deadTier,
-      closedClass: CLOSED_CLASS.has(pos),
-      wnPosScore,
       bestTier,
+      modalLead,
+      closedClass: CLOSED_CLASS.has(pos),
+      interjection: pos === 'interjection',
+      wnPosScore,
+      wnStrongTotal,
       prefRank: prefIdx >= 0 ? prefIdx : Number.POSITIVE_INFINITY,
       wnSenseCount: wnSenses.length,
       origIndex: groupIndex++,
     });
   }
 
+  // Only treat a closed-class POS (preposition, conjunction, pronoun, determiner, ...) as leading
+  // when it already led Wiktionary/FreeDict reading order (origIndex === 0) OR no open-class POS
+  // has strong corpus evidence. This keeps "and", "in", "of", "like" first while stopping minor
+  // preposition entries on "come", "bar", "save", "pace", "vice", "post", "round" from hijacking.
+  const anyStrongOpen = rankedGroups.some(
+    (g) => !g.closedClass && g.bestTier === 0 && (g.wnStrongTotal >= MIN_STRONG_SEMCOR || g.prefRank === 0),
+  );
+  const closedLead = (g: RankedGroup) =>
+    !statusOnly && g.closedClass && g.bestTier === 0 && (g.origIndex === 0 || !anyStrongOpen);
+  // Keep a primary interjection ("hello", "hi", "oh", "bravo", "bye") ahead of unattested or
+  // low-SemCor noun homographs when it led Wiktionary reading order.
+  const interjLead = (g: RankedGroup) =>
+    !statusOnly && g.interjection && g.bestTier === 0 && g.origIndex === 0 && !rankedGroups.some((o) => !o.interjection && o.wnStrongTotal >= MIN_STRONG_SEMCOR);
+
+  const hasPreferredPos = !statusOnly && rankedGroups.some((g) => g.prefRank < Number.POSITIVE_INFINITY);
+
   rankedGroups.sort((a, b) => {
-    // 1. Dead/all-archaic/all-obsolete POS sections always follow live POS sections.
+    // 1. Dead/all-archaic/all-obsolete/all-proper-noun POS sections always follow live POS sections.
     if (a.deadTier !== b.deadTier) return a.deadTier - b.deadTier;
-    // 2. Closed-class function words lead open-class POSes when live.
-    if (a.closedClass !== b.closedClass) return a.closedClass ? -1 : 1;
-    // 3. WordNet POS corpus band / WordNet POS attestation / monoPos.
-    if (a.wnPosScore !== b.wnPosScore) return b.wnPosScore - a.wnPosScore;
-    // 4. Live Tier 0 POS beats Tier 1 niche/slang/dialect-only POS when WordNet ties.
+    // 2. Live Tier 0 POS beats Tier 1 slang/dated/dialect-only POS (e.g. "vice" noun > dated prep).
     if (a.bestTier !== b.bestTier) return a.bestTier - b.bestTier;
-    // 5. External preferredPosOrder (e.g. Datamuse md=dpr tags).
-    if (a.prefRank !== b.prefRank) return a.prefRank - b.prefRank;
-    // 6. More WordNet senses when both are zero-count attested POSes (e.g. sanguine adj 2 vs noun 1).
-    if (a.wnSenseCount !== b.wnSenseCount) return b.wnSenseCount - a.wnSenseCount;
-    // 7. Stable original POS order.
+    if (!statusOnly) {
+      // 3. Modal auxiliary verbs ("can", "may", "might", "will", "must") lead noun homographs.
+      if (a.modalLead !== b.modalLead) return a.modalLead ? -1 : 1;
+      // 4. Primary closed-class function words and primary interjections stay first.
+      const aClosed = closedLead(a);
+      const bClosed = closedLead(b);
+      if (aClosed !== bClosed) return aClosed ? -1 : 1;
+      const aIntj = interjLead(a);
+      const bIntj = interjLead(b);
+      if (aIntj !== bIntj) return aIntj ? -1 : 1;
+      // 5. Modern Datamuse POS frequency (`preferredPosOrder`) when available, ahead of 1961 SemCor.
+      if (hasPreferredPos && a.prefRank !== b.prefRank) return a.prefRank - b.prefRank;
+      // 6. WordNet strong POS corpus band / WordNet attestation / monoPos.
+      if (a.wnPosScore !== b.wnPosScore) return b.wnPosScore - a.wnPosScore;
+      // 7. More WordNet senses when both are attested POSes (e.g. sanguine adj 2 vs noun 1, crane n 2 vs v 1).
+      if (a.wnSenseCount !== b.wnSenseCount) return b.wnSenseCount - a.wnSenseCount;
+      // 8. Raw SemCor count tie-breaker when sense counts also tie (e.g. ephemeral adj 1 vs noun 0).
+      if (a.wnStrongTotal !== b.wnStrongTotal) return b.wnStrongTotal - a.wnStrongTotal;
+    }
+    // 8. Stable original POS order.
     return a.origIndex - b.origIndex;
   });
 

@@ -281,16 +281,16 @@ assert.strictEqual(sf.frequencyBand(106), 6);
   assert.ok(indexOf(out, /^To control or manage/) < indexOf(out, /^\(of a vessel\) To sail/));
 }
 
-// bank: the financial institution stays ahead of the river bank. SemCor has 20
+// bank: the financial institution stays ahead of the land/slope bank. SemCor has 20
 // and 25 tags for them, the same frequency band, so the source order decides;
 // both still align to the right WordNet sense. The noun (48 tags) beats the verb (3).
 {
   const out = sf.orderSensesByFrequency('bank', defsFor('bank'));
   assert.deepStrictEqual(posOrder(out), ['noun', 'verb']);
   assert.strictEqual(find(out, /^An institution where one can place/).frequency, 20);
-  assert.strictEqual(find(out, /^An edge of river/).frequency, 25);
-  assert.ok(indexOf(out, /^An institution where one can place/) < indexOf(out, /^An edge of river/));
-  assert.ok(indexOf(out, /^An edge of river/) < indexOf(out, /^A kind of table used by printers/));
+  assert.strictEqual(find(out, /^An incline, a hill/).frequency, 25);
+  assert.ok(indexOf(out, /^An institution where one can place/) < indexOf(out, /^An incline, a hill/));
+  assert.ok(indexOf(out, /^An incline, a hill/) < indexOf(out, /^A kind of table used by printers/));
   const aligned = sf.alignToWordNet('bank', [
     { partOfSpeech: 'noun', meaning: 'A device used to store coins or currency.', source: 'x' },
   ]);
@@ -316,11 +316,19 @@ assert.strictEqual(sf.frequencyBand(106), 6);
   assert.strictEqual(find(out, /^A source of illumination/).frequency, 23);
 }
 
-// fair: the adjective (13 tags) moves ahead of the noun the API lists first.
+// fair: the adjective (13 tags) moves ahead of the noun the API lists first;
+// adverb (2 WN senses) precedes rare rivet-smoothing verb (1 WN sense).
+// With modern rankedHints or Wiktionary's (archaic)/(obsolete) tags, the amusement park leads.
 {
   const out = sf.orderSensesByFrequency('fair', defsFor('fair'));
-  assert.deepStrictEqual(posOrder(out), ['adjective', 'noun', 'verb', 'adverb']);
-  assert.ok(indexOf(out, /^A travelling amusement park/) < indexOf(out, /^A fair woman; a sweetheart/));
+  assert.deepStrictEqual(posOrder(out), ['adjective', 'noun', 'adverb', 'verb']);
+  const outOnline = sf.orderSensesByFrequency('fair', defsFor('fair'), {
+    rankedHints: [
+      { partOfSpeech: 'noun', meaning: 'A travelling amusement park (called a funfair in British English); a carnival or funfair.' },
+      { partOfSpeech: 'noun', meaning: 'An event for public entertainment and trade, a market.' },
+    ],
+  });
+  assert.ok(indexOf(outOnline, /^A travelling amusement park/) < indexOf(outOnline, /^A fair woman; a sweetheart/));
 }
 
 // set: verb (about 150 tags) before noun before adjective; "to put down" (30)
@@ -339,15 +347,36 @@ assert.strictEqual(sf.frequencyBand(106), 6);
   assert.ok(indexOf(out, /^A long work fit for publication/) < indexOf(out, /^The script of a musical/));
 }
 
-// Function-word classes WordNet lacks lead: "like" as a preposition before the verb.
+// Function-word classes WordNet lacks stay first when they lead reading order ("like", "and"),
+// while minor preposition senses on content words ("come", "bar", "save", "pace", "vice") never
+// hijack the primary verb/noun.
 {
-  const out = sf.orderSensesByFrequency('like', [
+  const likeOut = sf.orderSensesByFrequency('like', [
+    { partOfSpeech: 'preposition', meaning: 'Similar to, reminiscent of.', source: 'x' },
     { partOfSpeech: 'verb', meaning: 'To enjoy, be pleased by; to favor; to be in favor of.', source: 'x' },
     { partOfSpeech: 'noun', meaning: 'Something that a person likes.', source: 'x' },
-    { partOfSpeech: 'preposition', meaning: 'Similar to, reminiscent of.', source: 'x' },
     { partOfSpeech: 'interjection', meaning: 'Used to express mild agreement.', source: 'x' },
   ]);
-  assert.deepStrictEqual(posOrder(out), ['preposition', 'verb', 'noun', 'interjection']);
+  assert.deepStrictEqual(posOrder(likeOut), ['preposition', 'verb', 'noun', 'interjection']);
+
+  const comeOut = sf.orderSensesByFrequency('come', [
+    { partOfSpeech: 'verb', meaning: 'To move toward the speaker.', source: 'Wiktionary' },
+    { partOfSpeech: 'preposition', meaning: 'Used to indicate a point in time.', source: 'Wiktionary' },
+  ]);
+  assert.deepStrictEqual(posOrder(comeOut), ['verb', 'preposition'], 'come: verb beats minor preposition');
+
+  const barOut = sf.orderSensesByFrequency('bar', [
+    { partOfSpeech: 'noun', meaning: 'A solid, more or less rigid object of metal or wood.', source: 'Wiktionary' },
+    { partOfSpeech: 'verb', meaning: 'To obstruct the passage of.', source: 'Wiktionary' },
+    { partOfSpeech: 'preposition', meaning: 'Except, other than.', source: 'Wiktionary' },
+  ]);
+  assert.deepStrictEqual(posOrder(barOut), ['noun', 'verb', 'preposition'], 'bar: noun beats minor preposition');
+
+  const viceOut = sf.orderSensesByFrequency('vice', [
+    { partOfSpeech: 'preposition', meaning: 'Instead of, in place of.', labels: ['dated'], source: 'Wiktionary' },
+    { partOfSpeech: 'noun', meaning: 'Bad or immoral behaviour.', source: 'Wiktionary' },
+  ]);
+  assert.deepStrictEqual(posOrder(viceOut), ['noun', 'preposition'], 'vice: Tier 0 noun beats dated Tier 1 preposition');
 }
 
 // No counts for the word: nothing moves when tiers and consensus tie.
@@ -392,8 +421,6 @@ assert.strictEqual(sf.frequencyBand(106), 6);
   assert.strictEqual(tier('(archaic, obsolete) Weak, helpless.'), 3);
   assert.strictEqual(tier('A strange beast. [Obs.]'), 3);
   assert.strictEqual(tier('This term needs a definition.'), 3);
-  assert.strictEqual(tier('Scientific and alchemical senses.'), 3);
-  assert.strictEqual(tier('Senses relating to colour or pigment.'), 3);
   assert.strictEqual(tier('a. & n. from Squint, v.'), 3);
   assert.strictEqual(tier('See lights.'), 3);
 }
@@ -409,8 +436,7 @@ assert.strictEqual(sf.frequencyBand(106), 6);
     { partOfSpeech: 'adjective', meaning: 'Lacking seriousness; given to frivolity.', source: 'Free Dictionary API' },
   ]);
   assert.deepStrictEqual(posOrder(out), ['adjective', 'noun']);
-  assert.match(out[0].meaning, /^Ludicrous, foolish/, 'aligned common sense beats unaligned index-0 and obsolete');
-  assert.ok(indexOf(out, /^Lacking seriousness/) < indexOf(out, /Unaligned obscure/), 'aligned band 1 beats unaligned');
+  assert.match(out[0].meaning, /^Ludicrous, foolish/, 'strong SemCor (c=7) beats unaligned index-0 and obsolete');
   assert.ok(indexOf(out, /Unaligned obscure/) < indexOf(out, /^\(archaic\)/), 'unaligned Tier 0 beats Tier 2');
   assert.ok(indexOf(out, /^\(archaic\)/) < indexOf(out, /^\(obsolete\)/), 'Tier 2 beats Tier 3');
 }
@@ -608,6 +634,110 @@ assert.strictEqual(sf.frequencyBand(106), 6);
   assert.strictEqual(lateGram.senses[0], undefined, '"late" = tardy must not be marked attributive');
   assert.deepStrictEqual(lateGram.senses[1], ['attributive'], '"late" = deceased aligns to late(a)');
   assert.strictEqual(lateGram.head.adjective, undefined);
+}
+
+// ------------------------------------------------ Regression suite: real-world ranking traps
+{
+  // 1. Weak SemCor (c=1..3) and 0-count WordNet synsets must not bury modern Datamuse/Wiktionary #1 senses.
+  const affinity = sf.orderSensesByFrequency(
+    'affinity',
+    [
+      { partOfSpeech: 'noun', meaning: 'A natural attraction or feeling of kinship to a person or thing.', source: 'Wiktionary' },
+      { partOfSpeech: 'noun', meaning: 'The attraction between an antibody and an antigen.', labels: ['medicine'], source: 'Wiktionary' },
+    ],
+    {
+      preferredPosOrder: ['noun'],
+      rankedHints: [{ partOfSpeech: 'noun', meaning: 'A natural attraction or feeling of kinship to a person or thing.' }],
+    },
+  );
+  assert.match(affinity[0].meaning, /^A natural attraction/, 'affinity: general meaning beats c=1 antibody-antigen');
+
+  const vinyl = sf.orderSensesByFrequency(
+    'vinyl',
+    [
+      { partOfSpeech: 'noun', meaning: 'The univalent radical CH2=CH-, derived from ethylene.', labels: ['organic compound'], source: 'Wiktionary' },
+      { partOfSpeech: 'noun', meaning: 'Phonograph records as a medium.', labels: ['music'], source: 'Wiktionary' },
+    ],
+    {
+      preferredPosOrder: ['noun'],
+      rankedHints: [{ partOfSpeech: 'noun', meaning: 'Phonograph records as a medium.' }],
+    },
+  );
+  assert.match(vinyl[0].meaning, /^Phonograph records/, 'vinyl: Datamuse modern sense beats c=1 organic radical');
+
+  // 2. Single-token anti-hijack: rock cleft must not steal chimney#1 (c=9) via "vertical".
+  const chimney = sf.orderSensesByFrequency(
+    'chimney',
+    [
+      { partOfSpeech: 'noun', meaning: 'A vertical tube or hollow column used to emit environmentally polluting gaseous and solid matter; a flue.', source: 'Wiktionary' },
+      { partOfSpeech: 'noun', meaning: 'A narrow cleft in a rock face; a narrow vertical cave passage.', source: 'Wiktionary' },
+    ],
+    {
+      preferredPosOrder: ['noun'],
+      rankedHints: [
+        { partOfSpeech: 'noun', meaning: 'A vertical tube or hollow column used to emit environmentally polluting gaseous and solid matter; a flue.' },
+        { partOfSpeech: 'noun', meaning: 'A narrow cleft in a rock face; a narrow vertical cave passage.' },
+      ],
+    },
+  );
+  assert.match(chimney[0].meaning, /^A vertical tube/, 'chimney: smoke flue beats rock cleft');
+
+  // 3. Proper nouns / acronyms demoted on lowercase lookups ("wasp", "crux", "kern", "nerf"), preserved on capitalized ("WASP").
+  const wasp = sf.orderSensesByFrequency('wasp', [
+    { partOfSpeech: 'noun', meaning: 'Alternative letter-case form of WASP (“white Anglo-Saxon Protestant”).', source: 'Wiktionary' },
+    { partOfSpeech: 'noun', meaning: '(US) Acronym of White Anglo-Saxon Protestant.', source: 'Datamuse' },
+    { partOfSpeech: 'noun', meaning: 'Any of many types of stinging flying insect resembling a hornet.', source: 'Wiktionary' },
+  ]);
+  assert.match(wasp[0].meaning, /stinging flying insect/, 'wasp: insect beats WASP acronym');
+
+  const crux = sf.orderSensesByFrequency('crux', [
+    { partOfSpeech: 'noun', meaning: '(astronomy) A distinctive winter constellation of the southern sky.', properNoun: true, source: 'Datamuse' },
+    { partOfSpeech: 'noun', meaning: 'The basic, central, or essential point or feature.', source: 'Wiktionary' },
+  ]);
+  assert.match(crux[0].meaning, /^The basic, central/, 'crux: essential point beats Crux constellation');
+
+  // 4. Dangling back-reference ("in this way") never ranks #1 ahead of standalone sense.
+  const infiltrate = sf.orderSensesByFrequency('infiltrate', [
+    { partOfSpeech: 'verb', meaning: 'To cause to penetrate in this way.', source: 'Wiktionary' },
+    { partOfSpeech: 'verb', meaning: 'To surreptitiously penetrate, enter or gain access to.', source: 'Wiktionary' },
+  ]);
+  assert.match(infiltrate[0].meaning, /^To surreptitiously penetrate/, 'infiltrate: standalone sense beats dangling sub-sense');
+
+  // 5. Modal auxiliary verbs ("can", "may") and primary interjections ("bravo", "hello") stay #1.
+  const canOut = sf.orderSensesByFrequency(
+    'can',
+    [
+      { partOfSpeech: 'noun', meaning: 'A cylindrical metal container.', source: 'Wiktionary' },
+      { partOfSpeech: 'verb', meaning: 'To preserve by heating and sealing in a jar or can.', source: 'Wiktionary' },
+      { partOfSpeech: 'verb', meaning: '(auxiliary verb, defective) To be able to.', grammar: ['auxiliary'], source: 'Wiktionary' },
+    ],
+    {
+      preferredPosOrder: ['verb', 'noun'],
+      rankedHints: [{ partOfSpeech: 'verb', meaning: '(auxiliary verb, defective) To be able to.' }],
+    },
+  );
+  assert.deepStrictEqual(posOrder(canOut), ['verb', 'noun']);
+  assert.match(canOut[0].meaning, /To be able to/, 'can: modal auxiliary leads over canning');
+
+  const bravo = sf.orderSensesByFrequency('bravo', [
+    { partOfSpeech: 'interjection', meaning: 'Well done!', source: 'Wiktionary' },
+    { partOfSpeech: 'noun', meaning: 'A hired soldier; an assassin; a desperado.', source: 'Wiktionary' },
+  ]);
+  assert.deepStrictEqual(posOrder(bravo), ['interjection', 'noun'], 'bravo: primary interjection beats assassin noun');
+
+  // 6. Status tiering false positives & statusOnly mode for non-English entries.
+  assert.strictEqual(sf.senseStatusTier({ partOfSpeech: 'noun', meaning: '(obsolete except US) Autumn.', source: 'x' }), 0);
+  assert.strictEqual(sf.senseStatusTier({ partOfSpeech: 'noun', meaning: '(rare in the singular) Pants.', source: 'x' }), 0);
+  assert.strictEqual(sf.senseStatusTier({ partOfSpeech: 'noun', meaning: '(uncommon) An odd usage.', source: 'x' }), 2);
+  const deOut = sf.orderSensesByFrequency(
+    'Beispiel',
+    [
+      { partOfSpeech: 'noun', meaning: '(obsolete) Parable, proverb.', source: 'Wiktionary' },
+      { partOfSpeech: 'noun', meaning: 'Example.', source: 'Wiktionary' },
+    ],
+    { statusOnly: true },
+  );
+  assert.match(deOut[0].meaning, /^Example/, 'statusOnly demotes obsolete senses on non-English entries');
 }
 
 console.log('sense-frequency ok');

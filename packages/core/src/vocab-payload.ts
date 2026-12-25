@@ -27,11 +27,14 @@ function sensePlainText(d: { meaning?: string; definition?: string }): string {
  * `max` in all. Grammatical stubs and cross-references are dropped unless nothing else remains, and
  * non-obsolete modern senses are preferred over `(obsolete)`/`(archaic)`/`[Obs.]` ones.
  */
-export function savedSenses<T extends { source?: string; sources?: string[]; meaning?: string; definition?: string }>(defs: T[], max = 4): T[] {
+export function savedSenses<T extends { source?: string; sources?: string[]; meaning?: string; definition?: string; labels?: string[] }>(defs: T[], max = 4): T[] {
   const nonStub = defs.filter((d) => !isStubOrCrossRefGloss(sensePlainText(d)));
   const usable = nonStub.length ? nonStub : defs;
+  const isObsoleteOrArchaic = (d: T): boolean =>
+    OBSOLETE_OR_ARCHAIC.test(sensePlainText(d)) ||
+    (Array.isArray(d.labels) && d.labels.some((l) => /\b(?:obsolete|archaic|extinct)\b/i.test(String(l || '')) && !/\bexcept\b/i.test(String(l || ''))));
   const pickModern = (list: T[]): T[] => {
-    const modern = list.filter((d) => !OBSOLETE_OR_ARCHAIC.test(sensePlainText(d)));
+    const modern = list.filter((d) => !isObsoleteOrArchaic(d));
     return modern.length ? modern : list;
   };
   const { main, other } = splitByGlossLanguage(usable);

@@ -136,7 +136,10 @@ function parseData(files) {
       if (!/^\d{8} /.test(line)) continue;
       const bar = line.indexOf(' | ');
       const meta = (bar >= 0 ? line.slice(0, bar) : line).trim().split(/\s+/);
-      const gloss = bar >= 0 ? line.slice(bar + 3).trim() : '';
+      const rawGloss = bar >= 0 ? line.slice(bar + 3).trim() : '';
+      // Strip quoted example sentences (e.g. `; "what is the date today?"`) so random example words
+      // do not pollute synset vectors or evict synonyms/hypernyms under MAX_TOKENS.
+      const gloss = rawGloss.replace(/(?:\s*;\s*)?"[^"]*"/g, '').replace(/;\s*$/g, '').trim() || rawGloss;
       const wCnt = parseInt(meta[3], 16);
       const words = [];
       const adjMarkers = new Map();
@@ -151,8 +154,10 @@ function parseData(files) {
       const pCnt = parseInt(meta[i], 10);
       i += 1;
       const hypernyms = [];
+      let isInstance = false;
       for (let p = 0; p < pCnt; p++, i += 4) {
         const sym = meta[i];
+        if (sym === '@i') isInstance = true;
         // Hypernyms, and for an adjective satellite its head ("similar to"). A head
         // adjective's own "similar to" list fans out to dozens of satellites, so skip it.
         const satelliteHead = sym === '&' && meta[2] === 's';
@@ -167,7 +172,7 @@ function parseData(files) {
           frames.push([parseInt(meta[i + 1], 10), parseInt(meta[i + 2], 16)]);
         }
       }
-      synsets.set(`${pos}${meta[0]}`, { words, gloss, hypernyms, frames, adjMarkers });
+      synsets.set(`${pos}${meta[0]}`, { words, gloss, hypernyms, frames, adjMarkers, isInstance });
     }
   }
   return synsets;
@@ -189,6 +194,15 @@ function verbTransitivityInSynset(ss, lemma) {
 function adjMarkerInSynset(ss, lemma) {
   if (!ss || !ss.adjMarkers.size) return '';
   return ss.adjMarkers.get(lemma.toLowerCase()) || '';
+}
+
+/** True when a WordNet noun synset is a proper noun (instance hypernym or capitalised lemma). */
+function isProperNounSynset(ss, lemma) {
+  if (!ss) return false;
+  if (ss.isInstance) return true;
+  const target = lemma.toLowerCase();
+  const match = ss.words.find((w) => w.toLowerCase() === target);
+  return !!match && /^[A-Z]/.test(match);
 }
 
 function parseIndexSense(text) {
@@ -248,10 +262,17 @@ async function main() {
   let adjAnyMarked = 0;
 
   for (const lemma of [...lemmas.keys()].sort()) {
-    const entry = lemmas.get(lemma);
+    const rawEntry = lemmas.get(lemma);
     const singleWord = !lemma.includes(' ');
-    const posKeys = Object.keys(entry).filter((p) => entry[p].some(Boolean));
-    const all = posKeys.flatMap((p) => entry[p].filter(Boolean));
+    const entry = {};
+    for (const p of Object.keys(rawEntry)) {
+      const list = rawEntry[p].filter(Boolean);
+      const clean = p === 'n' ? list.filter((s) => !isProperNounSynset(synsets.get(s.synset), lemma)) : list;
+      if (clean.length) entry[p] = clean;
+    }
+    const posKeys = Object.keys(entry);
+    const all = posKeys.flatMap((p) => entry[p]);
+    if (!all.length) continue;
     const total = all.reduce((n, s) => n + s.count, 0);
 
     // Aggregate verb transitivity for every single-word verb (both monosemous and polysemous).

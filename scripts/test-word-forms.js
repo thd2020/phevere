@@ -240,6 +240,14 @@ assert.equal(fo.dominantLemma(['ax', 'axe', 'axis'], freq, [['ax', 'axe'], ['axi
   assert.deepEqual(read.lemmas, ['teach']);
   assert.deepEqual([...read.labels.get('teach')], ['past tense', 'past participle']);
   assert.equal(read.ipa, '/tɔːt/');
+
+  // Modal verb "must" has auxiliary verb senses plus an unrelated noun alt_of "musth";
+  // auxiliary senses must NOT be discarded when there is no verb form-of (fixes must -> musth).
+  const mustPage = [
+    JSON.stringify({ word: 'must', lang_code: 'en', pos: 'verb', senses: [{ tags: ['auxiliary', 'modal'], glosses: ['To do as a requirement.'] }] }),
+    JSON.stringify({ word: 'must', lang_code: 'en', pos: 'noun', senses: [{ tags: ['alt-of', 'alternative'], glosses: ['Alternative form of musth.'], alt_of: [{ word: 'musth' }] }] }),
+  ].join('\n');
+  assert.deepEqual(fo.readFormOf(mustPage, 'must').lemmas, [], 'must stays must (does not redirect to musth)');
 }
 
 // A word with no entry offers spellings instead of opening a guess.

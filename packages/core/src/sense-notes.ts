@@ -504,6 +504,25 @@ function senseLine(line: string): WikiSense {
       if (grammar.length) pushUnique((notes.grammar ||= []), grammar);
       if (labels.length) pushUnique((notes.labels ||= []), labels);
       labelled = true;
+    } else if (name === 'context' || name === 'cx' || name === 'tcx') {
+      // Legacy Wiktionary context templates: drop positional[0] only when it is a language code
+      // (and no explicit lang= parameter was given), so {{context|obsolete}} preserves "obsolete".
+      const p0 = String(t.positional[0] || '').trim();
+      const hasLangLead = !t.named.lang && /^[a-z]{2,3}(?:-[a-z0-9]+)*$/i.test(p0) && t.positional.length > 1;
+      const params = hasLangLead ? t.positional.slice(1) : t.positional;
+      if (params.some((p) => STRUCTURAL.has(String(p || '').trim().toLowerCase()))) heading = true;
+      const { grammar, labels } = labelTemplateNotes(params);
+      if (grammar.length) pushUnique((notes.grammar ||= []), grammar);
+      if (labels.length) pushUnique((notes.labels ||= []), labels);
+      labelled = true;
+    } else if (name === 'sense') {
+      const text = t.positional.map(display).filter(Boolean).join(', ');
+      if (text) pushUnique((notes.labels ||= []), [text]);
+    } else if (name === 'indtr') {
+      pushUnique((notes.grammar ||= []), ['intransitive']);
+    } else if (name === '+obj' || name === '+preo' || name === '+aux') {
+      const pattern = objectUsageText(name, t.positional, t.named);
+      if (pattern) pushUnique((notes.grammar ||= []), [pattern]);
     } else if (name === 'q' || name === 'qual' || name === 'qualifier' || name === 'i' || name === 'qf') {
       for (const p of t.positional) {
         const text = display(p);
