@@ -9,14 +9,27 @@
  * word that is not saved appears with the id `wb:<headword>` and the progress from `book_words`.
  */
 import { WORDBOOK_CATALOG, type WordbookMeta } from './wordbook-catalog';
-import { clean, dayStart, DAY, type NotebookEntry } from './notebook-shared';
+import { clean, dayStart, type NotebookEntry } from './notebook-shared';
 import { dedupeLemmas, interleaveNew, isLearnable, isNewWord, memoryLevel, newWordAllowance, newWordsToday, reviewStateFor, type QueuePlan, type ReviewState, type StudyPace } from './review-quiz';
 import { analyzeMorphemes, derivationStem } from './morphology';
 import { bookWordKey, DEFAULT_DAILY_NEW, isUserBookId, type BookWordProgress, type UserBook, type WordbookSub } from './wordbook-store';
 import { historyByWord, type AnswerRecord } from './answer-history';
 import { setMadeBookNames, shortBookTitle } from './book-names';
 import { sourceGroupOf, type SourceGroupKey } from './source-context';
+import { vocabHeadwordLang, vocabLangKey, vocabLookupLang } from './vocab-lang';
 import { t } from './i18n/runtime';
+
+function nextDayStart(now: number): number {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+
+/** True when a saved entry is in the default language of its spelling (so Danish "give" never matches English books). */
+function matchesBookLang(e: { lemma?: string | null; sourceLang?: string | null }): boolean {
+  return !vocabLookupLang({ lemma: clean(e.lemma), sourceLang: clean(e.sourceLang) || undefined });
+}
 
 export type { WordbookMeta };
 
@@ -152,6 +165,7 @@ export function buildWordsContext(
   }
   const saved = new Map<string, NotebookEntry>();
   for (const e of mine) {
+    if (!matchesBookLang(e)) continue;
     const k = bookWordKey(e.lemma);
     if (k && !saved.has(k)) saved.set(k, e);
   }
@@ -172,7 +186,7 @@ export function bookEntry(word: string, ctx: WordsContext): WordsEntry {
     definition: p?.definition,
     reading: p?.reading,
     partOfSpeech: p?.partOfSpeech,
-    sourceLang: 'en',
+    sourceLang: vocabHeadwordLang({ lemma: word }),
     createdAt: p?.createdAt ?? 0,
     reviewDue: p?.reviewDue ?? null,
     reviewInterval: p?.reviewInterval ?? null,
@@ -203,17 +217,18 @@ export function wordStatus(e: WordsEntry): WordStatus {
 export function scopeEntries(scope: WordsScope, ctx: WordsContext): WordsEntry[] {
   const withBooks = (e: NotebookEntry): WordsEntry => {
     const k = bookWordKey(e.lemma);
-    return { ...e, books: ctx.index.get(k), known: !!ctx.progress.get(k)?.known, saved: true };
+    const match = matchesBookLang(e);
+    return { ...e, books: match ? ctx.index.get(k) : undefined, known: match ? !!ctx.progress.get(k)?.known : false, saved: true };
   };
   if (scope === 'mine') return ctx.mine.map(withBooks);
   if (scope === 'all') {
     const out = ctx.mine.map(withBooks);
-    const seen = new Set(out.map((e) => bookWordKey(e.lemma)));
+    const seen = new Set(out.map((e) => vocabLangKey({ lemma: clean(e.lemma), sourceLang: clean(e.sourceLang) || undefined })));
     for (const s of ctx.subs) {
       for (const w of ctx.books.get(s.bookId) || []) {
-        const k = bookWordKey(w);
-        if (seen.has(k)) continue;
-        seen.add(k);
+        const lk = vocabLangKey({ lemma: w });
+        if (seen.has(lk)) continue;
+        seen.add(lk);
         out.push(bookEntry(w, ctx));
       }
     }
@@ -302,7 +317,7 @@ export function bookProgress(
   history?: AnswerRecord[] | null,
 ): BookProgress {
   const today = dayStart(now);
-  const end = today + DAY;
+  const end = nextDayStart(now);
   const sub = ctx.subs.find((s) => s.bookId === bookId);
   const dailyNew = sub?.dailyNew ?? DEFAULT_DAILY_NEW;
   let known = 0;
@@ -318,9 +333,9 @@ export function bookProgress(
     const st = wordStatus(e);
     if (st === 'known') known += 1;
     else if (st === 'learning') learning += 1;
-    else fresh += 1;
+    else if (isLearnable(e)) fresh += 1;
     if (!useHistory && startedOn(e, today, ctx.progress.get(k))) started += 1;
-    if (st !== 'new' && !e.known && e.reviewDue != null && Number(e.reviewDue) < end) due += 1;
+    if (st !== 'new' && !e.known && isLearnable(e) && e.reviewDue != null && Number(e.reviewDue) < end) due += 1;
   }
   if (useHistory) started = startedTodayFromHistory(history, words, now);
   return {
@@ -338,7 +353,9 @@ export function bookProgress(
 /** Words not started yet in My words and in each subscribed book, for Settings → Learn's plan lines. */
 export function learnListsLeft(ctx: WordsContext, now = Date.now()): { mine: number; books: Map<string, number> } {
   const mine = dedupeLemmas(
-    ctx.mine.filter((e) => isNewWord(e) && clean(e.lemma) && isLearnable(e) && !ctx.progress.get(bookWordKey(e.lemma))?.known),
+    ctx.mine.filter(
+      (e) => isNewWord(e) && clean(e.lemma) && isLearnable(e) && !(matchesBookLang(e) && ctx.progress.get(bookWordKey(e.lemma))?.known),
+    ),
   ).length;
   const books = new Map<string, number>();
   for (const s of ctx.subs) {
@@ -429,6 +446,7 @@ export function pickNewBookWords(
   reasons?: Map<string, NewWordReason>,
   cap = Infinity,
   history?: AnswerRecord[] | null,
+  includeSaved = false,
 ): WordsEntry[] {
   let quota = 0;
   let goals = 0;
@@ -445,9 +463,15 @@ export function pickNewBookWords(
     for (const w of ctx.books.get(id) || []) {
       if (level.length >= window) break;
       const k = bookWordKey(w);
-      if (ctx.saved.has(k)) continue;
       const prog = ctx.progress.get(k);
-      if (prog && (prog.known || Number(prog.reps) > 0 || prog.lastReview != null || Number(prog.state) > 0)) continue;
+      if (prog?.known) continue;
+      const savedEntry = ctx.saved.get(k);
+      if (savedEntry) {
+        if (!includeSaved) continue;
+        if (!isNewWord(savedEntry) || !isLearnable(savedEntry)) continue;
+      } else if (prog && (Number(prog.reps) > 0 || prog.lastReview != null || Number(prog.state) > 0)) {
+        continue;
+      }
       if (below.has(k)) {
         if (common.length < window) common.push(w);
       } else level.push(w);
@@ -486,11 +510,11 @@ export function pickNewBookWords(
  */
 export function scopeReviewPlan(scope: WordsScope, ctx: WordsContext, opts: ScopeReviewOptions = {}): QueuePlan {
   const now = opts.now ?? Date.now();
-  const end = dayStart(now) + DAY;
+  const end = nextDayStart(now);
   const entries = learnScopeEntries(scope, ctx);
   const due = dedupeLemmas(
     entries
-      .filter((e) => !isNewWord(e) && !(e.known && !e.saved) && e.reviewDue != null && Number(e.reviewDue) < end)
+      .filter((e) => !isNewWord(e) && !e.known && e.reviewDue != null && Number(e.reviewDue) < end)
       .sort((x, y) => Number(x.reviewDue) - Number(y.reviewDue)),
   );
   let mineFresh: WordsEntry[] = [];
@@ -512,14 +536,14 @@ export function scopeReviewPlan(scope: WordsScope, ctx: WordsContext, opts: Scop
     const allowed = Math.min(mineLeft, newWordAllowance(goal, due.length), mineRoom);
     const waiting = dedupeLemmas(
       ctx.mine
-        .filter((e) => isNewWord(e) && clean(e.lemma) && isLearnable(e) && !ctx.progress.get(bookWordKey(e.lemma))?.known)
+        .filter((e) => isNewWord(e) && clean(e.lemma) && isLearnable(e) && !(matchesBookLang(e) && ctx.progress.get(bookWordKey(e.lemma))?.known))
         .sort((x, y) => Number(x.createdAt || 0) - Number(y.createdAt || 0))
-        .map((e) => ({ ...e, saved: true, books: ctx.index.get(bookWordKey(e.lemma)) })),
+        .map((e) => ({ ...e, saved: true, books: matchesBookLang(e) ? ctx.index.get(bookWordKey(e.lemma)) : undefined })),
     );
     mineWaiting = waiting.length;
     mineFresh = waiting.slice(0, allowed);
   }
-  const bookFresh = pickNewBookWords(bookIds, ctx, now, due.length, undefined, bookRoom, opts.history);
+  const bookFresh = pickNewBookWords(bookIds, ctx, now, due.length, undefined, bookRoom, opts.history, !withMine);
   const fresh = dedupeLemmas([...due, ...mineFresh, ...bookFresh]).slice(due.length);
   const bookQuota = progress.reduce((s, p) => s + p.newToday, 0);
   // Held back by the reviews (they come once the reviews are done) or by the learner's usual day

@@ -40,6 +40,8 @@ export interface VocabViewEntry {
   context?: SourceContext | null;
   reviewDue?: number | null;
   reps?: number | null;
+  /** Marked "Already know it". */
+  known?: boolean;
   /** Subscribed word books that list the word, shown as small badges. */
   books?: string[] | null;
 }
@@ -60,6 +62,7 @@ const ICON = {
   remove: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 11v5M13.5 11v5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   chevron: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 10 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   bookAdd: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19.5H7.5A2.5 2.5 0 0 1 5 17V4.5h9.5A2.5 2.5 0 0 1 17 7v5M5 17a2.5 2.5 0 0 1 2.5-2.5H12M18 15v6M15 18h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
   dismiss: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
 };
@@ -295,7 +298,9 @@ function factsHtml(e: VocabViewEntry, saved: number, now: number): string {
   const sources = [...new Set((e.sources || []).map((s) => sourceDisplayName(clean(s))).filter(Boolean))].slice(0, 4);
   if (sources.length) facts.push(['dictionary', t('notebook.list.fact.dictionary'), esc(formatList(sources))]);
   const reps = Number(e.reps || 0);
-  if (e.reviewDue != null && reps > 0) {
+  if (e.known) {
+    facts.push(['review', t('notebook.list.fact.review'), tHtml('notebook.books.markedKnown')]);
+  } else if (e.reviewDue != null && reps > 0) {
     facts.push(['review', t('notebook.list.fact.review'), tHtml('notebook.list.reviewsSoFar', { when: dueIn(Number(e.reviewDue), now), count: reps })]);
   } else facts.push(['review', t('notebook.list.fact.review'), tHtml('notebook.list.reviewNew')]);
   return `<dl class="vocab-facts">${facts.map(([k, label, v]) => `<div${k === 'source' ? ' class="vocab-source"' : ''}><dt>${esc(label)}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
@@ -343,20 +348,22 @@ export function vocabEntryHtml(e: VocabViewEntry, open: boolean, now = Date.now(
         ${factsHtml(e, saved, now)}
         <span class="vocab-actions">
           <button type="button" class="vocab-action vocab-copy-full" data-act="nb-copy" data-id="${id}">${COPY_ICON}<span>${tHtml('notebook.list.copyWithMeaning')}</span></button>
+          ${!vocabLookupLang({ lemma, sourceLang: clean(e.sourceLang) }) || e.known ? `<button type="button" class="vocab-action vocab-known${e.known ? ' is-on' : ''}" data-act="wb-known" data-q="${esc(lemma)}" data-known="${e.known ? '0' : '1'}" aria-pressed="${!!e.known}">${ICON.check}<span>${e.known ? tHtml('notebook.books.markedKnown') : tHtml('notebook.books.markKnown')}</span></button>` : ''}
           ${opts.bookPick ? `<button type="button" class="vocab-action vocab-tobook" data-act="ub-pick" data-q="${esc(lemma)}" aria-haspopup="menu" aria-expanded="false">${ICON.bookAdd}<span>${tHtml('notebook.list.addToBook')}</span></button>` : ''}
           <button type="button" class="vocab-action vocab-remove" data-act="nb-del" data-id="${id}">${ICON.remove}<span>${tHtml('common.remove')}</span></button>
         </span>
       </div>
     </div>`;
+  const lookupLang = vocabLookupLang({ lemma, sourceLang: clean(e.sourceLang) });
   return `<article class="vocab-item ${open ? 'is-expanded' : 'is-collapsed'}" data-id="${id}" data-az="${vocabAzLetter(lemma)}">
-    <div class="vocab-entry__toggle" data-act="nb-toggle" data-id="${id}" role="button" tabindex="0" aria-expanded="${open}">
-      <div class="vocab-row__main">${head}</div>
+    <div class="vocab-entry__toggle">
+      <div class="vocab-row__main" data-act="nb-toggle" data-id="${id}" role="button" tabindex="0" aria-expanded="${open}">${head}</div>
       <span class="vocab-row__end">
         ${play}
         ${copyButtonHtml(lemma)}
-        ${lookupButton(lemma, vocabLookupLang({ lemma, sourceLang: clean(e.sourceLang) }))}
+        ${lookupButton(lemma, lookupLang)}
         <time class="vocab-when" datetime="${saved ? new Date(saved).toISOString() : ''}">${esc(vocabWhen(saved, now))}</time>
-        <span class="vocab-chevron" aria-hidden="true">${ICON.chevron}</span>
+        <span class="vocab-chevron" data-act="nb-toggle" data-id="${id}" aria-hidden="true">${ICON.chevron}</span>
       </span>
     </div>
     ${details}
@@ -427,17 +434,18 @@ export function recentListHtml(
       const e = saved(q);
       const reading = e ? entryReadings(e)[0] : undefined;
       const pos = e ? clean(e.partOfSpeech) : '';
+      const lang = e ? vocabLookupLang({ lemma: clean(e.lemma), sourceLang: clean(e.sourceLang) }) : '';
       return `${heading}<article class="vocab-item recent-item is-collapsed${e ? ' is-saved' : ''}" data-q="${esc(q)}">
-    <div class="vocab-entry__toggle" data-act="lookup" data-q="${esc(q)}" role="button" tabindex="0" aria-label="${tHtml('notebook.lookUpWord', { word: q })}">
-      <div class="vocab-row__main"><div class="vocab-row__head">
+    <div class="vocab-entry__toggle">
+      <div class="vocab-row__main" data-act="lookup" data-q="${esc(q)}"${lang ? ` data-lang="${esc(lang)}"` : ''} role="button" tabindex="0" aria-label="${tHtml('notebook.lookUpWord', { word: q })}"><div class="vocab-row__head">
         <h3 class="vocab-lemma">${esc(q)}</h3>
         ${reading ? `<span class="vocab-reading">${esc(reading.ipa)}</span>` : ''}
         ${posTag(pos)}
       </div></div>
       <span class="vocab-row__end">
-        ${playButton(q, e ? entryLang(e) : '')}
+        ${playButton(q, e ? entryLang(e) : vocabHeadwordLang({ lemma: q }))}
         ${copyButtonHtml(q)}
-        ${lookupButton(q)}
+        ${lookupButton(q, lang)}
         ${e
           ? `<button type="button" class="vocab-open vocab-save is-on" data-act="nb-del" data-id="${esc(e.id)}" aria-pressed="true" title="${tHtml('notebook.list.removeFromMyWords')}" aria-label="${tHtml('notebook.list.removeWordFromMyWords', { word: q })}">${ICON.heart}</button>`
           : `<button type="button" class="vocab-open vocab-save" data-act="wb-save" data-q="${esc(q)}" aria-pressed="false" title="${tHtml('notebook.list.saveToMyWords')}" aria-label="${tHtml('notebook.list.saveWordToMyWords', { word: q })}">${ICON.heart}</button>`}

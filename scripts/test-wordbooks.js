@@ -22,6 +22,7 @@ const bundle = esbuild.buildSync({
       export { syncProgress } from './src/progress-sync';
       export { listAnswerHistory } from './src/answer-history';
       export { wordbookLibraryHtml, wordbookListHtml, sortBookEntries, wordbookHeaderHtml, wordsScopeSwitchHtml, bookMenuItems, bookRemovalPrompt, bookPickItems } from './src/wordbook-views';
+      export { vocabEntryHtml } from './src/vocab-view';
       export { configureCore } from './src/runtime';
       export { addVocab, listVocab, reviewVocab, findByLemma } from './src/vocab-store';
       export { syncVocab } from './src/vocab-sync';
@@ -166,7 +167,11 @@ async function main() {
   assert.equal(core.scopeEntries('all', ctx).length, 8, 'all books counts each word once');
 
   const q1 = core.scopeReviewQueue('starter', ctx, { now });
-  assert.deepEqual(q1, ['wb:gamma', 'wb:alpha', 'wb:delta'], 'three new words, the one both books list first, then book order; the saved word is left to My words');
+  assert.deepEqual(
+    q1,
+    [ctx.saved.get('beta').id, 'wb:gamma', 'wb:alpha'],
+    'three new words in a single book include an unreviewed saved word, shared books first then book order',
+  );
   const why = new Map();
   core.pickNewBookWords(['starter'], ctx, now, 0, why);
   assert.deepEqual(why.get('wb:gamma'), { books: 2, family: null });
@@ -187,7 +192,11 @@ async function main() {
   assert.equal(pB.learning, 1, 'gamma learning in zhongkao too');
   assert.equal(pA.startedToday, 1);
   assert.equal(pA.newToday, 2, 'goal less started today');
-  assert.deepEqual(core.scopeReviewQueue('starter', ctx, { now }).filter((id) => id !== 'wb:gamma'), ['wb:delta', 'wb:epsilon'], 'known word skipped');
+  assert.deepEqual(
+    core.scopeReviewQueue('starter', ctx, { now }).filter((id) => id !== 'wb:gamma'),
+    [ctx.saved.get('beta').id, 'wb:delta'],
+    'known word skipped; single book picks saved unreviewed beta and next unsaved delta',
+  );
 
   // The meaning cache stays local and does not mark the row changed.
   await core.cacheBookWordMeaning('delta', { definition: 'fourth letter', reading: '/ˈdɛltə/' });
@@ -196,7 +205,9 @@ async function main() {
   ctx = await ctxOf();
   const state = core.startScopeReview('starter', ctx, { now });
   const lookups = core.reviewNeedsMeaning(state, core.scopeEntries('starter', ctx), 5);
-  assert.ok(lookups.includes('epsilon') && lookups.includes('gamma') && !lookups.includes('delta'), 'only words without a meaning are looked up');
+  assert.ok(lookups.includes('gamma') && !lookups.includes('delta') && !lookups.includes('beta'), 'only book words without a meaning are looked up');
+  const withEps = core.reviewNeedsMeaning({ ...state, queue: [...state.queue, 'wb:epsilon'] }, core.scopeEntries('starter', ctx), 5);
+  assert.ok(withEps.includes('epsilon'), 'uncached book word in queue is looked up');
 
   // Saving a studied book word moves its progress onto the new vocab row AND keeps it counted in startedToday.
   const saved = await core.saveBookWord('gamma');
@@ -333,6 +344,51 @@ async function main() {
     assert.equal(await c.cacheBookWordMeaning('might', { definition: 'Alternative wording.' }), false, 'keeps healthy meaning unless replace: true');
     assert.equal(await c.cacheBookWordMeaning('might', { definition: 'Great and impressive power or strength.' }, { replace: true }), true, 'replace: true upgrades healthy meaning');
     assert.equal((await c.listBookProgress()).find((p) => p.lemma === 'might').definition, 'Great and impressive power or strength.');
+  }
+
+  // ---- Made book with all-saved words, cross-language homographs, and known toggle on saved words ----
+  {
+    const mine = [
+      { id: 'v-give-da', lemma: 'give', sourceLang: 'da', definition: 'at give (Danish)', reps: 3, state: 2, stability: 20, lastReview: now - DAY, reviewDue: now - 1000, createdAt: now - 10 * DAY },
+      { id: 'v-gift-de', lemma: 'gift', sourceLang: 'de', definition: 'poison (German)', reps: 0, createdAt: now - 5 * DAY },
+      { id: 'v-braid', lemma: 'braid', sourceLang: 'en', definition: 'interlaced strands', reps: 0, createdAt: now - 4 * DAY },
+      { id: 'v-fugue', lemma: 'fugue', sourceLang: 'en', definition: 'contrapuntal composition', reps: 0, createdAt: now - 3 * DAY },
+      { id: 'v-known', lemma: 'knownword', sourceLang: 'en', definition: 'already mastered', reps: 2, state: 2, stability: 4, lastReview: now - DAY, reviewDue: now - 1000, createdAt: now - 10 * DAY },
+    ];
+    const userBook = { bookId: 'mine-geb', title: 'GEB', words: ['braid', 'fugue', 'knownword'], deleted: false, createdAt: 1, updatedAt: 1 };
+    const shipped = new Map([['starter', ['give', 'gift', 'knownword']]]);
+    const subs = [
+      { bookId: 'starter', dailyNew: 5, active: true, createdAt: 1, updatedAt: 1 },
+      { bookId: 'mine-geb', dailyNew: 5, active: true, createdAt: 2, updatedAt: 2 },
+    ];
+    const prog = [{ lemma: 'knownword', known: true, updatedAt: 1 }];
+    const hctx = core.buildWordsContext(mine, prog, subs, shipped, [userBook]);
+
+    // Danish "give" and German "gift" do NOT hijack the English word book entries.
+    assert.equal(hctx.saved.has('give'), false, 'Danish give not placed in English ctx.saved');
+    assert.equal(hctx.saved.has('gift'), false, 'German gift not placed in English ctx.saved');
+    const starterEntries = core.scopeEntries('starter', hctx);
+    assert.equal(starterEntries[0].id, 'wb:give', 'starter give stays English book entry');
+    assert.equal(starterEntries[1].id, 'wb:gift', 'starter gift stays English book entry');
+    const allEntries = core.scopeEntries('all', hctx);
+    assert.ok(allEntries.some((e) => e.id === 'v-give-da'), 'Danish give kept in All');
+    assert.ok(allEntries.some((e) => e.id === 'wb:give'), 'English book give also kept in All');
+
+    // A made book whose words are ALL in My words still yields its unreviewed words in Learn.
+    const madePlan = core.scopeReviewPlan('mine-geb', hctx, { now });
+    assert.equal(madePlan.fresh, 2, 'made book picks unreviewed saved words braid and fugue');
+    assert.equal(madePlan.due, 0, 'known && saved word excluded from due reviews');
+    assert.deepEqual(madePlan.ids.sort(), ['v-braid', 'v-fugue']);
+    assert.equal(core.bookProgress('mine-geb', hctx, now).due, 0, 'bookProgress excludes known && saved from due');
+    assert.equal(core.bookProgress('mine-geb', hctx, now).known, 1, 'bookProgress counts known && saved as known');
+
+    // Saved rows in wordbookListHtml and vocabEntryHtml expose wb-known toggle so users can mark/unmark Known.
+    const wbHtml = core.wordbookListHtml(core.scopeEntries('mine-geb', hctx), { scope: 'mine-geb', limit: 10 });
+    assert.match(wbHtml, /data-act="wb-known" data-q="braid" data-known="1"/, 'saved row in book can be marked known');
+    assert.match(wbHtml, /data-act="wb-known" data-q="knownword" data-known="0" aria-pressed="true"/, 'saved known row in book can be unmarked');
+    const vHtml = core.vocabEntryHtml({ ...mine[4], known: true }, true, now);
+    assert.match(vHtml, /data-act="wb-known" data-q="knownword" data-known="0" aria-pressed="true"/, 'saved known row in My words can be unmarked');
+    assert.match(vHtml, /Marked known/, 'known review fact shown in My words');
   }
 
   console.log('test-wordbooks: all passed');

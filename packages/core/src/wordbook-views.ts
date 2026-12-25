@@ -35,6 +35,7 @@ import {
 } from './wordbooks';
 import { bookWordKey, type UserBook } from './wordbook-store';
 import { siteIconUrl, siteMonogram } from './source-context';
+import { vocabLookupLang } from './vocab-lang';
 import { addToBookButtonHtml, compareAz, copyButtonHtml, entryReadings, vocabSenses } from './vocab-view';
 import type { MenuItem } from './popover-menu';
 import { formatDate, formatNumber, formatPercent, t, tHtml, type MessageKey } from './i18n/runtime';
@@ -268,11 +269,10 @@ export function wordbookListHtml(
       const save = e.saved
         ? `<span class="wb-act is-on" title="${tHtml('notebook.books.inMyWords')}" aria-label="${tHtml('notebook.books.inMyWords')}">${ICON.heartOn}</span>`
         : `<button type="button" class="wb-act" data-act="wb-save" data-q="${q}" title="${tHtml('notebook.books.addToMyWords')}" aria-label="${tHtml('notebook.books.addWordToMyWords', { word })}">${ICON.heart}</button>`;
-      const known = e.saved
-        ? '<span class="wb-act" aria-hidden="true"></span>'
-        : `<button type="button" class="wb-act${e.known ? ' is-on' : ''}" data-act="wb-known" data-q="${q}" data-known="${e.known ? '0' : '1'}" aria-pressed="${!!e.known}" title="${
-            e.known ? tHtml('notebook.books.markedKnown') : tHtml('notebook.books.markKnown')
-          }" aria-label="${e.known ? tHtml('notebook.books.unmarkWordKnown', { word }) : tHtml('notebook.books.markWordKnown', { word })}">${ICON.check}</button>`;
+      const known = `<button type="button" class="wb-act${e.known ? ' is-on' : ''}" data-act="wb-known" data-q="${q}" data-known="${e.known ? '0' : '1'}" aria-pressed="${!!e.known}" title="${
+        e.known ? tHtml('notebook.books.markedKnown') : tHtml('notebook.books.markKnown')
+      }" aria-label="${e.known ? tHtml('notebook.books.unmarkWordKnown', { word }) : tHtml('notebook.books.markWordKnown', { word })}">${ICON.check}</button>`;
+      const lang = vocabLookupLang({ lemma: word, sourceLang: e.sourceLang || undefined });
       const key = bookWordKey(e.lemma);
       const open = !!opts.expanded?.has(key);
       return `<li class="wb-row is-${st}${open ? ' is-open' : ''}">
@@ -280,7 +280,7 @@ export function wordbookListHtml(
         <button type="button" class="wb-row__word" data-act="wb-expand" data-q="${q}" aria-expanded="${open}">${q}</button>
         ${badgesHtml(e.books, except)}
         <span class="wb-state wb-state--${st}">${tHtml(STATUS_KEY[st])}</span>
-        <span class="wb-row__acts">${copyButtonHtml(e.lemma, 'wb-act wb-copy')}<button type="button" class="wb-act" data-act="lookup" data-q="${q}" title="${tHtml('common.lookup')}" aria-label="${tHtml('notebook.lookUpWord', { word })}">${ICON.lookup}</button>${known}${opts.bookPick ? addToBookButtonHtml(e.lemma, 'wb-act') : ''}${save}${
+        <span class="wb-row__acts">${copyButtonHtml(e.lemma, 'wb-act wb-copy')}<button type="button" class="wb-act" data-act="lookup" data-q="${q}"${lang ? ` data-lang="${esc(lang)}"` : ''} title="${tHtml('common.lookup')}" aria-label="${tHtml('notebook.lookUpWord', { word })}">${ICON.lookup}</button>${known}${opts.bookPick ? addToBookButtonHtml(e.lemma, 'wb-act') : ''}${save}${
           made
             ? `<button type="button" class="wb-act wb-act--drop" data-act="ub-drop" data-book="${esc(String(opts.scope))}" data-q="${q}" title="${tHtml('notebook.books.removeFromBook')}" aria-label="${tHtml('notebook.books.removeWordFromBook', { word })}">${ICON.close}</button>`
             : ''
@@ -359,8 +359,13 @@ function sourceIconHtml(g: SourceGroup): string {
 
 function sourceRowHtml(g: SourceGroup, ctx: WordsContext, now: number): string {
   const words = g.entries.map((e) => e.lemma);
-  const shown = words.slice(-SOURCE_WORDS_SHOWN).reverse();
-  const chips = shown.map((w) => `<button type="button" class="wb-src__word" data-act="lookup" data-q="${esc(w)}">${esc(w)}</button>`).join('');
+  const shown = g.entries.slice(-SOURCE_WORDS_SHOWN).reverse();
+  const chips = shown
+    .map((e) => {
+      const lang = vocabLookupLang({ lemma: e.lemma, sourceLang: e.sourceLang || undefined });
+      return `<button type="button" class="wb-src__word" data-act="lookup" data-q="${esc(e.lemma)}"${lang ? ` data-lang="${esc(lang)}"` : ''}>${esc(e.lemma)}</button>`;
+    })
+    .join('');
   const more = words.length > shown.length ? `<span class="wb-src__more">${tHtml('notebook.books.andMore', { count: words.length - shown.length })}</span>` : '';
   const key = esc(g.key);
   let action: string;

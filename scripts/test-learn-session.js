@@ -149,14 +149,25 @@ const started = (lemma, extra = {}) => ({ lemma, known: false, reps: 2, state: 2
   assert.deepEqual(core.scopeReviewPlan('all', ctx, { now, mineGoal: 10 }).ids.sort(), ['v-pm', 'wb:apple']);
 }
 
-/* "Already know it" on a saved new word keeps it out of today's new words. */
+/* "Already know it" on a saved new or due word keeps it out of today's plan in every scope. */
 {
   const mine = [
     { id: 'v1', lemma: 'serene', definition: 'calm', reps: 0, createdAt: now - DAY },
     { id: 'v2', lemma: 'placid', definition: 'calm too', reps: 0, createdAt: now - 2 * DAY },
+    { id: 'v3', lemma: 'dueknown', definition: 'known while due', reps: 2, state: 2, stability: 4, lastReview: now - 2 * DAY, reviewDue: now - 1000, createdAt: now - 5 * DAY },
   ];
-  const ctx = core.buildWordsContext(mine, [{ lemma: 'placid', known: true, updatedAt: 1 }], [], new Map());
+  const ctx = core.buildWordsContext(
+    mine,
+    [
+      { lemma: 'placid', known: true, updatedAt: 1 },
+      { lemma: 'dueknown', known: true, updatedAt: 1 },
+    ],
+    [sub('ngsl', 5)],
+    new Map([['ngsl', ['serene', 'placid', 'dueknown']]]),
+  );
   assert.deepEqual(core.scopeReviewQueue('mine', ctx, { now, mineGoal: 10 }), ['v1']);
+  assert.deepEqual(core.scopeReviewQueue('ngsl', ctx, { now }), ['v1'], 'single book picks unreviewed saved serene and skips known placid/dueknown');
+  assert.equal(core.scopeReviewPlan('all', ctx, { now, mineGoal: 10 }).due, 0, 'known && saved excluded from due');
 }
 
 /* "Already know it" in a round is remembered for the summary's Undo. */
