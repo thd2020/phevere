@@ -56,7 +56,7 @@ function popup() {
         senseImages(word, senses, opts, onUpdate) {
           let resolve;
           const p = new Promise((r) => (resolve = r));
-          calls.push({ word, onUpdate, resolve });
+          calls.push({ word, senses, onUpdate, resolve });
           return p;
         },
       },
@@ -106,12 +106,13 @@ const tick = () => new Promise((r) => setImmediate(r));
     assert.ok(shown && shown[0] && shown[0].title === 'meadow', "a late answer for the previous word replaced the current word's pictures");
   }
 
-  // The current word's own updates and final answer are kept.
+  // The current word's own updates and final answer are kept, and sense frequency is forwarded.
   {
     const { api, calls } = popup();
-    const a = result('lantern');
+    const a = { word: 'lantern', definitions: [{ partOfSpeech: 'noun', meaning: 'a lantern', source: 'Wiktionary', frequency: 12 }] };
     api.show(a);
     const load = api.load(a);
+    assert.equal(calls[0].senses[0].frequency, 12, 'sense frequency must be forwarded to senseImages');
     calls[0].onUpdate(picture('first'));
     assert.equal(api.current(a)[0].title, 'first');
     calls[0].resolve(picture('lantern'));

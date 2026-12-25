@@ -9,11 +9,11 @@ const source = fs.readFileSync(path.join(__dirname, '../src/services/native-sele
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
 
 let now = 100000;
-let addonCallback = null;
+let addonCallbacks = [];
 class FakeAddon {
-  onSelection(cb) { addonCallback = cb; }
+  onSelection(cb) { if (!addonCallbacks.includes(cb)) addonCallbacks.push(cb); }
   start() { return true; }
-  stop() {}
+  stop() { addonCallbacks = []; }
 }
 const stubs = {
   electron: { BrowserWindow: {}, clipboard: {}, screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }) } },
@@ -45,7 +45,7 @@ vm.runInNewContext(js, {
   const emitted = [];
   service.onSelection((event) => emitted.push(event.text));
   await service.start();
-  const select = (text, gapMs) => { now += gapMs; addonCallback({ text, x: 1, y: 1 }); };
+  const select = (text, gapMs) => { now += gapMs; addonCallbacks.forEach((cb) => cb({ text, x: 1, y: 1 })); };
 
   select('hello', 0);
   select('hello,', 400);
@@ -58,6 +58,15 @@ vm.runInNewContext(js, {
 
   select('Hello', 300);
   assert.deepEqual(emitted, ['hello', 'Hello'], 'an exact repeat within 800 ms is still dropped');
+
+  // Repeated stop/start cycles must not duplicate callbacks.
+  await service.stop();
+  await service.start();
+  await service.stop();
+  await service.start();
+  assert.equal(addonCallbacks.length, 1, 'stop/start cycles must not stack duplicate addon callbacks');
+  select('world', 5000);
+  assert.deepEqual(emitted, ['hello', 'Hello', 'world'], 'selection after restart fires once');
 
   console.log('Native selection repeat passed: same-gesture variant dropped, later same-lemma selection emitted, exact repeat dropped.');
 })().catch((error) => { console.error(error); process.exit(1); });

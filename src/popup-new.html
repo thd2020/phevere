@@ -1566,6 +1566,7 @@
       let currentResult = null;
       let currentTab = 'lexicon';
       let lastLexiconWord = '';
+      let lastLexiconLang = '';
       let lastLexiconPos = '';
       var posJumpLock = false;
       var posJumpTimer = null;
@@ -2965,8 +2966,10 @@ function startAutoCloseTimeout() {
           var prevPanel = currentTab === 'lexicon' ? resultsContainer.querySelector('.lexicon-pos-panel') : null;
           var prevWordFold = foldLookupKey(lastLexiconWord || '');
           var nextWordFold = foldLookupKey((result && result.word) || '');
-          var sameLexiconWord = !!(prevPanel && prevWordFold && prevWordFold === nextWordFold);
+          var nextLexLang = (result && result.detectedLanguage) || '';
+          var sameLexiconWord = !!(prevPanel && prevWordFold && prevWordFold === nextWordFold && lastLexiconLang === nextLexLang);
           var savedScrollTop = sameLexiconWord ? prevPanel.scrollTop : 0;
+          if (currentTab === 'lexicon') lastLexiconLang = nextLexLang;
 
           resultsContainer.innerHTML = contentHtml;
           if (currentTab === 'lexicon') {
@@ -4244,9 +4247,10 @@ function startAutoCloseTimeout() {
           });
 
           const wordKey = foldLookupKey(result.word || '');
-          if (wordKey !== foldLookupKey(lastLexiconWord)) {
+          if (wordKey !== foldLookupKey(lastLexiconWord) || (result.detectedLanguage || '') !== lastLexiconLang) {
             lastLexiconPos = order[0] || '';
             lastLexiconWord = result.word || '';
+            lastLexiconLang = result.detectedLanguage || '';
           }
 
           const tabBtn = function (pos, label) {

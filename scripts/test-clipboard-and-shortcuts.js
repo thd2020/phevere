@@ -212,16 +212,82 @@ function transpileAndLoad(relPath, stubs = {}, extraGlobals = {}) {
   );
 }
 
-// 4. accelerator-key-state.ts Insert mapping
+// 4. accelerator-key-state.ts Insert & quote mapping
 {
   const aks = transpileAndLoad('src/services/accelerator-key-state.ts', {});
   assert.equal(aks.keyNameToVk('Insert'), 0x2d);
   assert.equal(aks.keyNameToKeysym('Insert'), 0xff63);
+  assert.equal(aks.keyNameToVk("'"), 0xde);
+  assert.equal(aks.keyNameToVk('QUOTE'), 0xde);
+  assert.equal(aks.keyNameToKeysym("'"), 0x27);
+  assert.equal(aks.keyNameToCgKeyCode("'"), 0x27);
   const parsed = aks.parseElectronAccelerator('CommandOrControl+Shift+Insert');
   assert.equal(parsed.ctrl, true);
   assert.equal(parsed.shift, true);
   assert.equal(parsed.keyToken, 'Insert');
+  const parsedQuote = aks.parseElectronAccelerator("CommandOrControl+Shift+'");
+  assert.equal(parsedQuote.keyVk, 0xde);
 }
+
+// 4b. popup-placement.ts recomputes display after cursor fallback
+{
+  const leftDisplay = { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
+  const rightDisplay = { id: 2, scaleFactor: 1, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, workArea: { x: 1920, y: 0, width: 1920, height: 1040 } };
+  const placement = transpileAndLoad('src/services/popup-placement.ts', {
+    electron: {
+      screen: {
+        getCursorScreenPoint: () => ({ x: 2400, y: 300 }),
+        getDisplayNearestPoint: (pt) => (pt.x >= 1920 ? rightDisplay : leftDisplay),
+        getAllDisplays: () => [leftDisplay, rightDisplay],
+        getPrimaryDisplay: () => leftDisplay,
+        screenToDipPoint: (p) => p,
+        dipToScreenPoint: (p) => p,
+      },
+    },
+  });
+  const placed = placement.placePopupNearPoint(-500, -500, 315, 36, { space: 'dip' });
+  assert.equal(placed.displayId, 2, 'cursor fallback must recompute display to the cursor monitor');
+  assert.ok(placed.x >= 1920 && placed.x < 3840, `placed x=${placed.x} must sit on display 2`);
+}
+
+// 4c. screen-capture.ts clips off-display bounds and subtracts offset from cropW/cropH
+(async () => {
+  let croppedRect = null;
+  const fullThumb = {
+    isEmpty: () => false,
+    getSize: () => ({ width: 1920, height: 1080 }),
+    crop: (rect) => {
+      croppedRect = rect;
+      return { toPNG: () => Buffer.from('png') };
+    },
+  };
+  const display = { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
+  const sc = transpileAndLoad('src/services/screen-capture.ts', {
+    electron: {
+      desktopCapturer: { getSources: async () => [{ id: 'screen:1', display_id: '1', thumbnail: fullThumb }] },
+      screen: { getDisplayNearestPoint: () => display },
+      nativeImage: {},
+    },
+    '../logger': { wrapConsole: () => ({ log() {}, warn() {}, error() {} }) },
+    './mac-screen-recording': {
+      ensureMacScreenRecordingForCapture: async () => true,
+      getMacScreenRecordingStatus: () => 'granted',
+      promptOpenMacScreenRecordingSettings: async () => {},
+    },
+  });
+  // Maximized Windows frame (-8, -8) with 100x80 partial overlap -> clipped to (0, 0, 92, 72).
+  const res = await sc.captureScreenRegion({ x: -8, y: -8, width: 100, height: 80 });
+  assert.ok(res);
+  assert.deepEqual({ ...croppedRect }, { x: 0, y: 0, width: 92, height: 72 });
+  assert.deepEqual({ ...res.bounds }, { x: 0, y: 0, width: 92, height: 72 });
+  // captureAroundPoint clamps to display.bounds (including taskbar y=1060), not workArea (1040).
+  const nearBottom = await sc.captureAroundPoint(100, 1060, 40, 40);
+  assert.ok(nearBottom);
+  assert.equal(nearBottom.bounds.y + nearBottom.bounds.height, 1080);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
 
 // 5. fastImageToInput parity with ModelBase.imageToInput
 {

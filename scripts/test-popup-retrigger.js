@@ -118,6 +118,11 @@ app.whenReady().then(async () => {
     context.lastSelectionEvent.timestamp = now;
     context.onTriggerShortcutAfterSelection();
     assert.equal(created, 3, 'Disabled monitoring mode must not open a shortcut lookup');
+    // Stale search-origin entry at (0,0) must not reopen via trigger shortcut when hover is off.
+    context.monitorSettings.mode = 'shortcut';
+    context.lastSelectionEvent = { text: 'stale-search', x: 0, y: 0, timestamp: now, origin: 'search', coordSpace: 'dip' };
+    context.onTriggerShortcutAfterSelection();
+    assert.equal(created, 3, 'Trigger shortcut must not reopen a search-origin entry when hover is off');
     // Settings → Capture → Open lookups as → Full pop-up: one pop-up, opened full and reused.
     for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) await close(window);
     context.popupWindows.length = 0;
