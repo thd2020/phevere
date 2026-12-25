@@ -374,8 +374,798 @@ async function audioFallback() {
   // A neural voice reads the same chip from its Kokoro phonemes with the UK speaker.
   assert.equal(calls[0].params.kokoro, 'k:uk');
   assert.equal(calls[0].params.speaker, 20);
+  calls.length = 0;
+  // Non-English fallback TTS passes detectedLanguage instead of defaulting to en-US.
+  await audio.playRecorded({ word: 'bonjour', detectedLanguage: 'fr' }, prefs);
+  assert.deepEqual(calls.map((c) => c.method), ['playUrl', 'stopAudio', 'speak']);
+  assert.equal(calls[2].params.lang, 'fr', 'playRecorded must pass detectedLanguage to speakText');
+  calls.length = 0;
+  // Variant IPA chip (second UK transcription) synthesizes its own IPA instead of playing the primary UK clip.
+  const variantList = [
+    { ipa: 'ˈtɪŋk.tʃə', accent: 'uk', audioUrl: 'https://example.test/uk-primary.mp3' },
+    { ipa: 'ˈtɪŋk.tʃɚ', accent: 'us', audioUrl: 'https://example.test/us-primary.mp3' },
+    { ipa: 'ˈtɪŋk.tʃər', accent: 'uk' },
+  ];
+  await audio.speakIpa({ ipa: 'ˈtɪŋk.tʃə', accent: 'uk' }, prefs, 'tincture', variantList);
+  assert.deepEqual(calls.map((c) => c.method), ['playUrl'], 'primary UK chip plays UK recording');
+  assert.equal(calls[0].params.url, 'https://example.test/uk-primary.mp3');
+  calls.length = 0;
+  await audio.speakIpa({ ipa: 'ˈtɪŋk.tʃər', accent: 'uk' }, prefs, 'tincture', variantList);
+  assert.deepEqual(calls.map((c) => c.method), ['speak'], 'variant UK chip synthesizes its own IPA');
+  assert.equal(calls[0].params.phonemes, true);
+  assert.equal(calls[0].params.ipa, 'ˈtɪŋk.tʃər');
+  calls.length = 0;
   failSpeech = true;
   await assert.rejects(audio.speakText('hello', prefs), /unavailable/);
+
+  // Web preview: stopAudio() resolves pending waitClipEnd listeners so Promises do not leak.
+  const listeners = new Map();
+  let paused = false;
+  class MockAudio {
+    constructor() { this.playbackRate = 1; this.volume = 1; this.src = ''; }
+    addEventListener(name, fn) {
+      const set = listeners.get(name) || new Set();
+      set.add(fn);
+      listeners.set(name, set);
+    }
+    removeEventListener(name, fn) { listeners.get(name)?.delete(fn); }
+    play() { return Promise.resolve(); }
+    pause() { paused = true; }
+  }
+  const webAudio = load('platform/audio.ts', {
+    '@phevere/core': {
+      accentToBcp47: () => 'en-US',
+      ipaToEspeakPhonemes: () => '',
+      ipaToKokoroPhonemes: () => '',
+      recordedPronunciationUrls: () => ['https://example.test/clip.mp3'],
+      recordedPronunciationUrlsForAccent: () => [],
+      commonsDirectUploadUrl: (u) => u,
+    },
+    './native': { hasNativeBridge: () => false, nativeCall: async () => ({}) },
+  }, { Audio: MockAudio, window: {} });
+  let resolved = false;
+  const playPromise = webAudio.playClip('https://example.test/clip.mp3', { audioEnabled: true, audioSpeed: 1, audioVolume: 0.5 }).then(() => { resolved = true; });
+  await tick();
+  assert.equal(resolved, false);
+  assert.equal(listeners.get('ended')?.size, 1);
+  webAudio.stopAudio();
+  await playPromise;
+  assert.equal(paused, true);
+  assert.equal(resolved, true, 'stopAudio must resolve pending waitClipEnd promise');
+  assert.equal(listeners.get('ended')?.size, 0, 'ended listener must be removed');
+  assert.equal(listeners.get('error')?.size, 0, 'error listener must be removed');
+}
+
+async function incomingAndOfflineRegressions() {
+  // queryFromUrl must not double-decode percent signs.
+  const win = { location: { origin: 'https://example.test', href: 'https://example.test/?q=100%25' } };
+  const incoming = load('incoming-text.ts', {}, { window: win });
+  assert.equal(incoming.queryFromLocation(), '100%');
+  assert.equal(incoming.queryFromUrl('https://example.test/?text=50%25%20off'), '50% off');
+  assert.equal(incoming.queryFromUrl('https://example.test/?q=%2520'), '%20');
+
+  // offline.ts: packForFile non-catalog .tei + markInstalledPacksOnCore respecting prefs & removals.
+  const catalog = [
+    { id: 'cc-cedict', name: 'CC-CEDICT', language: 'zh', format: 'cedict', archive: 'gz', urls: [], platforms: ['phone'] },
+    { id: 'freedict-eng-zho', name: 'FreeDict English–Chinese', language: 'en', format: 'freedict-tei', archive: 'tar.xz', urls: [], platforms: ['phone'] },
+    { id: 'freedict-fra-eng', name: 'FreeDict French–English', language: 'fr', format: 'freedict-tei', archive: 'tar.xz', urls: [], platforms: ['phone'] },
+    { id: 'wordnet-3.1', name: 'Princeton WordNet 3.1', language: 'en', format: 'wordnet', archive: 'tar.gz', urls: [], platforms: ['phone'] },
+  ];
+  const fullCatalog = [
+    ...catalog,
+    { id: 'freedict-deu-eng', name: 'FreeDict German–English', language: 'de', format: 'freedict-tei', archive: 'tar.xz', urls: [], platforms: ['desktop'] },
+  ];
+  const sources = [{ name: 'CC-CEDICT', isAvailable: false, enabled: false }];
+  let installedRows = [{ id: 'cc-cedict', entry_count: 10, created_at: 1 }];
+  const offlineCalls = [];
+  const dictSvc = {
+    setOfflinePacks: (ids) => offlineCalls.push(['setOfflinePacks', ids]),
+    markOfflinePackAvailable: (name, enabled) => {
+      offlineCalls.push(['markOfflinePackAvailable', name, enabled]);
+      const hit = sources.find((s) => s.name === name);
+      if (hit) { hit.isAvailable = true; hit.enabled = enabled; }
+    },
+    setSourceEnabled: (name, enabled) => {
+      offlineCalls.push(['setSourceEnabled', name, enabled]);
+      const hit = sources.find((s) => s.name === name);
+      if (hit) hit.enabled = enabled;
+    },
+    getSourceStats: () => ({ sources }),
+  };
+  let mockPrefs = { sources: { 'CC-CEDICT': false } };
+  const offline = load('platform/offline.ts', {
+    '@phevere/core': {
+      ...i18n,
+      catalogFor: () => catalog,
+      getCatalogItem: (id) => fullCatalog.find((c) => c.id === id),
+      dictionaryService: dictSvc,
+      extractTar: () => [], getHttp: () => ({}), isXz: () => false, KengdicCollector: class {},
+      parseCedict: () => [], parseFreedictTei: () => [], parseGcideCide: () => [],
+      parseJmdictJson: () => [], parseWordNetData: () => [], wantsArchiveMember: () => true, xzDecompress: () => new Uint8Array(),
+    },
+    './prefs': { loadPrefs: () => mockPrefs },
+    './sqljs-vocab-db': {
+      sqlJsVocabDb: { ready: async () => {}, queryAll: async () => installedRows, queryOne: async () => null, runWrite: async () => {} },
+      writeDirect: async () => {},
+    },
+  });
+  const spaTei = offline.packForFile('spa-eng.tei', '<TEI><text xml:lang="es"></text></TEI>');
+  assert.notEqual(spaTei.id, 'freedict-eng-zho', 'non-catalog TEI must not be misclassified as FreeDict EN-ZH');
+  assert.equal(spaTei.id, 'freedict-spa-eng');
+  assert.equal(spaTei.language, 'es');
+  assert.equal(spaTei.format, 'freedict-tei');
+  const customTei = offline.packForFile('my-latin.tei', '<TEI><teiHeader><title>My Latin</title></teiHeader><text xml:lang="la"></text></TEI>');
+  assert.notEqual(customTei.id, 'freedict-eng-zho');
+  assert.equal(customTei.language, 'la');
+  assert.equal(customTei.name, 'My Latin');
+  const deuTei = offline.packForFile('freedict-deu-eng-1.9.tei', '<TEI></TEI>');
+  assert.equal(deuTei.id, 'freedict-deu-eng');
+  assert.equal(deuTei.language, 'de');
+
+  await offline.markInstalledPacksOnCore();
+  assert.equal(sources[0].isAvailable, true);
+  assert.equal(sources[0].enabled, false, 'CC-CEDICT off-toggle in prefs must be respected');
+  mockPrefs = { sources: {} };
+  await offline.markInstalledPacksOnCore();
+  assert.equal(sources[0].enabled, true, 'CC-CEDICT enabled by default when installed and not toggled off');
+  installedRows = [];
+  await offline.markInstalledPacksOnCore();
+  assert.equal(sources[0].isAvailable, false, 'removed CC-CEDICT pack must be marked unavailable');
+  assert.equal(sources[0].enabled, false, 'removed CC-CEDICT pack must be disabled');
+}
+
+async function interactiveUiAndStateRegressions() {
+  const docEvents = {};
+  const rootEvents = {};
+  const dialogs = [];
+  const confirmCalls = [];
+  const speakCalls = [];
+  const findByLemmaCalls = [];
+  const lookupCalls = [];
+  const removedPacks = [];
+  const downloadedPacks = [];
+  let scanDestroyed = 0;
+  let paintCount = 0;
+  let captureResp = { platform: 'android', floatingStrip: false, canDrawOverlays: false, notificationsGranted: false, autoPopup: false };
+  let visibilityState = 'visible';
+  let svMenuOpen = false;
+  let lexPanel = null;
+  let lexNodes = [];
+  let lexTabs = [];
+  let ptrEl = null;
+
+  const root = {
+    _html: '',
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = v; paintCount += 1; },
+    addEventListener: (name, handler) => {
+      rootEvents[name] = rootEvents[name] || [];
+      rootEvents[name].push(handler);
+    },
+    querySelector: (sel) => {
+      if (sel === '.scan-view') return null;
+      return null;
+    },
+    querySelectorAll: () => [],
+  };
+  const body = {
+    appendChild: (el) => { dialogs.push(el); },
+  };
+  const svMenuEl = {
+    hidden: false,
+    events: [],
+    dispatchEvent(ev) {
+      this.events.push(ev);
+      if (ev.key === 'Escape') { this.hidden = true; svMenuOpen = false; }
+    },
+  };
+  const document = {
+    get visibilityState() { return visibilityState; },
+    body,
+    documentElement: { dataset: {}, classList: { toggle: () => {} } },
+    getElementById: (id) => (id === 'app' ? root : null),
+    querySelector: (sel) => {
+      if (sel === '.sv-menu:not([hidden])') return svMenuOpen ? svMenuEl : null;
+      if (sel === '.lexicon-pos-panel') return lexPanel;
+      if (sel === '.lexicon-block--senses') {
+        if (!lexPanel) return null;
+        return {
+          querySelector: (s) => (s === '.lexicon-pos-panel' ? lexPanel : null),
+          querySelectorAll: (s) => (s === '.lexicon-pos-panel [data-pos]' ? lexNodes : s === '.lexicon-pos-tab' ? lexTabs : []),
+        };
+      }
+      if (sel === '.ptr') return ptrEl;
+      return null;
+    },
+    querySelectorAll: () => [],
+    addEventListener: (name, handler) => {
+      docEvents[name] = docEvents[name] || [];
+      docEvents[name].push(handler);
+    },
+    createElement: (tag) => {
+      const listeners = {};
+      return {
+        tagName: tag.toUpperCase(),
+        className: '',
+        innerHTML: '',
+        open: false,
+        dataset: {},
+        showModal() { this.open = true; },
+        close() { this.open = false; },
+        remove() {},
+        querySelector: () => null,
+        addEventListener(name, fn) { listeners[name] = fn; },
+        dispatchEvent(ev) { listeners[ev.type]?.(ev); },
+        clickButton(i) {
+          const btn = { dataset: { i: String(i) } };
+          listeners.click?.({ target: { closest: (s) => (s === '[data-i]' ? btn : null) } });
+        },
+      };
+    },
+  };
+  class MockKeyboardEvent {
+    constructor(type, opts = {}) { this.type = type; this.key = opts.key || ''; }
+  }
+  const window = {
+    location: { search: '', href: 'https://example.test/', origin: 'https://example.test' },
+    scrollY: 0,
+    innerHeight: 800,
+    confirm: (msg) => { confirmCalls.push(msg); return true; },
+    addEventListener: () => {},
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: (f) => { f(); return 1; },
+    scrollTo: () => {},
+  };
+  const globals = {
+    window,
+    document,
+    requestAnimationFrame: window.requestAnimationFrame,
+    ResizeObserver: class { observe() {} disconnect() {} },
+    CSS: { escape: (s) => String(s) },
+    KeyboardEvent: MockKeyboardEvent,
+    Event: class { constructor(t) { this.type = t; } },
+  };
+  const incoming = load('incoming-text.ts', {}, globals);
+  const prefs = { floatingStrip: false, sources: {}, sourceLang: 'auto', targetLang: 'zh', wikiLang: 'en', audioEnabled: true, audioSpeed: 1, senseImages: false };
+  const reloadListeners = [];
+  let vocabRows = [{ id: 'v1', lemma: 'give', sourceLang: 'da', definition: 'to give' }];
+  const known = {
+    ...i18n,
+    listVocab: async () => vocabRows,
+    removeVocab: async (id) => { vocabRows = vocabRows.filter((v) => v.id !== id); },
+    saveBookWord: async (lemma) => ({ id: `wb-${lemma}`, lemma }),
+    listEmptyDefinitions: async () => [],
+    listEmptyReadings: async () => [],
+    listCorruptedVocab: async () => [],
+    listCorruptedBookWords: async () => [],
+    lookupSettled: () => true,
+    isCorruptedVocabDefinition: () => false,
+    getSyncedReviewGoal: async () => null,
+    setSyncedReviewGoal: async () => {},
+    mineStartedTodayFromHistory: () => 0,
+    listAnswerHistory: async () => [],
+    learnerModel: () => ({}),
+    studyPace: () => null,
+    findByLemma: async (lemma, lang) => {
+      findByLemmaCalls.push({ lemma, lang });
+      return vocabRows.find((v) => v.lemma === lemma && (!lang || v.sourceLang === lang)) || null;
+    },
+    vocabLookupLang: (e) => e.sourceLang || '',
+    saveLemma: (r) => r.word,
+    morphemeOf: () => null,
+    primeBookLevels: async () => undefined,
+    dictionaryService: {
+      getSupportedLanguages: () => [{ code: 'auto', name: 'Auto', nativeName: 'Auto' }, { code: 'en', name: 'English', nativeName: 'English' }, { code: 'zh', name: 'Chinese', nativeName: '中文' }],
+      getEnabledSources: () => [],
+      getSourceStats: () => ({ sources: [] }),
+      lookup: (q, _tgt, _src, options) => new Promise((resolve) => lookupCalls.push({ q, options, resolve })),
+    },
+    wikipediaService: {
+      searchHits: async () => ({ results: [{ title: 'Apple', extract: 'Fruit', url: 'https://en.wikipedia.org/wiki/Apple', language: 'en' }] }),
+      fetchArticleHtml: async () => '<p>Article body</p>',
+    },
+    readNotebookView: () => ({ view: 'list', learn: false }),
+    readCardLayouts: () => ({}),
+    withCardLayout: (a) => a,
+    listWordbookSubs: async () => [],
+    listUserBooks: async () => [],
+    listBookProgress: async () => [],
+    buildWordsContext: () => ({ mine: [], progress: new Map(), subs: [], books: new Map(), index: new Map(), saved: new Map() }),
+    readLearnPrefs: () => ({ countdown: 0, speaking: true }),
+    writeLearnPrefs: (p) => JSON.stringify(p),
+    microphoneAvailable: async () => false,
+    watchMicrophone: () => {},
+    closeTreeInspector: () => false,
+    treeInspectorOpen: () => false,
+    menuOpen: () => false,
+    closeMenu: () => {},
+    singleVoice: (backend) => {
+      const fn = async (word, opts) => {
+        opts?.onLoading?.(true);
+        const urls = await backend.recordings(word);
+        opts?.onLoading?.(false);
+        if (!urls.length) await backend.speak(word, () => true);
+        return 'speech';
+      };
+      fn.cancel = () => {};
+      return fn;
+    },
+    awaitRecordings: async (start) => {
+      await start(() => {});
+      return [];
+    },
+    recordingPending: () => false,
+    reviewNeedsMeaning: () => ['aberration'],
+    startReview: () => ({ queue: ['book:aberration'], index: 0, started: false, results: [] }),
+    HOLARKY_ACCOUNT: {},
+  };
+  const core = new Proxy(known, { get: (t, name) => (name in t ? t[name] : () => '') });
+  const native = {
+    hasNativeBridge: () => true,
+    installNativeCallbacks: () => {},
+    applyInsets: () => {},
+    nativeCall: async (method) => {
+      if (method === 'getCapturePrefs') return captureResp;
+      if (method === 'scanOcr') return { jpeg: 'abc', width: 100, height: 100, words: [] };
+      return {};
+    },
+  };
+  const packsList = [
+    { id: 'cc-cedict', name: 'CC-CEDICT', language: 'zh', installed: true, entryCount: 10, consent: 'Download CC-CEDICT?\n\n4 MB download.' },
+  ];
+  const views = new Proxy({
+    esc: (s) => s,
+    appBarHtml: (t, q) => (t === 'lookup' ? `[q:${q}]` : ''),
+    navHtml: (t) => `[tab:${t}]`,
+    scanHtml: () => '<div class="scan-view"></div>',
+    scanOcrPage: () => ({ blocks: [] }),
+    emptyLibraryState: () => ({ openDetails: new Set(), packProgress: null, inspecting: null, inspectorEntering: false, packDetails: new Map() }),
+    keyPresent: () => false,
+  }, { get: (t, name) => (name in t ? t[name] : () => '') });
+
+  const app = load('app.ts', {
+    './lexicon-scroll': load('lexicon-scroll.ts', {}),
+    './platform/configure-core': {},
+    '@phevere/core': core,
+    './incoming-text': incoming,
+    '@phevere/core/ocr-view': { OcrView: class { destroy() { scanDestroyed += 1; } fit() {} } },
+    '@phevere/core/ocr-layout': { pageLines: () => [] },
+    '@phevere/core/ocr-translate': { pageTarget: async () => 'en', translateUnits: async () => [] },
+    './platform/audio': {
+      recordedUrls: () => [],
+      prefetchRecorded: () => {},
+      recordedReady: async () => true,
+      playClip: async () => {},
+      playRecorded: async () => {},
+      speakIpa: async () => {},
+      speakText: async (text, _p, lang) => { speakCalls.push({ text, lang }); },
+      stopAudio: () => {},
+    },
+    './platform/native': native,
+    './platform/notebook-io': {},
+    './platform/offline': {
+      listCatalogStatus: async () => packsList,
+      markInstalledPacksOnCore: async () => {},
+      downloadCatalogPack: async (id) => { downloadedPacks.push(id); return { packId: id, count: 10 }; },
+      removePack: async (id) => { removedPacks.push(id); },
+      packStorageBytes: async () => 100,
+    },
+    './platform/prefs': { loadPrefs: () => prefs, savePrefs: () => {}, applyPrefsToCore: () => {} },
+    './platform/updates': { startPhoneUpdates: async () => ({ state: () => null, resume: () => {} }) },
+    './platform/app-icons': { appIconSource: () => () => '' },
+    './platform/sqljs-vocab-db': {
+      flushNotebook: async () => {},
+      onNotebookReloaded: (fn) => { reloadListeners.push(fn); return () => {}; },
+    },
+    './app-update': { updateStatusText: () => '' },
+    './views': views,
+    './platform/account': new Proxy({}, { get: () => () => {} }),
+  }, globals);
+
+  await app.startApp();
+  const wait = () => new Promise((r) => setTimeout(r, 10));
+  const clickAct = (act, data = {}, extra = {}) => {
+    const el = {
+      dataset: { act, ...data },
+      classList: { contains: () => false, add: () => {}, remove: () => {}, toggle: () => {} },
+      closest: () => null,
+      setAttribute: () => {},
+      removeAttribute: () => {},
+      ...extra,
+    };
+    for (const fn of rootEvents.click || []) fn({ target: { closest: (sel) => (sel === '[data-act]' ? el : null) } });
+    return el;
+  };
+  await wait();
+
+  // 1. Offline pack download & remove use askChoice <dialog>, never window.confirm.
+  clickAct('pack-dl', { id: 'cc-cedict' });
+  await wait();
+  assert.equal(confirmCalls.length, 0, 'downloadPack must not call window.confirm');
+  assert.equal(dialogs.length, 1, 'downloadPack opens askChoice dialog');
+  dialogs[0].clickButton(0);
+  await wait();
+  assert.deepEqual(downloadedPacks, ['cc-cedict']);
+
+  clickAct('pack-rm', { id: 'cc-cedict' });
+  await wait();
+  assert.equal(confirmCalls.length, 0, 'pack-rm must not call window.confirm');
+  assert.equal(dialogs.length, 2, 'pack-rm opens askChoice dialog');
+  dialogs[1].clickButton(0);
+  await wait();
+  assert.deepEqual(removedPacks, ['cc-cedict']);
+
+  // 2. foldQuery keeps "can't"/"cant" and "ice cream"/"icecream" distinct in Back history.
+  clickAct('lookup', { q: "can't" });
+  lookupCalls.at(-1).resolve({ word: "can't", detectedLanguage: 'en' });
+  await wait();
+  clickAct('lookup', { q: 'cant' });
+  lookupCalls.at(-1).resolve({ word: 'cant', detectedLanguage: 'en' });
+  await wait();
+  assert.equal(window.__pvBack(), true);
+  await wait();
+  assert.ok(root.innerHTML.includes("[q:can't]"), '"can\'t" and "cant" must not collide in Back history');
+  clickAct('lookup', { q: 'ice cream' });
+  lookupCalls.at(-1).resolve({ word: 'ice cream', detectedLanguage: 'en' });
+  await wait();
+  clickAct('lookup', { q: 'icecream' });
+  lookupCalls.at(-1).resolve({ word: 'icecream', detectedLanguage: 'en' });
+  await wait();
+  assert.equal(window.__pvBack(), true);
+  await wait();
+  assert.ok(root.innerHTML.includes('[q:ice cream]'), '"ice cream" and "icecream" must not collide in Back history');
+
+  // 3. Swap languages on auto -> zh uses result.detectedLanguage ('en') -> zh -> en.
+  prefs.sourceLang = 'auto';
+  prefs.targetLang = 'zh';
+  clickAct('lookup', { q: 'apple' });
+  lookupCalls.at(-1).resolve({ word: 'apple', detectedLanguage: 'en' });
+  await wait();
+  clickAct('swap');
+  await wait();
+  assert.equal(prefs.sourceLang, 'zh');
+  assert.equal(prefs.targetLang, 'en', 'swap on auto -> zh must use detectedLanguage instead of leaving zh -> zh');
+  lookupCalls.at(-1).resolve({ word: 'apple', detectedLanguage: 'en' });
+  await wait();
+
+  // 4. nb-play passes target.dataset.lang through playLemma/lemmaVoice to speakText.
+  clickAct('nb-play', { lemma: 'bonjour', lang: 'fr' });
+  await wait();
+  lookupCalls.at(-1).resolve({ word: 'bonjour', detectedLanguage: 'fr' });
+  await wait();
+  assert.equal(lookupCalls.at(-1).options.sourceLanguage, 'fr', 'nb-play lookup passes data-lang');
+  assert.equal(speakCalls.at(-1).lang, 'fr', 'nb-play TTS speaks in target.dataset.lang');
+
+  // 5. showNotebookChange passes shown.detectedLanguage; nb-del & wb-save sync saved state.
+  clickAct('lookup', { q: 'give' });
+  lookupCalls.at(-1).resolve({ word: 'give', detectedLanguage: 'da' });
+  await wait();
+  findByLemmaCalls.length = 0;
+  reloadListeners[0]();
+  await wait();
+  assert.equal(findByLemmaCalls.at(-1)?.lang, 'da', 'showNotebookChange must pass shown.detectedLanguage');
+  clickAct('nb-del', { id: 'v1' });
+  await wait();
+  findByLemmaCalls.length = 0;
+  clickAct('wb-save', { q: 'give' });
+  await wait();
+  lookupCalls.at(-1).resolve({ word: 'give', detectedLanguage: 'da' });
+  await wait();
+  assert.equal(findByLemmaCalls.at(-1)?.lemma, 'give', 'wb-save syncs saved state for current lookup');
+  assert.equal(findByLemmaCalls.at(-1)?.lang, 'da', 'wb-save passes current result.detectedLanguage to findByLemma');
+
+  // 6. visibilitychange skips destructive paint() when capture prefs did not change.
+  const paintsBeforeVis = paintCount;
+  visibilityState = 'visible';
+  for (const fn of docEvents.visibilitychange || []) fn();
+  await wait();
+  assert.equal(paintCount, paintsBeforeVis, 'unchanged visibilitychange must not trigger full paint()');
+  captureResp = { ...captureResp, autoPopup: true };
+  for (const fn of docEvents.visibilitychange || []) fn();
+  await wait();
+  assert.ok(paintCount > paintsBeforeVis, 'changed capture prefs on visibilitychange repaints');
+
+  // 7. Streaming onUpdate while reading Wikipedia does not repaint/destroy the reader.
+  clickAct('lookup', { q: 'apple' });
+  const wikiLookup = lookupCalls.at(-1);
+  wikiLookup.options.onUpdate({ word: 'apple', detectedLanguage: 'en' });
+  await wait();
+  clickAct('result-tab', { tab: 'wikipedia' });
+  await wait();
+  const paintsInWiki = paintCount;
+  wikiLookup.options.onUpdate({ word: 'apple', detectedLanguage: 'en', definitions: [{ partOfSpeech: 'noun', meaning: 'fruit' }] });
+  wikiLookup.resolve({ word: 'apple', detectedLanguage: 'en', definitions: [{ partOfSpeech: 'noun', meaning: 'fruit' }] });
+  await wait();
+  assert.equal(paintCount, paintsInWiki, 'streaming onUpdate/finish while reading Wikipedia must not call paint()');
+
+  // 8. Streaming onUpdate in Lexicon preserves .lexicon-pos-panel.scrollTop & scroll-spy activates short bottom section.
+  let scrollHandler = null;
+  lexPanel = {
+    scrollTop: 0,
+    clientHeight: 300,
+    scrollHeight: 600,
+    getBoundingClientRect: () => ({ top: 100 }),
+    addEventListener: (ev, fn) => { if (ev === 'scroll') scrollHandler = fn; },
+    scrollTo: () => {},
+  };
+  lexNodes = [
+    { getAttribute: () => 'noun', getBoundingClientRect: () => ({ top: 105 }) },
+    { getAttribute: () => 'family', getBoundingClientRect: () => ({ top: 340 }) },
+  ];
+  const activeTabs = new Set();
+  lexTabs = [
+    { dataset: { pos: 'noun' }, classList: { toggle: (c, on) => on ? activeTabs.add('noun') : activeTabs.delete('noun') }, setAttribute: () => {} },
+    { dataset: { pos: 'family' }, classList: { toggle: (c, on) => on ? activeTabs.add('family') : activeTabs.delete('family') }, setAttribute: () => {} },
+  ];
+  clickAct('lookup', { q: 'tincture' });
+  const lexLookup = lookupCalls.at(-1);
+  lexLookup.options.onUpdate({ word: 'tincture', detectedLanguage: 'en' });
+  await wait();
+  lexPanel.scrollTop = 210;
+  lexLookup.options.onUpdate({ word: 'tincture', detectedLanguage: 'en', examples: ['late'] });
+  assert.equal(lexPanel.scrollTop, 210, 'streaming onUpdate must preserve .lexicon-pos-panel.scrollTop');
+  // Scroll all the way to bottom: short bottom section ('family') activates even though its top > marker + 36.
+  lexPanel.scrollTop = 300;
+  scrollHandler();
+  assert.ok(activeTabs.has('family'), 'scroll-spy at bottom must activate short bottom section');
+  lexLookup.resolve({ word: 'tincture', detectedLanguage: 'en' });
+  await wait();
+  lexPanel = null;
+
+  // 9. case 'src' updates only its own ledger's header count (never main Dictionaries header).
+  const mainCount = { textContent: '5 of 12 on' };
+  const nativeHead = { matches: (s) => s === '.sv-head', querySelector: () => null };
+  const nativeLedger = {
+    previousElementSibling: nativeHead,
+    querySelectorAll: (s) => (s.includes(':checked') ? [{}] : [{}, {}, {}]),
+  };
+  const srcEl = {
+    checked: true,
+    dataset: { act: 'src', name: 'Chinese Wiktionary' },
+    classList: { contains: () => false },
+    closest: (s) => (s === '.sv-ledger' ? nativeLedger : null),
+  };
+  for (const fn of rootEvents.click || []) fn({ target: { closest: (s) => (s === '[data-act]' ? srcEl : null) } });
+  await wait();
+  assert.equal(mainCount.textContent, '5 of 12 on', 'toggling native Wiktionary must not overwrite main Dictionaries header count');
+
+  // 10. goBack() closes open .sv-menu.
+  svMenuOpen = true;
+  svMenuEl.hidden = false;
+  assert.equal(window.__pvBack(), true, 'goBack handles open .sv-menu');
+  assert.equal(svMenuEl.hidden, true, 'goBack hides open .sv-menu');
+
+  // 11. bindPullToRefresh resets indicator on touchcancel.
+  const ptrClasses = new Set();
+  ptrEl = {
+    style: { height: '0' },
+    classList: {
+      toggle: (c, on) => (on ? ptrClasses.add(c) : ptrClasses.delete(c)),
+      add: (c) => ptrClasses.add(c),
+      remove: (c) => ptrClasses.delete(c),
+    },
+  };
+  clickAct('tab', { tab: 'notebook' });
+  await wait();
+  for (const fn of docEvents.touchstart || []) fn({ touches: [{ clientY: 10 }], target: { closest: () => null } });
+  for (const fn of docEvents.touchmove || []) fn({ touches: [{ clientY: 140 }] });
+  assert.ok(ptrClasses.has('is-armed'));
+  for (const fn of docEvents.touchcancel || []) fn();
+  assert.equal(ptrEl.style.height, '0', 'touchcancel must collapse pull-to-refresh indicator');
+  assert.ok(!ptrClasses.has('is-armed'), 'touchcancel must clear is-armed');
+  ptrEl = null;
+
+  // 12. Enter/Space activates [role="button"][data-act] non-button elements.
+  let roleBtnClicks = 0;
+  let prevented = false;
+  const roleBtn = {
+    tagName: 'DIV',
+    matches: (s) => s.includes('[role="button"][data-act]'),
+    click: () => { roleBtnClicks += 1; },
+  };
+  for (const fn of rootEvents.keydown || []) fn({ key: 'Enter', target: roleBtn, preventDefault: () => { prevented = true; } });
+  for (const fn of rootEvents.keydown || []) fn({ key: ' ', target: roleBtn, preventDefault: () => { prevented = true; } });
+  assert.equal(roleBtnClicks, 2, 'Enter and Space must activate [role="button"][data-act]');
+  assert.equal(prevented, true);
+
+  // 13. handleNotifyRoute destroys active scanView when navigating away from OCR.
+  root.querySelector = (sel) => {
+    if (sel === '.scan-view' && root.innerHTML.includes('scan-view')) {
+      return {
+        dataset: { scanId: '1' },
+        querySelector: (s) => {
+          if (s === '.scan-stage' || s === '.scan-canvas' || s === '.scan-frame' || s === '.scan-sheet__handle') {
+            return { dataset: {}, style: {}, clientWidth: 300, clientHeight: 400, offsetWidth: 300, offsetHeight: 400, offsetLeft: 0, offsetTop: 0, getBoundingClientRect: () => ({ left: 0, top: 0 }), addEventListener: () => {} };
+          }
+          return { dataset: {}, classList: { toggle: () => {} }, innerHTML: '', querySelector: () => null };
+        },
+      };
+    }
+    return null;
+  };
+  clickAct('ocr');
+  await wait();
+  window.__pvNotifyRoute({ kind: 'updates' });
+  await wait();
+  assert.equal(scanDestroyed, 1, 'handleNotifyRoute must destroy scanView when leaving OCR');
+  root.querySelector = () => null;
+
+  // 14. nb-start shows loading feedback immediately while fetching uncached wordbook definitions.
+  clickAct('tab', { tab: 'learn' });
+  await wait();
+  let startBtnHtml = '';
+  let startBtnDisabled = false;
+  let startBtnBusy = '';
+  const startBtn = {
+    disabled: false,
+    dataset: { act: 'nb-start' },
+    classList: { contains: () => false },
+    closest: () => null,
+    setAttribute: (k, v) => { if (k === 'aria-busy') startBtnBusy = v; },
+    set innerHTML(v) { startBtnHtml = v; },
+    get innerHTML() { return startBtnHtml; },
+  };
+  for (const fn of rootEvents.click || []) fn({ target: { closest: (s) => (s === '[data-act]' ? startBtn : null) } });
+  startBtnDisabled = startBtn.disabled;
+  assert.equal(startBtnDisabled, true, 'Start review button must disable immediately while loading');
+  assert.equal(startBtnBusy, 'true', 'Start review button must set aria-busy="true"');
+  assert.ok(startBtnHtml.includes('md-spinner--sm'), 'Start review button must render loading spinner');
+  await wait();
+  for (const l of lookupCalls) l.resolve({ word: l.q, detectedLanguage: 'en' });
+
+  // 15. After grading self-graded review, focusReview scrolls .nbv-quiz__actions (Continue) back into view if hidden under sticky .top.
+  let scrolledArgs = null;
+  const actionsEl = {
+    getBoundingClientRect: () => ({ top: 10, bottom: 54 }),
+    scrollIntoView: (opts) => { scrolledArgs = opts; },
+  };
+  const learnPageEl = {
+    querySelector: (s) => (s === '.nbv-quiz__actions' ? actionsEl : null),
+    querySelectorAll: () => [],
+  };
+  const origDocQs = document.querySelector;
+  document.querySelector = (s) => {
+    if (s === '.lrn-body') return learnPageEl;
+    if (s === '.top') return { getBoundingClientRect: () => ({ bottom: 96 }) };
+    if (s === '.nav') return { getBoundingClientRect: () => ({ top: 720 }) };
+    return origDocQs(s);
+  };
+  clickAct('nb-knew', { knew: '1' });
+  await wait();
+  // Trigger a Learn repaint directly (via learn-page) to exercise focusReview with actions behind sticky .top.
+  clickAct('learn-page', { page: 'today' });
+  await wait();
+  assert.equal(scrolledArgs?.block, 'center', 'Continue actions hidden behind sticky .top must be scrolled into view');
+  document.querySelector = origDocQs;
+}
+
+function viewsSettingsAndNativeContractChecks() {
+  // views.ts: morphSections DOM order matches rail order, etymology chain uses detectedLanguage, swap enabled on auto+detected, no dead credit figcaption.
+  const viewsCore = new Proxy({
+    ...i18n,
+    abbreviatePos: (p) => p,
+    canonicalPos: (p) => p || 'unknown',
+    picturableSense: () => false,
+    saveLemma: (r) => r.word,
+    stripGlossText: (s) => s,
+    exampleKey: (s) => s,
+    tidyExample: (s) => s,
+    inflectionsHtml: () => '<div>forms-body</div>',
+    formLineHtml: () => '',
+    didYouMeanHtml: () => '',
+    senseLabelLead: (s) => s,
+    senseNotesHtml: () => '',
+    posGrammarHtml: () => ({ html: '', hide: [] }),
+    phrasesHtml: () => '',
+    languageSwitchHtml: () => '',
+    definitionSourcesHtml: () => '',
+    glossSectionLabel: (l) => ({ heading: l, tab: l }),
+    splitByGlossLanguage: (defs) => ({ main: defs, other: [] }),
+    wordFamilyHtml: () => '<div>family-body</div>',
+    linkHtml: (s) => s,
+    linkText: (s) => s,
+    wikiLinkLookup: (s) => s,
+    pruneGlossLinks: (s) => s,
+    morphemeSections: () => [{ id: 'morph-origin', label: 'origin', html: '<div>morph-body</div>' }],
+    morphemeOfferHtml: () => '',
+    morphemeOf: () => null,
+    languageDisplayName: (c) => c,
+    languageName: (c) => ({ fr: 'French', en: 'English', zh: 'Chinese' }[c] || c),
+    lookupNoticeText: (s) => s,
+    pictureSrc: () => '',
+  }, { get: (t, k) => (k in t ? t[k] : () => '') });
+  const picker = load('picker.ts', { '@phevere/core': viewsCore });
+  const views = load('views.ts', {
+    './picker': picker,
+    './settings-panels': {},
+    '@phevere/core': viewsCore,
+    '@phevere/core/ocr-layout': {},
+    '@phevere/core/ocr-view': {},
+  });
+  const lexHtml = views.lookupBody({
+    looking: false, status: '', saved: null, resultTab: 'lexicon',
+    langs: [], sourceLang: 'auto', targetLang: 'zh', langMenu: '', recentLangs: [],
+    wiki: [], wikiLang: 'en', wikiArticle: null, wikiLoading: false, wikiError: '',
+    lexiconPos: '',
+    result: { word: 'bio-', detectedLanguage: 'en', definitions: [{ partOfSpeech: 'prefix', meaning: 'life' }], inflections: [], wordFamily: { derived: ['biology'] } },
+  });
+  const morphPos = lexHtml.indexOf('data-pos="morph-origin"');
+  const formsPos = lexHtml.indexOf('data-pos="forms"');
+  assert.ok(morphPos > 0 && formsPos > 0 && morphPos < formsPos, 'morphSections DOM order must match rail order (before forms)');
+
+  const etyHtml = views.lookupBody({
+    looking: false, status: '', saved: null, resultTab: 'etymology',
+    langs: [], sourceLang: 'auto', targetLang: 'zh', langMenu: '', recentLangs: [],
+    wiki: [], wikiLang: 'en', wikiArticle: null, wikiLoading: false, wikiError: '',
+    lexiconPos: '',
+    result: {
+      word: 'bonjour',
+      detectedLanguage: 'fr',
+      etymology: 'From Old French bon + jour.',
+      etymologyChain: [{ language: 'Old French', languageCode: 'fro', term: 'bon jor', relation: 'inherited' }],
+    },
+  });
+  assert.ok(etyHtml.includes('>French</span><span class="etymology-chain__term" lang="fr">bonjour</span>'), 'etymology chain must use detectedLanguage instead of hardcoded English');
+
+  const txHtml = views.lookupBody({
+    looking: false, status: '', saved: null, resultTab: 'translation',
+    langs: [{ code: 'auto', name: 'Auto', nativeName: 'Auto' }, { code: 'en', name: 'English', nativeName: 'English' }, { code: 'zh', name: 'Chinese', nativeName: '中文' }],
+    sourceLang: 'auto', targetLang: 'zh', langMenu: '', recentLangs: [],
+    wiki: [], wikiLang: 'en', wikiArticle: null, wikiLoading: false, wikiError: '',
+    lexiconPos: '',
+    result: { word: 'apple', detectedLanguage: 'en', translations: [{ language: 'zh', text: '苹果' }] },
+  });
+  const swapMatch = txHtml.match(/<button[^>]*data-act="swap"[^>]*>/);
+  assert.ok(swapMatch && !/\sdisabled\b/.test(swapMatch[0]), 'swap button must be enabled on auto -> zh when detectedLanguage is known');
+
+  const figHtml = views.senseFigureHtml({ title: 'Apple', credit: 'CC BY', thumb: 'https://t', url: 'https://u', pageUrl: 'https://p' }, 0);
+  assert.ok(!figHtml.includes('sense-figure__credit'), 'unreachable sense-figure__credit figcaption must be removed');
+
+  // settings-panels.ts: hide LSPosed row when inactive on Android, show when active.
+  const panelsCore = new Proxy({
+    ...i18n,
+    API_PROVIDERS: [],
+    SOURCE_INFO: {},
+    TRANSLATION_ENGINES: [],
+    switchRowHtml: ({ label }) => `<div>${label}</div>`,
+    navRowHtml: ({ label, value }) => `<button>${label}:${value || ''}</button>`,
+    languageRowHtml: () => '',
+  }, { get: (t, k) => (k in t ? t[k] : () => '') });
+  const panels = load('settings-panels.ts', {
+    '@phevere/core': panelsCore,
+    './app-update': { UPDATE_MODES: [], updateActionText: () => '', updateStatusText: () => '' },
+  });
+  const unrootedHtml = panels.settingsBody({ floatingStrip: false, uiLanguage: 'en' }, [], [], '', { platform: 'android', canDrawOverlays: true, moduleActive: false }, 'capture');
+  assert.ok(!unrootedHtml.includes('LSPosed'), 'LSPosed module row must be hidden on unrooted devices when inactive');
+  const rootedHtml = panels.settingsBody({ floatingStrip: false, uiLanguage: 'en' }, [], [], '', { platform: 'android', canDrawOverlays: true, moduleActive: true, moduleFramework: 'LSPosed' }, 'capture');
+  assert.ok(rootedHtml.includes('LSPosed'), 'LSPosed module row must show when active');
+
+  // Native Android/iOS & CSS static regression checks.
+  const webViewsJava = fs.readFileSync(path.join(__dirname, '..', 'apps/mobile/android/app/src/main/java/com/phevere/app/WebViews.java'), 'utf8');
+  assert.ok(webViewsJava.includes('onJsConfirm') && webViewsJava.includes('WebChromeClient'), 'WebViews.java must handle onJsConfirm');
+
+  const iosVc = fs.readFileSync(path.join(__dirname, '..', 'apps/mobile/ios/App/App/PhevereViewController.swift'), 'utf8');
+  assert.ok(iosVc.includes('WKUIDelegate'), 'PhevereViewController must conform to WKUIDelegate');
+  assert.ok(iosVc.includes('runJavaScriptConfirmPanelWithMessage'), 'PhevereViewController must handle JS confirm panels');
+  assert.ok(iosVc.includes('createWebViewWith') && iosVc.includes('UIApplication.shared.open'), 'PhevereViewController must open target="_blank" external links');
+  assert.ok(iosVc.includes('AVAudioSession.sharedInstance()') && iosVc.includes('.setCategory(.playback)'), 'iOS playback must configure AVAudioSession .playback');
+  assert.ok(iosVc.includes('AVPlayerItemFailedToPlayToEndTime') && iosVc.includes('observed.status == .failed'), 'iOS AVPlayer must reject immediately on item failure');
+  assert.ok(iosVc.includes('"b64": data.base64EncodedString()'), 'iOS pickFile must return base64 for binary imports');
+  assert.ok(/documentPickerWasCancelled[\s\S]*?exportingFile\s*=\s*false/.test(iosVc), 'iOS documentPickerWasCancelled must reset exportingFile');
+  assert.ok(iosVc.includes('case "notebookRead":') && iosVc.includes('case "notebookWrite":') && iosVc.includes('case "notebookVersion":') && iosVc.includes('__pvNotebookChanged'), 'iOS must implement versioned multi-WebView notebook store');
+
+  const css = fs.readFileSync(path.join(__dirname, '..', 'apps/mobile/src/styles.css'), 'utf8');
+  assert.ok(/html\[data-notify="ios"\]\s*\.toast__action[\s\S]*?color:\s*var\(--md-sys-color-primary\)/.test(css), 'iOS toast action must use readable primary color');
+  assert.ok(/\.toast\s*\{[\s\S]*?z-index:\s*1100;/.test(css), 'toast z-index must sit above bottom sheets');
+  assert.ok(!/\.scan-close\s*\{[^}]*z-index:\s*2;/.test(css), 'scan-close must not carry duplicate z-index: 2');
+  assert.ok(css.includes('.scan-sheet:has(.lang-sheet)'), 'lang-sheet must escape scan-sheet stacking context');
+  assert.ok(!css.includes('.sense-figure.is-open'), 'dead .sense-figure.is-open CSS must be removed');
+  assert.ok(/\.result-tabs\s*\{[^}]*grid-auto-flow:\s*column/.test(css), 'result-tabs must adapt cleanly to 2-tab morpheme pages');
+  assert.ok(css.includes('@media (max-height: 540px)'), 'landscape .shell-lexicon clipping media query must be present');
+  assert.ok(/\.ipa-chip button\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px;/.test(css), '.ipa-chip button must have 44px touch target');
+  assert.ok(/\.scan-sheet__handle\s*\{[^}]*height:\s*44px;/.test(css), '.scan-sheet__handle must have 44px touch target');
+  assert.ok(css.includes('.sv.sv-learn .sv-pick'), 'Settings -> Learn .sv-pick contrast override must be present');
 }
 
 async function offlinePackDialogs() {
@@ -625,6 +1415,9 @@ function noNativeBrowserDialogs() {
   await offlinePackDialogs();
   await recentLookupDeletion();
   await audioFallback();
+  await incomingAndOfflineRegressions();
+  await interactiveUiAndStateRegressions();
+  viewsSettingsAndNativeContractChecks();
   // IPA chips: only mnemonics in eSpeak's English table, and one stressed vowel.
   const core = '../../../packages/core/src/';
   const phon = load(core + 'ipa-phonemes.ts', { './pronunciation': load(core + 'pronunciation.ts', {}) });
