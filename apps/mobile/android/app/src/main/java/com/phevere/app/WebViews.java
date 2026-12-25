@@ -6,7 +6,12 @@ import android.content.ContextWrapper;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.webkit.JsResult;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -22,6 +27,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 final class WebViews {
   static final String INDEX = "https://appassets.androidplatform.net/assets/www/index.html";
+  private static long lastRecreateAt;
+  private static int recentRecreates;
 
   private WebViews() {}
 
@@ -110,6 +117,43 @@ final class WebViews {
       @Override
       public void onPageFinished(WebView view, String url) {
         onReady.run();
+      }
+
+      @Override
+      public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+        Log.w("WebViews", "WebView renderer gone (didCrash="
+            + (Build.VERSION.SDK_INT >= 26 && detail != null && detail.didCrash()) + ")");
+        Context rawCtx = view.getContext();
+        // Android requires detaching and destroying the dead WebView before returning true.
+        ViewParent parent = view.getParent();
+        if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(view);
+        try {
+          view.destroy();
+        } catch (Exception ignored) {
+        }
+        Activity activity = findActivity(rawCtx);
+        if (activity instanceof StripActivity) {
+          if (!activity.isFinishing() && !activity.isDestroyed()) activity.finish();
+          return true;
+        }
+        if (activity != null) {
+          long now = SystemClock.uptimeMillis();
+          if (now - lastRecreateAt > 30_000L) recentRecreates = 0;
+          lastRecreateAt = now;
+          if (++recentRecreates <= 2 && !activity.isFinishing() && !activity.isDestroyed()) {
+            activity.recreate();
+          }
+          return true;
+        }
+        Context cur = rawCtx;
+        while (cur instanceof ContextWrapper) {
+          if (cur instanceof OverlayService) {
+            ((OverlayService) cur).stopSelf();
+            break;
+          }
+          cur = ((ContextWrapper) cur).getBaseContext();
+        }
+        return true;
       }
     });
     web.loadUrl(strip ? INDEX + "?mode=strip" : INDEX);

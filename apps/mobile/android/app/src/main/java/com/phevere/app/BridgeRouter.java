@@ -97,6 +97,45 @@ final class BridgeRouter {
             host.runUi(host::notebookFlushed);
             resolve(id, new JSONObject().put("ok", true));
             break;
+          case "offlineLookup":
+            resolve(id, OfflineDb.lookup(host.context(), p));
+            break;
+          case "offlineListPacks":
+            resolve(id, OfflineDb.listPacks(host.context()));
+            break;
+          case "offlinePackBytes":
+            resolve(id, OfflineDb.packBytes(host.context(), p.optString("packId")));
+            break;
+          case "offlineRemovePack":
+            resolve(id, OfflineDb.removePack(host.context(), p.optString("packId")));
+            break;
+          case "offlineBeginPack":
+            resolve(id, OfflineDb.beginPack(host.context(), p.optString("id")));
+            break;
+          case "offlineInsertBatch":
+            resolve(id, OfflineDb.insertBatch(host.context(), p.optString("packId"), p.optJSONArray("rows")));
+            break;
+          case "offlineFinishPack":
+            resolve(id, OfflineDb.finishPack(
+                host.context(),
+                p.optString("id"),
+                p.optString("name"),
+                p.optString("language"),
+                p.isNull("source") ? null : p.optString("source", null),
+                p.optInt("count", 0)));
+            break;
+          case "offlineAbortPack":
+            resolve(id, OfflineDb.abortPack(host.context(), p.optString("packId")));
+            break;
+          case "offlineFetchPack":
+            resolve(id, OfflineFetch.fetchPack(host.context(), p));
+            break;
+          case "offlineReadChunk":
+            resolve(id, OfflineFetch.readChunk(host.context(), p));
+            break;
+          case "offlineCloseSession":
+            resolve(id, OfflineFetch.closeSession(host.context(), p.optString("sessionId")));
+            break;
           case "appIcon":
             resolve(id, AppIcons.icon(host.context(), p.optString("id")));
             break;
@@ -377,8 +416,9 @@ final class BridgeRouter {
           default:
             fail(id, "Unknown method " + method);
         }
-      } catch (Exception e) {
-        fail(id, e.getMessage() == null ? "native error" : e.getMessage());
+      } catch (Throwable e) {
+        String msg = e.getMessage();
+        fail(id, msg == null || msg.isEmpty() ? e.getClass().getSimpleName() : msg);
       }
     });
   }

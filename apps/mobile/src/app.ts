@@ -4100,9 +4100,10 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       return;
     case 'pack-rm': {
       const id = target.dataset.id;
-      if (!id) return;
+      if (!id || lib.packProgress) return;
       const item = packs.find((p) => p.id === id);
       if ((await askChoice(t('mobile.offline.removePackConfirm'), item?.name || '', [t('common.remove'), t('common.cancel')], 1)) !== 0) return;
+      if (lib.packProgress) return;
       await removePack(id);
       lib.packDetails.delete(id);
       await refreshPacks();
@@ -4110,6 +4111,7 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       return;
     }
     case 'pack-file': {
+      if (lib.packProgress) return;
       let name = lastPickedName || 'pack.txt';
       let text = '';
       if (hasNativeBridge()) {
@@ -4120,8 +4122,9 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
         text = await pickLocalFile();
         name = lastPickedName || name;
       }
-      if (!text) return;
+      if (!text || lib.packProgress) return;
       packMsg = t('mobile.offline.importing');
+      lib.packProgress = { id: 'import', fraction: null, label: t('mobile.offline.importing') };
       paint();
       try {
         const out = await importUserFile(name, text, target.dataset.kind === 'cedict' ? 'cedict' : undefined);
@@ -4129,6 +4132,8 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
         await refreshPacks();
       } catch (err) {
         packMsg = err instanceof Error ? err.message : String(err);
+      } finally {
+        lib.packProgress = null;
       }
       paint();
       return;

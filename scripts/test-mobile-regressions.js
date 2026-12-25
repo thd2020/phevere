@@ -475,14 +475,16 @@ async function incomingAndOfflineRegressions() {
       catalogFor: () => catalog,
       getCatalogItem: (id) => fullCatalog.find((c) => c.id === id),
       dictionaryService: dictSvc,
-      extractTar: () => [], getHttp: () => ({}), isXz: () => false, KengdicCollector: class {},
-      parseCedict: () => [], parseFreedictTei: () => [], parseGcideCide: () => [],
-      parseJmdictJson: () => [], parseWordNetData: () => [], wantsArchiveMember: () => true, xzDecompress: () => new Uint8Array(),
+      extractTar: () => [], FreedictTeiStream: class {}, getHttp: () => ({}), isXz: () => false, KengdicCollector: class {},
+      parseCedict: () => [], parseCedictLine: () => [], parseFreedictTei: () => [], parseGcideCide: () => [],
+      parseJmdictJson: () => [], parseJmdictLine: () => [], parseWordNetData: () => [], wantsArchiveMember: () => true, xzDecompress: () => new Uint8Array(),
     },
+    './native': { hasNativeBridge: () => false, nativeCall: async () => ({}) },
     './prefs': { loadPrefs: () => mockPrefs },
     './sqljs-vocab-db': {
       sqlJsVocabDb: { ready: async () => {}, queryAll: async () => installedRows, queryOne: async () => null, runWrite: async () => {} },
       writeDirect: async () => {},
+      flushNotebook: async () => {},
     },
   });
   const spaTei = offline.packForFile('spa-eng.tei', '<TEI><text xml:lang="es"></text></TEI>');
@@ -1140,6 +1142,13 @@ function viewsSettingsAndNativeContractChecks() {
   // Native Android/iOS & CSS static regression checks.
   const webViewsJava = fs.readFileSync(path.join(__dirname, '..', 'apps/mobile/android/app/src/main/java/com/phevere/app/WebViews.java'), 'utf8');
   assert.ok(webViewsJava.includes('onJsConfirm') && webViewsJava.includes('WebChromeClient'), 'WebViews.java must handle onJsConfirm');
+  assert.ok(webViewsJava.includes('onRenderProcessGone'), 'WebViews.java must handle onRenderProcessGone');
+
+  const offlineDbJava = fs.readFileSync(path.join(__dirname, '..', 'apps/mobile/android/app/src/main/java/com/phevere/app/OfflineDb.java'), 'utf8');
+  assert.ok(offlineDbJava.includes('NO_LOCALIZED_COLLATORS') && offlineDbJava.includes('PRAGMA auto_vacuum=INCREMENTAL'), 'OfflineDb.java must enable incremental auto_vacuum on fresh DB');
+
+  const offlineDbSwift = fs.readFileSync(path.join(__dirname, '..', 'apps/mobile/ios/App/App/OfflineDb.swift'), 'utf8');
+  assert.ok(offlineDbSwift.includes('ATTACH DATABASE ? AS legacy') && offlineDbSwift.includes('PRAGMA auto_vacuum=INCREMENTAL'), 'OfflineDb.swift must support migration and incremental vacuum');
 
   const iosVc = fs.readFileSync(path.join(__dirname, '..', 'apps/mobile/ios/App/App/PhevereViewController.swift'), 'utf8');
   assert.ok(iosVc.includes('WKUIDelegate'), 'PhevereViewController must conform to WKUIDelegate');
@@ -1150,6 +1159,7 @@ function viewsSettingsAndNativeContractChecks() {
   assert.ok(iosVc.includes('"b64": data.base64EncodedString()'), 'iOS pickFile must return base64 for binary imports');
   assert.ok(/documentPickerWasCancelled[\s\S]*?exportingFile\s*=\s*false/.test(iosVc), 'iOS documentPickerWasCancelled must reset exportingFile');
   assert.ok(iosVc.includes('case "notebookRead":') && iosVc.includes('case "notebookWrite":') && iosVc.includes('case "notebookVersion":') && iosVc.includes('__pvNotebookChanged'), 'iOS must implement versioned multi-WebView notebook store');
+  assert.ok(iosVc.includes('case "offlineLookup":') && iosVc.includes('ensureOfflineMigrated'), 'iOS must wire native OfflineDb bridge and serialize migration via NotebookStore');
 
   const css = fs.readFileSync(path.join(__dirname, '..', 'apps/mobile/src/styles.css'), 'utf8');
   assert.ok(/html\[data-notify="ios"\]\s*\.toast__action[\s\S]*?color:\s*var\(--md-sys-color-primary\)/.test(css), 'iOS toast action must use readable primary color');
@@ -1402,6 +1412,138 @@ function noNativeBrowserDialogs() {
   }
 }
 
+async function nativeOfflineStreaming() {
+  const coreRoot = path.join(__dirname, '..', 'packages/core/src');
+  const coreBundle = esbuild.buildSync({
+    entryPoints: [path.join(coreRoot, 'index.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    write: false,
+    external: ['cmu-pronouncing-dictionary', 'wink-lemmatizer'],
+  }).outputFiles[0].text;
+  const coreMod = { exports: {} };
+  vm.runInNewContext(coreBundle, {
+    module: coreMod,
+    exports: coreMod.exports,
+    console,
+    require: (name) => (name === 'cmu-pronouncing-dictionary' ? { dictionary: {} } : require(name)),
+    setTimeout, clearTimeout, Date, Error, URL, URLSearchParams, TextEncoder, TextDecoder,
+  });
+  const realCore = coreMod.exports;
+
+  let sqlJsTouched = false;
+  const fakeSqlJs = {
+    sqlJsVocabDb: {
+      ready: async () => { sqlJsTouched = true; },
+      queryAll: async () => { sqlJsTouched = true; return []; },
+      queryOne: async () => { sqlJsTouched = true; return null; },
+      runWrite: async () => { sqlJsTouched = true; },
+    },
+    flushNotebook: async () => { sqlJsTouched = true; },
+    writeDirect: async () => { sqlJsTouched = true; },
+  };
+
+  // Multi-chunk CC-CEDICT + GCIDE files split right inside lines / <p> tags.
+  const cedictText = '傳統 传统 [chuan2 tong3] /tradition/traditional/\n漢字 汉字 [han4 zi4] /Chinese character/\n';
+  const gcideText = '<p><hw>alpha</hw><pos>n.</pos><def>The first letter.</def></p><p><hw>beta</hw><pos>n.</pos><def>The second letter.</def></p>';
+  const sessions = new Map();
+  const packs = new Map();
+  const entries = [];
+  const calls = [];
+  const native = {
+    hasNativeBridge: () => true,
+    nativeCall: async (method, p = {}) => {
+      calls.push(method);
+      if (method === 'offlineFetchPack') {
+        const sid = 'sess-' + sessions.size;
+        const text = p.format === 'gcide' ? gcideText : cedictText;
+        sessions.set(sid, [text]);
+        return { sessionId: sid, totalBytes: Buffer.byteLength(text, 'utf8'), files: [{ index: 0, size: Buffer.byteLength(text, 'utf8') }] };
+      }
+      if (method === 'offlineReadChunk') {
+        const text = sessions.get(p.sessionId)[p.fileIndex];
+        // Force tiny 21-char slices so lines and <p> tags always split across chunks.
+        const start = p.offset || 0;
+        const end = Math.min(text.length, start + 21);
+        return { text: text.slice(start, end), nextOffset: end, eof: end >= text.length };
+      }
+      if (method === 'offlineCloseSession') {
+        sessions.delete(p.sessionId);
+        return { ok: true };
+      }
+      if (method === 'offlineBeginPack') {
+        for (let i = entries.length - 1; i >= 0; i--) {
+          if (!packs.has(entries[i].pack_id) || entries[i].pack_id === p.id) entries.splice(i, 1);
+        }
+        packs.delete(p.id);
+        return { ok: true };
+      }
+      if (method === 'offlineInsertBatch') {
+        for (const r of p.rows) {
+          entries.push({ headword: r[0], language: r[1], pos: r[2], definition: r[3], pack_id: p.packId, extra: r[4] });
+        }
+        return { ok: true, count: p.rows.length };
+      }
+      if (method === 'offlineFinishPack') {
+        packs.set(p.id, { id: p.id, name: p.name, language: p.language, source: p.source, entry_count: p.count, created_at: Date.now() });
+        return { ok: true };
+      }
+      if (method === 'offlineAbortPack') {
+        for (let i = entries.length - 1; i >= 0; i--) if (entries[i].pack_id === p.packId) entries.splice(i, 1);
+        packs.delete(p.packId);
+        return { ok: true };
+      }
+      if (method === 'offlineListPacks') return { packs: [...packs.values()] };
+      if (method === 'offlineLookup') {
+        const forms = new Set((p.forms || []).map((f) => f.toLowerCase()));
+        const hits = entries
+          .filter((e) => forms.has(e.headword.toLowerCase()) && (!p.language || e.language === p.language))
+          .map((e) => ({ ...e, pack_name: packs.get(e.pack_id)?.name }));
+        return { rows: hits.slice(0, p.limit || 20) };
+      }
+      if (method === 'offlinePackBytes') {
+        const bytes = entries.filter((e) => e.pack_id === p.packId).reduce((n, e) => n + e.headword.length + e.definition.length, 0);
+        return { bytes };
+      }
+      if (method === 'offlineRemovePack') {
+        for (let i = entries.length - 1; i >= 0; i--) if (entries[i].pack_id === p.packId) entries.splice(i, 1);
+        packs.delete(p.packId);
+        return { ok: true };
+      }
+      throw new Error('Unknown method ' + method);
+    },
+  };
+  const offline = load('platform/offline.ts', {
+    '@phevere/core': realCore,
+    './native': native,
+    './prefs': { loadPrefs: () => ({ sources: {} }) },
+    './sqljs-vocab-db': fakeSqlJs,
+  }, { setTimeout, clearTimeout });
+
+  // Concurrent installs must serialize cleanly so beginPack's orphan sweep never deletes another install's rows.
+  const [zhRes, enRes] = await Promise.all([
+    offline.downloadCatalogPack('cc-cedict'),
+    offline.downloadCatalogPack('webster-1913'),
+  ]);
+  assert.equal(zhRes.count, 4, 'CC-CEDICT emits simplified + traditional rows across chunk splits');
+  assert.equal(enRes.count, 2, 'GCIDE parses both <p> entries cleanly across 21-char chunk splits');
+  assert.equal(sessions.size, 0, 'native download sessions are cleaned up after import');
+  assert.equal(sqlJsTouched, false, 'native offline import never touches sqlJsVocabDb');
+
+  // Lookups, storage bytes, and removal operate entirely through native offline DB.
+  const hits = await offline.lookupOfflineHits('传统', 'zh', 10);
+  assert.equal(hits.length, 1);
+  assert.match(hits[0].definition, /tradition/);
+  const gcideHits = await offline.lookupOfflineHits('beta', 'en', 10);
+  assert.equal(gcideHits.length, 1);
+  assert.match(gcideHits[0].definition, /second letter/);
+  assert.ok((await offline.packStorageBytes('cc-cedict')) > 0);
+  await offline.removePack('webster-1913');
+  assert.equal((await offline.lookupOfflineHits('beta', 'en', 10)).length, 0);
+  assert.equal(sqlJsTouched, false, 'native lookup/status/remove never touches sqlJsVocabDb');
+}
+
 (async () => {
   noNativeBrowserDialogs();
   await require('./test-notebook-csv')();
@@ -1412,6 +1554,7 @@ function noNativeBrowserDialogs() {
   await recentLookupDeletion();
   await audioFallback();
   await incomingAndOfflineRegressions();
+  await nativeOfflineStreaming();
   await interactiveUiAndStateRegressions();
   viewsSettingsAndNativeContractChecks();
   // IPA chips: only mnemonics in eSpeak's English table, and one stressed vowel.

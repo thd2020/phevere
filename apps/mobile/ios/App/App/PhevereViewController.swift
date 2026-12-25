@@ -83,6 +83,13 @@ private enum NotebookStore {
     }
   }
 
+  static func ensureOfflineMigrated(_ done: @escaping () -> Void) {
+    queue.async {
+      OfflineDb.shared.migrateFromNotebookIfNeeded(notebookUrl: fileURL)
+      done()
+    }
+  }
+
   static func read(_ done: @escaping (Result<[String: Any], Error>) -> Void) {
     queue.async {
       let url = fileURL
@@ -91,6 +98,7 @@ private enum NotebookStore {
         done(.success(["b64": NSNull(), "version": v]))
         return
       }
+      OfflineDb.shared.migrateFromNotebookIfNeeded(notebookUrl: url)
       do {
         let data = try Data(contentsOf: url)
         done(.success(["b64": data.base64EncodedString(), "version": v]))
@@ -342,6 +350,34 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
     case "notebookFlushed":
       resolve(id, ["ok": true])
       completePendingClose()
+    case "offlineLookup":
+      NotebookStore.ensureOfflineMigrated {
+        OfflineDb.shared.lookup(params) { [weak self] r in self?.finishResult(id, r) }
+      }
+    case "offlineListPacks":
+      NotebookStore.ensureOfflineMigrated {
+        OfflineDb.shared.listPacks { [weak self] r in self?.finishResult(id, r) }
+      }
+    case "offlinePackBytes":
+      OfflineDb.shared.packBytes(params["packId"] as? String ?? "") { [weak self] r in self?.finishResult(id, r) }
+    case "offlineRemovePack":
+      OfflineDb.shared.removePack(params["packId"] as? String ?? "") { [weak self] r in self?.finishResult(id, r) }
+    case "offlineBeginPack":
+      OfflineDb.shared.beginPack(params["id"] as? String ?? "") { [weak self] r in self?.finishResult(id, r) }
+    case "offlineInsertBatch":
+      let packId = params["packId"] as? String ?? ""
+      let rows = params["rows"] as? [[Any]] ?? []
+      OfflineDb.shared.insertBatch(packId: packId, rows: rows) { [weak self] r in self?.finishResult(id, r) }
+    case "offlineFinishPack":
+      OfflineDb.shared.finishPack(
+        id: params["id"] as? String ?? "",
+        name: params["name"] as? String ?? "",
+        language: params["language"] as? String ?? "",
+        source: params["source"] as? String,
+        count: (params["count"] as? NSNumber)?.intValue ?? 0
+      ) { [weak self] r in self?.finishResult(id, r) }
+    case "offlineAbortPack":
+      OfflineDb.shared.abortPack(params["packId"] as? String ?? "") { [weak self] r in self?.finishResult(id, r) }
     case "getPendingText":
       pageReady = true
       if (!stripMode) {
@@ -952,6 +988,13 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
 
   private func fail(_ id: String?, _ msg: String) {
     resolve(id, ["error": msg])
+  }
+
+  private func finishResult(_ id: String, _ result: Result<[String: Any], Error>) {
+    switch result {
+    case .success(let obj): resolve(id, obj)
+    case .failure(let err): fail(id, err.localizedDescription)
+    }
   }
 
   private static func jsonString(_ s: String) -> String {

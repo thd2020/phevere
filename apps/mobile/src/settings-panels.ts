@@ -337,7 +337,7 @@ function offlinePanel(packs: CatalogStatus[], packMsg: string, lib: LibraryState
   const open = lib.inspecting ? views.find((p) => p.id === lib.inspecting) : undefined;
   const details: PackDetails = {
     ...(open ? lib.packDetails.get(open.id) : {}),
-    storedAt: platform === 'web' ? t('mobile.offline.storedInBrowser') : t('mobile.offline.storedInApp', { file: 'phevere.sqlite' }),
+    storedAt: platform === 'web' ? t('mobile.offline.storedInBrowser') : t('mobile.offline.storedInApp', { file: 'offline.sqlite' }),
   };
   const progress = lib.packProgress;
   return `

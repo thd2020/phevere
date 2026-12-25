@@ -1,5 +1,7 @@
 # Phevere on Android and iOS
 
+2026-12-26: Offline dictionary packs on Android and iOS now live in a dedicated on-disk `offline.sqlite` database streamed in small batches instead of inside the in-memory `phevere.sqlite` notebook, preventing out-of-memory crashes when installing multiple large packs or launching the app; existing packs inside `phevere.sqlite` are migrated and compacted automatically on startup without losing saved words.
+
 2026-12-25: Settings → Offline downloads and removals now confirm through the app's own dialog (fixing taps doing nothing on Android and iOS) and flush to disk before reporting completion; recent lookups now have a per-word remove button and Clear history with Undo.
 
 2026-12-24: Android release APKs now carry v1, v2, and v3 signatures with the same release certificate (upgrades stay in place), fixing installers such as vivo OriginOS that reject v2-only APKs as missing a developer certificate.
@@ -39,7 +41,7 @@
 | Camera OCR | Camera or photo opens **Scan**: the image stays on screen with its text in place, selectable and editable. Select a word to look it up under the picture; **Text** shows the text alone, **Translate** paints each paragraph's translation over the picture in the Translation language (the menu beside it changes the language), **Copy all** copies it in reading order, **Save image** saves the picture with your edits or translation. |
 | Wikipedia | Same hits as desktop. One hit (or an exact title) opens the article in the lookup pane. In-article links stay in the pane; Back walks the pages you opened, then the hit list. Open in browser is on the reader bar. |
 
-Lookups use **native HTTP** (OkHttp / URLSession), not WebView `fetch`, so dictionary APIs are not blocked by CORS. `npm run mobile:dev` proxies Etymonline and Youdao so the Chrome preview can show more than Wiktionary. The notebook is sql.js in `phevere.sqlite` (app files / Documents).
+Lookups use **native HTTP** (OkHttp / URLSession), not WebView `fetch`, so dictionary APIs are not blocked by CORS. `npm run mobile:dev` proxies Etymonline and Youdao so the Chrome preview can show more than Wiktionary. The notebook is sql.js in `phevere.sqlite` (app files / Documents), while offline dictionary packs live separately in native on-disk `offline.sqlite` (`no_backup` on Android, `Application Support/offline` excluded from iCloud backup on iOS) so large dictionaries never inflate WebView memory or notebook snapshots.
 
 On Android the app and its pop-up over another app are separate pages, and each keeps its own copy of the notebook in memory. Since 2026-11-06 the file has one owner, `Notebook.java`, which keeps a version number for it. A page writes with the version it last read; a write from an older copy is refused, and that page reloads the file, runs its unsaved statements again and writes. Every write is announced to the other open pages (`window.__pvNotebookChanged`), which reload and repaint My words. A pop-up that is closing asks its page to finish writing first (`NotebookClose.java`), and a sync reads the newest file before it runs. Before this, a word saved in the pop-up did not show in an open app, and the app's next save wrote it out of the file.
 

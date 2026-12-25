@@ -6,7 +6,6 @@ import android.webkit.WebView;
 
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -54,14 +53,21 @@ final class Notebook {
     File f = new File(ctx.getFilesDir(), FILE);
     JSONObject out = new JSONObject().put("version", version);
     if (!f.exists()) return out.put("b64", JSONObject.NULL);
-    // No size cap: a notebook with dictionary packs passes the bridge's 24 MB limit for other
-    // files, and a page that cannot read the file must not start an empty notebook over it.
+    // Migrate any legacy offline dictionary packs out of phevere.sqlite on disk first, so a
+    // previously bloated notebook shrinks back to ~100 KB before we allocate a byte[] for it.
+    OfflineDb.migrateFromNotebookIfNeeded(ctx, f);
+    long len = f.length();
+    if (len <= 0) return out.put("b64", JSONObject.NULL);
+    if (len > Integer.MAX_VALUE - 8) throw new IOException("Notebook file too large");
+    byte[] bytes = new byte[(int) len];
     try (FileInputStream in = new FileInputStream(f)) {
-      ByteArrayOutputStream bos = new ByteArrayOutputStream((int) Math.min(f.length(), Integer.MAX_VALUE - 8));
-      byte[] buf = new byte[1 << 16];
-      int n;
-      while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-      return out.put("b64", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP));
+      int offset = 0;
+      while (offset < bytes.length) {
+        int n = in.read(bytes, offset, bytes.length - offset);
+        if (n < 0) break;
+        offset += n;
+      }
+      return out.put("b64", Base64.encodeToString(bytes, 0, offset, Base64.NO_WRAP));
     }
   }
 

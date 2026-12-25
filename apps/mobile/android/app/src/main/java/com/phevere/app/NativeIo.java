@@ -33,16 +33,30 @@ final class NativeIo {
 
   private NativeIo() {}
 
+  /** Shared connection-pooled client with caller-specified per-call timeout. */
+  static OkHttpClient client(int timeoutMs) {
+    return SHARED.newBuilder()
+        .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+        .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+        .callTimeout(timeoutMs + 2000L, TimeUnit.MILLISECONDS)
+        .build();
+  }
+
+  /** Streaming client with stall timeouts but no total wall-clock cap (for multi-MB archives). */
+  static OkHttpClient streamingClient(int readTimeoutMs) {
+    return SHARED.newBuilder()
+        .connectTimeout(30_000L, TimeUnit.MILLISECONDS)
+        .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+        .callTimeout(0L, TimeUnit.MILLISECONDS)
+        .build();
+  }
+
   static JSONObject http(JSONObject p) throws Exception {
     String url = p.getString("url");
     String method = p.optString("method", "GET");
     int timeout = p.optInt("timeoutMs", 8000);
     String as = p.optString("responseType", "text");
-    OkHttpClient client = SHARED.newBuilder()
-        .connectTimeout(timeout, TimeUnit.MILLISECONDS)
-        .readTimeout(timeout, TimeUnit.MILLISECONDS)
-        .callTimeout(timeout + 2000L, TimeUnit.MILLISECONDS)
-        .build();
+    OkHttpClient client = client(timeout);
     Request.Builder b = new Request.Builder().url(url);
     JSONObject headers = p.optJSONObject("headers");
     // Header names are case-insensitive; fetch() callers send them lowercased.
