@@ -2,6 +2,7 @@ import {
   catalogFor,
   dictionaryService,
   extractTar,
+  getCatalogItem,
   getHttp,
   isXz,
   KengdicCollector,
@@ -18,6 +19,7 @@ import {
   t,
 } from '@phevere/core';
 import type { Database } from 'sql.js';
+import { loadPrefs } from './prefs';
 import { flushNotebook, sqlJsVocabDb, writeDirect } from './sqljs-vocab-db';
 
 export type { OfflineCatalogItem };
@@ -273,14 +275,107 @@ export async function downloadCatalogPack(
   return importTextPack(item, joined, progress);
 }
 
+const ISO3_TO_1: Record<string, string> = {
+  eng: 'en',
+  zho: 'zh',
+  cmn: 'zh',
+  jpn: 'ja',
+  kor: 'ko',
+  deu: 'de',
+  fra: 'fr',
+  fre: 'fr',
+  spa: 'es',
+  ita: 'it',
+  por: 'pt',
+  rus: 'ru',
+  ukr: 'uk',
+  nld: 'nl',
+  dut: 'nl',
+  pol: 'pl',
+  ces: 'cs',
+  cze: 'cs',
+  swe: 'sv',
+  dan: 'da',
+  nob: 'nb',
+  nor: 'no',
+  fin: 'fi',
+  hun: 'hu',
+  ell: 'el',
+  gre: 'el',
+  tur: 'tr',
+  ara: 'ar',
+  heb: 'he',
+  fas: 'fa',
+  per: 'fa',
+  hin: 'hi',
+  tha: 'th',
+  vie: 'vi',
+  ind: 'id',
+  cat: 'ca',
+  ron: 'ro',
+  rum: 'ro',
+  hrv: 'hr',
+  lat: 'la',
+  epo: 'eo',
+};
+
+function teiSourceLanguage(pair: string | undefined, text: string): string {
+  if (pair) {
+    const src3 = pair.split('-')[0];
+    if (ISO3_TO_1[src3]) return ISO3_TO_1[src3];
+  }
+  const header = text.slice(0, 4096);
+  const xmlLang =
+    header.match(/<text\b[^>]*\bxml:lang=["']([a-z]{2,3})(?:-[a-z0-9]+)?["']/i)?.[1] ||
+    header.match(/<language\b[^>]*\bident=["']([a-z]{2,3})(?:-[a-z0-9]+)?["']/i)?.[1] ||
+    header.match(/<orth\b[^>]*\bxml:lang=["']([a-z]{2,3})(?:-[a-z0-9]+)?["']/i)?.[1];
+  if (xmlLang) {
+    const lower = xmlLang.toLowerCase();
+    return ISO3_TO_1[lower] || (lower.length === 2 ? lower : 'en');
+  }
+  if (pair) return pair.split('-')[0];
+  return 'en';
+}
+
+function teiPackTitle(name: string, pair: string | undefined, text: string): string {
+  const rawTitle = text.slice(0, 4096).match(/<title\b[^>]*>([^<]{2,80})<\/title>/i)?.[1]?.replace(/\s+/g, ' ').trim();
+  if (rawTitle) return rawTitle;
+  if (pair) return `FreeDict ${pair}`;
+  const stem = name.replace(/^.*[\\/]/, '').replace(/\.tei$/i, '').trim();
+  return stem || 'Imported TEI';
+}
+
 /** Which catalog pack a picked file belongs to, by its name and first bytes. */
-function packForFile(name: string, text: string, kind?: 'cedict'): OfflineCatalogItem {
+export function packForFile(name: string, text: string, kind?: 'cedict'): OfflineCatalogItem {
   const lower = name.toLowerCase();
   const byId = (id: string) => OFFLINE_CATALOG.find((c) => c.id === id)!;
   if (kind === 'cedict' || lower.includes('cedict') || /\.u8$/.test(lower)) return byId('cc-cedict');
   if (lower.endsWith('.tei')) {
-    const pair = (lower.match(/([a-z]{3}-[a-z]{3})\.tei$/) || [])[1];
-    return OFFLINE_CATALOG.find((c) => c.id === `freedict-${pair}`) || byId('freedict-eng-zho');
+    const pair = (lower.match(/(?:^|[^a-z])([a-z]{3}-[a-z]{3})(?:[^a-z]|$)/) || [])[1];
+    if (pair) {
+      const hit = OFFLINE_CATALOG.find((c) => c.id === `freedict-${pair}`) || getCatalogItem?.(`freedict-${pair}`);
+      if (hit) return hit;
+    }
+    const stem =
+      lower
+        .replace(/^.*[\\/]/, '')
+        .replace(/\.tei$/i, '')
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'custom';
+    return {
+      id: pair ? `freedict-${pair}` : `import-tei-${stem}`,
+      name: teiPackTitle(name, pair, text),
+      language: teiSourceLanguage(pair, text),
+      license: '',
+      sizeHint: '',
+      consent: '',
+      urls: [],
+      format: 'freedict-tei',
+      archive: 'plain',
+      platforms: ['phone'],
+      description: '',
+      homepage: '',
+    };
   }
   if (lower.endsWith('.json') && text.includes('"words"')) return byId('jmdict-eng-common');
   if (lower.endsWith('.tsv') || lower.includes('kengdic')) return byId('kengdic');
@@ -298,10 +393,29 @@ export async function importUserFile(
 }
 
 /** Tells lookups which packs are installed, so a word cached before a pack arrived is looked up again. */
-export async function markInstalledPacksOnCore(): Promise<void> {
+export async function markInstalledPacksOnCore(sourcePrefs?: Record<string, boolean>): Promise<void> {
   const list = await listCatalogStatus();
-  dictionaryService.setOfflinePacks(list.filter((p) => p.installed).map((p) => p.id));
-  for (const pack of list.filter((p) => p.installed)) {
-    dictionaryService.markOfflinePackAvailable(pack.id === 'cc-cedict' ? 'CC-CEDICT' : pack.name, true);
+  let prefSources = sourcePrefs;
+  if (!prefSources) {
+    try {
+      prefSources = loadPrefs().sources;
+    } catch {
+      prefSources = {};
+    }
+  }
+  const installedRows = await sqlJsVocabDb.queryAll(`SELECT id FROM offline_packs`).catch(() => []);
+  const installedIds = installedRows.length
+    ? installedRows.map((r) => String(r.id)).filter(Boolean)
+    : list.filter((p) => p.installed).map((p) => p.id);
+  dictionaryService.setOfflinePacks(installedIds);
+  for (const pack of list) {
+    const sourceName = pack.id === 'cc-cedict' ? 'CC-CEDICT' : pack.name;
+    if (pack.installed) {
+      dictionaryService.markOfflinePackAvailable(sourceName, prefSources[sourceName] !== false);
+    } else {
+      dictionaryService.setSourceEnabled?.(sourceName, false);
+      const src = dictionaryService.getSourceStats?.()?.sources?.find((s) => s.name === sourceName);
+      if (src) src.isAvailable = false;
+    }
   }
 }

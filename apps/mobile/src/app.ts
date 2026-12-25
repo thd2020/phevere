@@ -260,6 +260,7 @@ let voice: VoiceStatus | null = null;
 let voiceTimer: number | null = null;
 let lexiconPos = '';
 let lexiconWord = '';
+let paintedLexiconWord = '';
 let etymologySource = '';
 let posJumpLock = false;
 let posJumpTimer: number | null = null;
@@ -374,6 +375,7 @@ const nbState = {
 /** Every word, for Review and the Words views; refreshNotebook keeps it equal to the list. */
 let reviewPool: VocabEntry[] = [];
 let grading = false;
+let reviewStarting = false;
 /* Learn: Today or Progress, and the answer history Progress draws from (null until loaded). */
 const LEARN_PAGE_KEY = 'phevere.learnPage';
 let learnPage: LearnPage = readStore(LEARN_PAGE_KEY) === 'progress' ? 'progress' : 'today';
@@ -745,12 +747,13 @@ let navMove: 'quiet' | 'trail' | null = null;
  */
 let barTab: Tab | null = null;
 
-/** "ob-" and "ob" are two pages: the marks of a word part stay in the key. */
+/** "ob-" and "ob", "can't" and "cant", and "ice cream" and "icecream" stay distinct pages. */
 function foldQuery(v: string): string {
-  const target = v.trim();
-  const lead = /^[*-]/.test(target) ? target[0] : '';
-  const trail = target.length > 1 && target.endsWith('-') ? '-' : '';
-  return lead + target.replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase() + trail;
+  return v
+    .trim()
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
 }
 
 function placeNow(): Place {
@@ -908,7 +911,7 @@ function canGoBack(): boolean {
     menuOpen() ||
     accountOpen ||
     !!langMenu ||
-    !!document.querySelector('dialog[open], form.search .suggest')
+    !!document.querySelector('dialog[open], form.search .suggest, .sv-menu:not([hidden])')
   );
 }
 
@@ -934,6 +937,12 @@ function goBack(): boolean {
   if (closeTreeInspector()) return true;
   if (menuOpen()) {
     closeMenu();
+    return true;
+  }
+  const svMenu = document.querySelector<HTMLElement>('.sv-menu:not([hidden])');
+  if (svMenu) {
+    svMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    if (!svMenu.hidden) svMenu.hidden = true;
     return true;
   }
   const sheet = document.querySelector<HTMLDialogElement>('dialog[open]');
@@ -1043,7 +1052,13 @@ function postOsNotify(kind: 'incoming' | 'saved' | 'ocr', title: string, body: s
 async function handleNotifyRoute(route: NotifyRoute | null | undefined): Promise<void> {
   if (!route || typeof route !== 'object') return;
   accountOpen = false;
-  if (route.kind !== 'ocr') scan = null;
+  if (route.kind !== 'ocr' && scan) {
+    scanView?.destroy();
+    scanView = null;
+    scan = null;
+    scanSheet = 'closed';
+    clearScanPick();
+  }
   const word = typeof route.word === 'string' ? route.word.trim() : '';
   switch (route.kind) {
     case 'incoming':
@@ -1279,6 +1294,11 @@ function paintPage(): void {
   const entering = accountSheetEntering;
   accountSheetEntering = false;
   const settingsTabsScroll = document.querySelector<HTMLElement>('.settings-tabs')?.scrollLeft ?? 0;
+  const prevLexPanel = document.querySelector<HTMLElement>('.lexicon-pos-panel');
+  const prevLexScroll =
+    prevLexPanel && tab === 'lookup' && resultTab === 'lexicon' && !!lexiconWord && lexiconWord === paintedLexiconWord
+      ? prevLexPanel.scrollTop
+      : null;
   const prevWikiFrame = document.getElementById('wiki-frame') as HTMLIFrameElement | null;
   if (prevWikiFrame && wikiArticle?.url) {
     try {
@@ -1348,7 +1368,8 @@ function paintPage(): void {
     deleteInput.focus();
     if (typeof deleteCaret === 'number') deleteInput.setSelectionRange(deleteCaret, deleteCaret);
   }
-  bindLexiconPane();
+  paintedLexiconWord = lexiconFill ? lexiconWord : '';
+  bindLexiconPane(prevLexScroll);
   showSenseFigures();
   bindWikiReader();
   bindMockBar();
@@ -1506,8 +1527,19 @@ function focusReview(page: HTMLElement): void {
   armCountdown(nbState.review, learnPrefs.countdown, () => tab === 'learn' && learnPage === 'today', () => paint());
   // A new question starts with its progress bar and instruction below the sticky app bar.
   revealQuestion(page, document.querySelector('.top'));
-  // After an answer, bring Continue into view with the verdict and the word above it.
-  page.querySelector<HTMLElement>('.nbv-quiz__grade')?.scrollIntoView({ block: 'nearest' });
+  // After an answer, keep Continue (and the grade line below it) clear of the top and bottom bars.
+  const actions = page.querySelector<HTMLElement>('.nbv-quiz__actions');
+  if (actions) {
+    const topEdge = document.querySelector('.top')?.getBoundingClientRect().bottom ?? 0;
+    const navEl = document.querySelector('.nav');
+    const bottomEdge = navEl ? navEl.getBoundingClientRect().top : window.innerHeight;
+    const r = actions.getBoundingClientRect();
+    if (r.top < topEdge + 8 || r.bottom > bottomEdge - 8) {
+      actions.scrollIntoView({ block: 'center' });
+    }
+  } else {
+    page.querySelector<HTMLElement>('.nbv-quiz__grade')?.scrollIntoView({ block: 'nearest' });
+  }
   const listen = page.querySelector<HTMLElement>('[data-autoplay]');
   const key = listen && nbState.review ? `${nbState.review.index}:${listen.dataset.autoplay}` : '';
   if (!listen || key === reviewAutoplayed || !prefs.audioEnabled) return;
@@ -1817,7 +1849,7 @@ async function showNotebookChange(): Promise<void> {
   }
   const shown = result;
   if (shown) {
-    const now = await findByLemma(saveLemma(shown)).catch(() => saved);
+    const now = await findByLemma(saveLemma(shown), shown.detectedLanguage).catch(() => saved);
     // A newer lookup finds its own saved state.
     if (result === shown) {
       const changed = (now?.id || null) !== (saved?.id || null);
@@ -1831,7 +1863,7 @@ async function showNotebookChange(): Promise<void> {
 async function refreshPacks(): Promise<void> {
   try {
     packs = await listCatalogStatus();
-    await markInstalledPacksOnCore();
+    await markInstalledPacksOnCore(prefs.sources);
   } catch {
     packs = [];
   }
@@ -1875,6 +1907,7 @@ async function lookup(raw: string, fromHist = false, keepTab?: ResultTab, lang?:
     warmPictureHost();
   }
   const enabled = dictionaryService.getEnabledSources();
+  const readingWikiArticle = () => tab === 'lookup' && resultTab === 'wikipedia' && !!wikiArticle;
   let settled = false;
   let refreshedSavedGen = false;
   try {
@@ -1887,7 +1920,7 @@ async function lookup(raw: string, fromHist = false, keepTab?: ResultTab, lang?:
         looking = false;
         prefetchClips(partial);
         for (const wake of [...resultWaiters]) wake(partial);
-        paint();
+        if (!readingWikiArticle()) paint();
         // Pictures go in as soon as there are senses to match them to; a later source that
         // changes the sense list is matched again from the same pool, without new requests.
         void loadSenseImages(generation);
@@ -1938,7 +1971,7 @@ async function lookup(raw: string, fromHist = false, keepTab?: ResultTab, lang?:
   } finally {
     if (generation === lookupGeneration) {
       looking = false;
-      paint();
+      if (!readingWikiArticle()) paint();
     }
   }
 }
@@ -2023,11 +2056,18 @@ function paintScan(page: ScanPage, hit: string): void {
   }
   const sheet = view.querySelector<HTMLElement>('.scan-sheet')!;
   sheet.dataset.state = scanSheet;
+  sheet.classList.toggle('has-lang-sheet', !!langMenu);
   view.dataset.sheet = scanSheet;
   const body = view.querySelector<HTMLElement>('.scan-sheet__body')!;
+  const prevLexPanel = body.querySelector<HTMLElement>('.lexicon-pos-panel');
+  const prevLexScroll =
+    prevLexPanel && scanSheet !== 'closed' && resultTab === 'lexicon' && !!lexiconWord && lexiconWord === paintedLexiconWord
+      ? prevLexPanel.scrollTop
+      : null;
   body.innerHTML = scanSheet === 'closed' ? '' : hit;
   view.querySelector<HTMLElement>('.scan-toast')!.innerHTML = toastHtml();
-  bindLexiconPane();
+  paintedLexiconWord = scanSheet !== 'closed' && resultTab === 'lexicon' && !!result ? lexiconWord : '';
+  bindLexiconPane(prevLexScroll);
   showSenseFigures();
   bindWikiReader();
 }
@@ -2456,7 +2496,8 @@ async function downloadPack(id: string): Promise<void> {
   // Android WebView and iOS WKWebView suppress window.confirm unless a native delegate is wired;
   // use the app's own dialog so the confirmation always opens and works with Back.
   const [title, ...rest] = item.consent.split(/\n\n+/);
-  if ((await askChoice(title, rest.join('\n\n'), [t('common.download'), t('common.cancel')], 0)) !== 0) return;
+  if ((await askChoice(title || item.name, rest.join('\n\n'), [t('common.download'), t('common.cancel')], 0)) !== 0) return;
+  if (lib.packProgress) return;
   packMsg = '';
   lib.packProgress = { id, fraction: null, label: t('mobile.offline.downloading') };
   paint();
@@ -2603,18 +2644,29 @@ function bindPullToRefresh(): void {
     el.style.height = `${pulled}px`;
     el.classList.toggle('is-armed', pulled >= ARM);
   }, { passive: true });
+  const resetPull = () => {
+    startY = null;
+    pulled = 0;
+    const el = indicator();
+    if (el) {
+      el.style.height = '0';
+      el.classList.remove('is-armed');
+    }
+  };
   document.addEventListener('touchend', () => {
     const el = indicator();
     if (startY === null || !el) return;
     startY = null;
     if (pulled < ARM) {
       el.style.height = '0';
+      el.classList.remove('is-armed');
       return;
     }
     el.classList.add('is-loading');
     el.style.height = '48px';
     void refreshNotebook().then(() => paint());
   }, { passive: true });
+  document.addEventListener('touchcancel', resetPull, { passive: true });
 }
 
 /**
@@ -2991,7 +3043,12 @@ function jumpToLexiconPos(pos: string, instant: boolean): void {
   if (!target) return;
   posJumpLock = true;
   const panel = rootEl.querySelector('.lexicon-pos-panel') as HTMLElement | null;
-  if (panel) scrollLexiconTo(panel, target, instant);
+  if (panel && panel.scrollHeight > panel.clientHeight + 2) scrollLexiconTo(panel, target, instant);
+  else if (panel && typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ behavior: instant ? 'auto' : 'smooth', block: 'start' });
+  } else if (panel) {
+    scrollLexiconTo(panel, target, instant);
+  }
   if (posJumpTimer) window.clearTimeout(posJumpTimer);
   posJumpTimer = window.setTimeout(() => {
     posJumpLock = false;
@@ -3011,15 +3068,22 @@ function onLexiconPosScroll(): void {
   if (posJumpLock) return;
   const rootEl = document.querySelector('.lexicon-block--senses');
   if (!rootEl) return;
-  const panel = rootEl.querySelector('.lexicon-pos-panel');
-  const marker = (panel?.getBoundingClientRect().top || 0) + 20;
-  const nodes = rootEl.querySelectorAll('.lexicon-pos-panel [data-pos]');
-  let pos = nodes.length ? (nodes[0] as HTMLElement).getAttribute('data-pos') || '' : '';
-  nodes.forEach((g) => {
-    if ((g as HTMLElement).getBoundingClientRect().top <= marker + 36) {
-      pos = (g as HTMLElement).getAttribute('data-pos') || pos;
-    }
-  });
+  const panel = rootEl.querySelector<HTMLElement>('.lexicon-pos-panel');
+  const nodes = rootEl.querySelectorAll<HTMLElement>('.lexicon-pos-panel [data-pos]');
+  if (!nodes.length) return;
+  let pos = nodes[0].getAttribute('data-pos') || '';
+  const scrollable = !!panel && panel.scrollHeight > panel.clientHeight + 2;
+  const atBottom = scrollable && panel!.scrollTop + panel!.clientHeight >= panel!.scrollHeight - 2;
+  if (atBottom) {
+    pos = nodes[nodes.length - 1].getAttribute('data-pos') || pos;
+  } else {
+    const marker = (panel?.getBoundingClientRect().top || 0) + 20;
+    nodes.forEach((g) => {
+      if (g.getBoundingClientRect().top <= marker + 36) {
+        pos = g.getAttribute('data-pos') || pos;
+      }
+    });
+  }
   if (pos === lexiconPos) return;
   lexiconPos = pos;
   highlightLexiconPosTab(pos);
@@ -3039,10 +3103,15 @@ function sizeLexiconPane(): void {
   layout.style.height = `${Math.max(160, bottom - layout.getBoundingClientRect().top - 16)}px`;
 }
 
-function bindLexiconPane(): void {
+function bindLexiconPane(restoreScroll: number | null = null): void {
   sizeLexiconPane();
-  document.querySelector('.lexicon-pos-panel')?.addEventListener('scroll', scheduleLexiconPosScroll, { passive: true });
-  if (lexiconPos) {
+  const panel = document.querySelector<HTMLElement>('.lexicon-pos-panel');
+  panel?.addEventListener('scroll', scheduleLexiconPosScroll, { passive: true });
+  if (panel && restoreScroll !== null) {
+    panel.scrollTop = restoreScroll;
+    if (lexiconPos) highlightLexiconPosTab(lexiconPos);
+    onLexiconPosScroll();
+  } else if (lexiconPos) {
     highlightLexiconPosTab(lexiconPos);
     jumpToLexiconPos(lexiconPos, true);
   }
@@ -3356,10 +3425,13 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       await pulseSpeak(target, speakText(target.dataset.text || '', prefs, target.dataset.lang));
       return;
     case 'swap': {
-      const from = prefs.sourceLang;
+      const shown = result;
+      const detected = shown?.detectedLanguage && shown.detectedLanguage !== 'auto' ? shown.detectedLanguage : '';
+      const from = prefs.sourceLang === 'auto' ? detected : prefs.sourceLang;
       const to = prefs.targetLang;
-      if (to !== 'auto') prefs.sourceLang = to;
-      if (from !== 'auto') prefs.targetLang = from;
+      if (!from || from === 'auto' || !to || to === 'auto' || from === to) return;
+      prefs.sourceLang = to;
+      prefs.targetLang = from;
       persistPrefs();
       if (query) await lookup(query, true, 'translation');
       else paint();
@@ -3646,7 +3718,10 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
           }).catch(() => null);
           if (res) payload = vocabPayloadFromResult(res, lemma);
         }
-        await saveBookWord(lemma, payload);
+        const entry = await saveBookWord(lemma, payload);
+        if (result && saveLemma(result).toLowerCase() === lemma.toLowerCase()) {
+          saved = (await findByLemma(saveLemma(result), result.detectedLanguage).catch(() => null)) || entry;
+        }
         toast(t('mobile.toast.savedToMyWords'));
       } catch (err) {
         toast(t('mobile.toast.couldNotSave', { error: err instanceof Error ? err.message : String(err) }));
@@ -3711,27 +3786,42 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       paint();
       return;
     case 'learn-more': {
-      // Past today's plan: more new words, or reviews before they are due, from the list in Learn.
-      const pool = wordsState.ctx ? scopeEntries(wordsState.scope, wordsState.ctx) : reviewPool;
-      const kind = target.dataset.kind === 'ahead' ? 'ahead' : 'new';
-      nbState.review = startExtraRound(pool, kind, Date.now(), Number(target.dataset.count) || extraNewCount(nbState.goal));
-      await Promise.all([prefetchMeanings(true), prefetchExamples(true)]);
-      paint();
+      if (reviewStarting) return;
+      reviewStarting = true;
+      showReviewButtonLoading(target);
+      try {
+        // Past today's plan: more new words, or reviews before they are due, from the list in Learn.
+        const pool = wordsState.ctx ? scopeEntries(wordsState.scope, wordsState.ctx) : reviewPool;
+        const kind = target.dataset.kind === 'ahead' ? 'ahead' : 'new';
+        nbState.review = startExtraRound(pool, kind, Date.now(), Number(target.dataset.count) || extraNewCount(nbState.goal));
+        await Promise.all([prefetchMeanings(true), prefetchExamples(true)]);
+      } finally {
+        reviewStarting = false;
+        paint();
+      }
       return;
     }
     case 'nb-start':
-    case 'nb-round':
-      // A new round plans again from what is due now and from the answers so far.
-      if (target.dataset.act === 'nb-round') {
-        await loadLearner();
-        nbState.review = null;
-        learnViewState();
+    case 'nb-round': {
+      if (reviewStarting) return;
+      reviewStarting = true;
+      showReviewButtonLoading(target);
+      try {
+        // A new round plans again from what is due now and from the answers so far.
+        if (target.dataset.act === 'nb-round') {
+          await loadLearner();
+          nbState.review = null;
+          learnViewState();
+        }
+        // Book words get their meaning looked up before the first question is built.
+        await Promise.all([prefetchMeanings(true), prefetchExamples(true)]);
+        if (nbState.review) nbState.review.started = true;
+      } finally {
+        reviewStarting = false;
+        paint();
       }
-      // Book words get their meaning looked up before the first question is built.
-      await Promise.all([prefetchMeanings(true), prefetchExamples(true)]);
-      if (nbState.review) nbState.review.started = true;
-      paint();
       return;
+    }
     case 'nb-reveal':
       if (nbState.review) nbState.review.revealed = true;
       paint();
@@ -3794,6 +3884,7 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       if (target.dataset.id) {
         await removeVocab(target.dataset.id);
         expandedVocab.delete(target.dataset.id);
+        if (saved?.id === target.dataset.id) saved = null;
         await refreshNotebook();
         paint();
       }
@@ -3806,7 +3897,8 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       // In place: a repaint would close open disclosures and lose the scroll position.
       target.closest('.sv-src')?.classList.toggle('is-on', on);
       const ledger = target.closest('.sv-ledger');
-      const count = document.querySelector('.sv-sources .sv-head__count');
+      const head = ledger?.previousElementSibling;
+      const count = head?.matches('.sv-head') ? head.querySelector('.sv-head__count') : null;
       if (ledger && count) {
         const all = ledger.querySelectorAll('input[data-act="src"]').length;
         const onCount = ledger.querySelectorAll('input[data-act="src"]:checked').length;
@@ -3985,8 +4077,8 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       const item = packs.find((p) => p.id === id);
       if ((await askChoice(t('mobile.offline.removePackConfirm'), item?.name || '', [t('common.remove'), t('common.cancel')], 1)) !== 0) return;
       await removePack(id);
+      lib.packDetails.delete(id);
       await refreshPacks();
-      if (lib.inspecting === id) lib.packDetails.delete(id);
       paint();
       return;
     }
@@ -4154,7 +4246,7 @@ export async function startApp(): Promise<void> {
   }, { passive: true });
   // Menus, sheets and suggestions open outside paint; the shell hears of them as they appear.
   if (typeof MutationObserver === 'function' && document.body) {
-    new MutationObserver(syncBack).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
+    new MutationObserver(syncBack).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] });
   }
   const hooks = window as unknown as {
     __pvLookupText?: (text: string) => void;
@@ -4197,10 +4289,11 @@ export async function startApp(): Promise<void> {
   void microphoneAvailable().then(onMicrophone);
   watchMicrophone(onMicrophone);
   root.addEventListener('click', onClick);
-  // Enter or Space on a focused word link opens it, as a tap does.
+  // Enter or Space on a focused word link or custom role="button" row activates it, as a tap does.
   root.addEventListener('keydown', (e) => {
     const el = e.target as HTMLElement | null;
-    if ((e.key !== 'Enter' && e.key !== ' ') || !el?.matches?.('[role="link"][data-act]')) return;
+    if ((e.key !== 'Enter' && e.key !== ' ') || !el?.matches?.('[role="link"][data-act], [role="button"][data-act]')) return;
+    if (el.tagName === 'BUTTON' || el.tagName === 'A') return;
     e.preventDefault();
     el.click();
   });
@@ -4351,7 +4444,9 @@ export async function startApp(): Promise<void> {
       return;
     }
     if (document.visibilityState !== 'visible') return;
-    void refreshCapture().then(() => paint());
+    void refreshCapture().then((changed) => {
+      if (changed) paint();
+    });
     if (!stripMode) accountPlatform.syncSoon();
     void phoneUpdates?.resume();
   });
@@ -4379,8 +4474,29 @@ function showUpdateState(s: PhoneUpdateState): void {
   paint();
 }
 
-async function refreshCapture(): Promise<void> {
-  if (!hasNativeBridge()) return;
+function showReviewButtonLoading(btn: HTMLElement): void {
+  if ('disabled' in btn) (btn as HTMLButtonElement).disabled = true;
+  btn.setAttribute?.('aria-busy', 'true');
+  btn.innerHTML = `<span class="md-spinner md-spinner--sm" aria-hidden="true"></span> ${tHtml('common.loading')}`;
+}
+
+function captureSnapshot(): string {
+  return JSON.stringify({
+    platform: capture.platform,
+    canDrawOverlays: !!capture.canDrawOverlays,
+    notificationsGranted: !!capture.notificationsGranted,
+    autoPopup: !!capture.autoPopup,
+    accessibilityOn: !!capture.accessibilityOn,
+    moduleActive: !!capture.moduleActive,
+    moduleFramework: capture.moduleFramework || '',
+    barSlot: capture.barSlot ?? -1,
+    floatingStrip: !!prefs.floatingStrip,
+  });
+}
+
+async function refreshCapture(): Promise<boolean> {
+  if (!hasNativeBridge()) return false;
+  const before = captureSnapshot();
   try {
     const next = await nativeCall<{
       floatingStrip?: boolean;
@@ -4408,6 +4524,7 @@ async function refreshCapture(): Promise<void> {
   } catch {
     capture = { platform: 'android', canDrawOverlays: false };
   }
+  return captureSnapshot() !== before;
 }
 
 async function fillEmptyCards(): Promise<void> {
