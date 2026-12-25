@@ -671,6 +671,62 @@ configureCore({ ...coreConfig, lookupCache: { get: () => null, set: () => {} } }
     assert.ok(stats.entries.includes('term_119_en_5'), 'newest entry retained');
   }
 
+  // Lowercase word ("sufi") whose English entry lives on the capitalised Wiktionary page ("Sufi")
+  // while lowercase "sufi" has only non-English sections (da/fr): English stays first on default
+  // lookup, remains in the language chips after switching to Danish, and self-heals stale cache.
+  {
+    const sufiStore = new Map();
+    sufiStore.set('src-bucket:v3:sufi', {
+      value: {
+        v: 3,
+        sources: {
+          'wiktionary:sufi': {
+            status: 'ok',
+            ts: Date.now(),
+            data: {
+              definitions: [{ partOfSpeech: 'noun', meaning: 'Sufi', source: 'Wiktionary' }],
+              actualLanguage: 'da',
+              languages: [{ code: 'da', name: 'Danish', current: true }, { code: 'fr', name: 'French' }],
+            },
+          },
+        },
+      },
+      savedAt: Date.now(),
+    });
+    configureCore({
+      ...coreConfig,
+      lookupCache: {
+        get: (k) => sufiStore.get(k) || null,
+        set: (k, value, savedAt) => sufiStore.set(k, { value, savedAt }),
+      },
+    });
+    rest.sufi = {
+      da: [{ partOfSpeech: 'Noun', language: 'Danish', definitions: [{ definition: 'Sufi' }] }],
+      fr: [{ partOfSpeech: 'Noun', language: 'French', definitions: [{ definition: 'alternative spelling of soufi' }] }],
+    };
+    rest.Sufi = {
+      en: [{ partOfSpeech: 'Noun', language: 'English', definitions: [{ definition: 'A practitioner of Sufism.' }] }],
+    };
+    const sufiSvc = new DictionaryService();
+    const sufiEn = await sufiSvc.lookup('sufi', 'zh');
+    assert.equal(sufiEn.detectedLanguage, 'en', 'sufi opens English from capitalised Sufi even after stale cache');
+    assert.ok(sufiEn.definitions.some((d) => /practitioner of Sufism/i.test(d.meaning)), 'sufi shows English sense');
+    assert.deepEqual(plain((sufiEn.languages || []).map((l) => l.code)), ['en', 'da', 'fr'], 'sufi keeps English + foreign badges');
+    const sufiDa = await sufiSvc.lookup('sufi', 'zh', undefined, { sourceLanguage: 'da' });
+    assert.equal(sufiDa.detectedLanguage, 'da', 'switching sufi to Danish opens Danish');
+    assert.deepEqual(plain((sufiDa.languages || []).map((l) => l.code)), ['en', 'da', 'fr'], 'English badge stays available after switching to Danish');
+    // A foreign word ("maison") whose capitalised page only has an English Proper noun surname must stay French.
+    rest.maison = {
+      fr: [{ partOfSpeech: 'Noun', language: 'French', definitions: [{ definition: 'house' }] }],
+    };
+    rest.Maison = {
+      en: [{ partOfSpeech: 'Proper noun', language: 'English', definitions: [{ definition: 'A surname.' }] }],
+    };
+    const maisonRes = await sufiSvc.lookup('maison', 'zh');
+    assert.equal(maisonRes.detectedLanguage, 'fr', 'maison stays French and ignores Proper-noun-only English surname');
+    assert.ok(!(maisonRes.languages || []).some((l) => l.code === 'en'), 'maison does not add spurious English badge');
+  }
+
   // Built-in offline Easter egg for "phevere" regardless of letter case.
   configureCore({
     ...coreConfig,

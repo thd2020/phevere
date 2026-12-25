@@ -1852,6 +1852,7 @@ export class DictionaryService extends BaseService {
     useful: (data: T) => boolean,
     bucketWord?: string,
     onMiss?: () => void,
+    fresh?: (data: T) => boolean,
   ): Promise<{ type: string; data?: T; error?: unknown; status: 'ok' | 'empty' | 'fail' | 'skip'; fromCache?: boolean }> {
     const bKey = this.sourceBucketKey(bucketWord || word);
     const key = this.sourceEntryKey(source, word);
@@ -1859,7 +1860,7 @@ export class DictionaryService extends BaseService {
     const now = Date.now();
     const hit = bucket.sources[key];
     if (hit) {
-      if (hit.status === 'ok' && now - hit.ts < PERSISTED_CACHE_TTL_MS) {
+      if (hit.status === 'ok' && now - hit.ts < PERSISTED_CACHE_TTL_MS && (!fresh || fresh(hit.data as T))) {
         return { type: source, data: hit.data as T, status: 'ok', fromCache: true };
       }
       if (hit.status === 'empty' && now - hit.ts < this.sourceEmptyTtlMs) {
@@ -2361,6 +2362,16 @@ export class DictionaryService extends BaseService {
             || !!(data.wordFamily && data.wordFamily.length),
           bucketWord,
           markMiss,
+          // Self-heal pre-fix cached entries for lowercase words that fell back to a foreign
+          // language without checking the capitalised Wiktionary page (e.g. "sufi" -> "Sufi").
+          (data) => {
+            if (isCapitalised(wikiWord) || !/^\p{Ll}/u.test(wikiWord)) return true;
+            if (data.capChecked) return true;
+            if (data.actualLanguage && data.actualLanguage !== 'en' && !(data.languages || []).some((l) => l.code === 'en')) {
+              return false;
+            }
+            return true;
+          },
         ).then((r) => ({ ...r, type: 'wiktionary' })),
       ), WIKTIONARY);
       primaryPromises.push(wiktP);
@@ -3604,6 +3615,7 @@ export class DictionaryService extends BaseService {
     headGrammar?: Record<string, string[]>;
     languages?: EntryLanguage[];
     actualLanguage?: string;
+    capChecked?: boolean;
     _noCache?: boolean;
   }> {
     const term = language === 'en' ? foldLatinHeadword(text) : text.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
@@ -3650,6 +3662,29 @@ export class DictionaryService extends BaseService {
         if (!response && (language === 'en' || language === 'de') && capitalised !== term) {
           response = await this.wiktionaryDefinitions(capitalised);
           if (response) wikiPageTitle = capitalised;
+        } else if (response && capitalised !== term && /^\p{Ll}/u.test(term)) {
+          // A lowercase Wiktionary page may exist only in foreign languages (e.g. "sufi" has
+          // da/fr/it/mt/sw) while English lives on the capitalised title ("Sufi": Noun, Adjective).
+          // Merge the capitalised English section when it carries common English senses (not just
+          // a surname/proper noun like "Maison") — including when viewing another language tab or
+          // after a stale foreign-only cache so the English chip stays in the row.
+          const hasReal = (page: any, code: string) =>
+            sectionSenses(page, code).some((d) => !isCitationGloss(String(d.definition || '')));
+          const wantEn = !hasReal(response, 'en') && (language === 'en' || preferEnglish || chosen || /^[a-z][a-z'-]*$/.test(term));
+          const wantDe = language === 'de' && !hasReal(response, 'de');
+          if (wantEn || wantDe) {
+            const cap = await this.wiktionaryDefinitions(capitalised);
+            if (cap) {
+              if (wantEn && capitalIsSpelling(cap, response)) {
+                response = mergeWiktionaryPages({ en: cap.en }, response);
+                if (!chosen || language === 'en') wikiPageTitle = capitalised;
+              }
+              if (wantDe && hasReal(cap, 'de')) {
+                response = mergeWiktionaryPages({ de: cap.de }, response);
+                if (language === 'de') wikiPageTitle = capitalised;
+              }
+            }
+          }
         }
         if (!response) {
           // Latin/Old English headwords with macrons (e.g. "tīnctūra") live on Wiktionary without macrons ("tinctura").
@@ -3875,6 +3910,7 @@ export class DictionaryService extends BaseService {
             headGrammar,
             languages,
             actualLanguage: shownKey,
+            capChecked: true,
             // Avoid pinning a tagless result for 14 days when wikitext timed out or errored.
             ...(definitions.length > 0 && !wikitext && wtRes.timedOut ? { _noCache: true } : {}),
           };
@@ -3917,6 +3953,7 @@ export class DictionaryService extends BaseService {
           etymology,
           languages,
           actualLanguage: shownKey,
+          capChecked: true,
           _noCache: true,
         };
       } else {
@@ -3955,7 +3992,8 @@ export class DictionaryService extends BaseService {
   private wikitextCache = new Map<string, string>();
 
   private getWiktionaryWikitextWithStatus(word: string): Promise<{ text: string; failed: boolean }> {
-    const head = foldLatinHeadword(word) || word.trim();
+    const trimmed = word.trim();
+    const head = isCapitalised(trimmed) ? trimmed : foldLatinHeadword(trimmed) || trimmed;
     if (!head) return Promise.resolve({ text: '', failed: false });
     const cached = this.wikitextCache.get(head);
     if (cached !== undefined) return Promise.resolve({ text: cached, failed: false });
