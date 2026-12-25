@@ -1,5 +1,7 @@
 # Packaging & releases
 
+2026-12-25: Desktop and mobile packages are slimmed down. macOS DMGs now compress with LZMA (`ULMO`), Linux AppImages use `xz` and RPMs use level 9, production sourcemaps and unused Chromium locales are excluded, Windows drops unused DirectML GPU DLLs, all desktop platforms decode OCR images with Electron's built-in `nativeImage` (no bundled `sharp`), `sql.js`/`koffi`/fonts are trimmed, and desktop downloads the Kokoro `sherpa-onnx` native runtime on demand when installing a neural voice instead of bundling it up front. Android release APKs now ship a single universal ARM (`arm64-v8a` + `armeabi-v7a`) build with deflated native libraries, R8 shrinking, English+Mandarin eSpeak data, and dead `sherpa-onnx` C/C++ libraries removed (keeping `Phevere-X.Y.Z-android.apk` for existing auto-updates; pass `-PincludeX86=true` for `x86_64` emulator tests); iOS release builds strip non-global symbols and production sourcemaps.
+
 2026-11-03: Desktop packages no longer carry the PP-OCRv4 models, which makes the x64 Setup.exe about 15 MB smaller (132.4 MB for 3.0.0, 117.6 MB now). Text recognition needs the OCR pack, a separate 13.7 MB release asset (`Phevere-OCR-PP-OCRv4.tar.gz`) that the app installs from Settings → Capture or that Setup downloads when you tick it under Custom options. Upgrading a Windows install made by 3.0 or earlier keeps the models it already has. See "OCR pack" below.
 
 2026-11-05: The Custom options page is laid out the way Inno Setup, JetBrains and Visual Studio Installer lay out theirs: the install folder in one field with Browse beside it, then plain checkbox groups under short headings, with no cards around them. The pronunciation voice is a list of three choices with their sizes instead of a dropdown. While the options are open, the footer shows the space required on the left and Hide options and Install on the right. `node scripts/render-installer-ui.js` renders the page to PNG files in `out/installer-ui-render` without opening a window.
@@ -121,10 +123,11 @@ If files remain but Apps has no entry (“ghost” install — often from aborte
 
 | Asset | How it ships |
 |---|---|
-| App code | `app.asar` (webpack bundle; `node-fetch` is bundled, not a runtime `require`) |
-| `koffi` + `sql.js` | `asarUnpack` |
-| `onnxruntime-node` 1.23.2 + `sharp` + `@gutenye/*` | Forge `asar.unpackDir` (not `asarUnpack` — that key is electron-builder). Must also be kept by `scripts/packager-ignore.js`. 1.23.2 last npm with Intel Mac `darwin/x64` |
-| `sql-wasm.wasm` + `sql-asm.js` | `extraResources` |
+| App code | `app.asar` (webpack bundle without production `.map` files; `node-fetch` is bundled, not a runtime `require`) |
+| `koffi` | Forge `asar.unpackDir` (pruned to target `.node` binary + JS wrapper) |
+| `onnxruntime-node` 1.23.2 (CPU EP) + `@gutenye/ocr-common` + `@techstark/opencv-js` | Forge `asar.unpackDir` (not `asarUnpack` — that key is electron-builder). Must also be kept by `scripts/packager-ignore.js`. Windows omits unused DirectML GPU DLLs; all desktop platforms decode OCR images with Electron `nativeImage` (no bundled `sharp`). 1.23.2 is the last npm release with Intel Mac `darwin/x64` |
+| `sql-asm.js` | `extraResource` (no unpacked `node_modules/sql.js` copy or unused `sql-wasm.wasm`) |
+| Speech (`espeak-ng` + worker + `sherpa-onnx-node` JS wrapper) | `extraResource` under `resources/speech`. Native `sherpa-onnx-<os>-<arch>` binaries are downloaded on demand when installing a Kokoro neural voice |
 | Offline **seed** packs | optional `resources/seed`; users also download WordNet / GCIDE / CEDICT / FreeDict from Settings |
 | OCR ONNX models | Not bundled. The OCR pack is a separate release asset (see above); `verify-ocr-pack` fails if an `.onnx` model is found in a package |
 | Uninstaller | Written by NSIS as `Uninstall Phevere.exe` |
@@ -178,13 +181,12 @@ npm run make:mac:arm64   # Apple Silicon *or* Intel cross-compile
 # DMG:    out/make/dmg/Phevere-<version>-darwin-{arch}.dmg
 ```
 
-OCR in that zip must work on a machine with **no Node, no Python, no `npm install`**. Forge's webpack plugin would otherwise pack only `/.webpack` and drop the OCR natives (`onnxruntime-node`, `sharp`, `@gutenye/*`). `scripts/packager-ignore.js` keeps those trees (and `koffi` / `sql.js`); `packagerConfig.prune` is **false** (galactus would skip nested `@img` binaries); `asar.unpackDir` unpacks them (`asarUnpack` is electron-builder-only — `@electron/packager` ignores it). The models are not packaged; the app downloads the OCR pack. Do not ignore the `node_modules` directory itself or packager never copies the packages. `@gutenye/ocr-node` is ESM: `import()` cannot load from inside `app.asar`, so it must be unpacked.
+OCR in that zip must work on a machine with **no Node, no Python, no `npm install`**. Forge's webpack plugin would otherwise pack only `/.webpack` and drop the OCR natives (`onnxruntime-node`, `@gutenye/ocr-common`, `@techstark/opencv-js`). `scripts/packager-ignore.js` keeps those trees (and pruned `koffi`); `packagerConfig.prune` is **false**; `asar.unpackDir` unpacks them (`asarUnpack` is electron-builder-only — `@electron/packager` ignores it). All desktop platforms decode OCR images with Electron's built-in `nativeImage`, so `sharp` is not bundled. The models are not packaged; the app downloads the OCR pack. Do not ignore the `node_modules` directory itself or packager never copies the packages.
 
 | Check | Path inside `Phevere.app` |
 |---|---|
 | ONNX Runtime | `Contents/Resources/app.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/darwin/<arch>/onnxruntime_binding.node` |
-| Gutenye | `…/app.asar.unpacked/node_modules/@gutenye/ocr-node/build/index.js` |
-| sharp | `…/app.asar.unpacked/node_modules/@img/sharp-darwin-<arch>/` |
+| Gutenye | `…/app.asar.unpacked/node_modules/@gutenye/ocr-common/` |
 
 `onnxruntime-node` is pinned at **1.23.2** (last npm tarball with `darwin/x64`). Packaged Electron never falls back to the user's Python. DMGs are **unsigned** (Gatekeeper will warn until Developer ID + notarization).
 
@@ -209,5 +211,5 @@ npm run make:linux:arm64   # or make:linux:x64
 - The selection addon is compiled for the target arch in prePackage. An arm64 machine cross-builds x64 with `g++-x86-64-linux-gnu` and a small Ubuntu sysroot fetched by `scripts/linux-cross-sysroot.js` (no apt source changes).
 - deb and rpm install `chrome-sandbox` setuid root. The rpm spec is `packaging/linux/phevere.spec.ejs` (rpm 4.20 no longer runs the install step in the BUILD dir). The desktop entry, with a **Look Up Selection** action, is `packaging/linux/phevere.desktop.ejs`.
 - The AppImage starts through `phevere-appimage`, which adds `--no-sandbox` only where the kernel blocks unprivileged user namespaces (Ubuntu 24.04 AppArmor): an AppImage cannot carry a setuid sandbox.
-- Linux packages ship no sharp; OCR decodes images with `nativeImage`. `verify-ocr-pack` checks the ONNX binding, the selection addon, and that every ELF file matches the arch.
+- Desktop packages ship no sharp; OCR decodes images with `nativeImage`. `verify-ocr-pack` checks the ONNX binding, the selection addon, and that every ELF file matches the arch.
 - deb recommends `wl-clipboard`, `espeak-ng`, `playerctl`, `libnotify4`; none is required.

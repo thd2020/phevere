@@ -1,5 +1,7 @@
 # Android build and selection-toolbar setup
 
+**2026-12-25:** Release APKs now ship a single universal ARM (`arm64-v8a` + `armeabi-v7a`) build with deflated native libraries, R8 shrinking, English+Mandarin eSpeak data (`espeak-1.52.0-slim`, removing older unpacked data on upgrade), no production sourcemaps, and unused `sherpa-onnx` C/C++ libraries excluded. Debug builds and `-PincludeX86=true` release builds retain `x86_64` for emulator testing. Offline dictionary pack downloads and removals now use an in-page confirmation dialog instead of `window.confirm()`.
+
 **2026-11-03:** The custom slot and the instant press only work in apps whose bar the module
 hooks, and some apps draw their screens, and so their selection bar, inside another app that
 you did not select in LSPosed. When you press Phevere on a bar the module did not reach while
