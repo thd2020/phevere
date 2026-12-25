@@ -360,13 +360,9 @@ async function audioFallback() {
   await audio.playRecorded({ word: 'hello' }, prefs, undefined, () => false);
   assert.deepEqual(calls.map((c) => c.method), ['playUrl']);
   calls.length = 0;
-  // IPA chips prefer a matching-accent human recording when available...
+  // IPA chips always synthesize their own IPA transcription (Kokoro neural or eSpeak), even when
+  // an audioUrl is attached — the toolbar speaker plays recorded human clips.
   await audio.speakIpa({ ipa: 'həˈləʊ', accent: 'uk', audioUrl: 'https://example.test/uk.mp3' }, prefs, 'hello');
-  assert.deepEqual(calls.map((c) => c.method), ['playUrl']);
-  assert.equal(calls[0].params.url, 'https://example.test/uk.mp3');
-  calls.length = 0;
-  // ...and fall back to voicing their own IPA when no human clip is available.
-  await audio.speakIpa({ ipa: 'həˈləʊ', accent: 'uk' }, prefs, 'hello');
   assert.deepEqual(calls.map((c) => c.method), ['speak']);
   assert.equal(calls[0].params.text, "h@l'oU");
   assert.equal(calls[0].params.phonemes, true);
@@ -375,22 +371,22 @@ async function audioFallback() {
   assert.equal(calls[0].params.kokoro, 'k:uk');
   assert.equal(calls[0].params.speaker, 20);
   calls.length = 0;
-  // Non-English fallback TTS passes detectedLanguage instead of defaulting to en-US.
+  // Non-English fallback TTS passes detectedLanguage instead of defaulting to en-US,
+  // while bare 'en' normalizes to 'en-US' so iOS voice selection matches enhanced English voices.
   await audio.playRecorded({ word: 'bonjour', detectedLanguage: 'fr' }, prefs);
   assert.deepEqual(calls.map((c) => c.method), ['playUrl', 'stopAudio', 'speak']);
   assert.equal(calls[2].params.lang, 'fr', 'playRecorded must pass detectedLanguage to speakText');
   calls.length = 0;
-  // Variant IPA chip (second UK transcription) synthesizes its own IPA instead of playing the primary UK clip.
-  const variantList = [
-    { ipa: 'ˈtɪŋk.tʃə', accent: 'uk', audioUrl: 'https://example.test/uk-primary.mp3' },
-    { ipa: 'ˈtɪŋk.tʃɚ', accent: 'us', audioUrl: 'https://example.test/us-primary.mp3' },
-    { ipa: 'ˈtɪŋk.tʃər', accent: 'uk' },
-  ];
-  await audio.speakIpa({ ipa: 'ˈtɪŋk.tʃə', accent: 'uk' }, prefs, 'tincture', variantList);
-  assert.deepEqual(calls.map((c) => c.method), ['playUrl'], 'primary UK chip plays UK recording');
-  assert.equal(calls[0].params.url, 'https://example.test/uk-primary.mp3');
+  await audio.playRecorded({ word: 'hello', detectedLanguage: 'en' }, prefs);
+  assert.equal(calls[2].params.lang, 'en-US', 'bare en normalizes to en-US for native TTS');
   calls.length = 0;
-  await audio.speakIpa({ ipa: 'ˈtɪŋk.tʃər', accent: 'uk' }, prefs, 'tincture', variantList);
+  // Both primary and variant UK IPA chips synthesize their own IPA directly.
+  await audio.speakIpa({ ipa: 'ˈtɪŋk.tʃə', accent: 'uk', audioUrl: 'https://example.test/uk-primary.mp3' }, prefs, 'tincture');
+  assert.deepEqual(calls.map((c) => c.method), ['speak'], 'primary UK chip synthesizes IPA directly');
+  assert.equal(calls[0].params.phonemes, true);
+  assert.equal(calls[0].params.ipa, 'ˈtɪŋk.tʃə');
+  calls.length = 0;
+  await audio.speakIpa({ ipa: 'ˈtɪŋk.tʃər', accent: 'uk' }, prefs, 'tincture');
   assert.deepEqual(calls.map((c) => c.method), ['speak'], 'variant UK chip synthesizes its own IPA');
   assert.equal(calls[0].params.phonemes, true);
   assert.equal(calls[0].params.ipa, 'ˈtɪŋk.tʃər');

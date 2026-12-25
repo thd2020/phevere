@@ -30,12 +30,17 @@ export function cleanIpa(raw?: string): string {
 }
 
 function hintHasUs(h: string): boolean {
-  return /\b(us|ga|genam|america|general american)\b/.test(h) || /[-_/]us[-_./]/.test(h) || /(?:^|[-_/\s])us[-_.]/.test(h);
+  return (
+    /\b(us|ga|genam|america|general american|new england|new york|california|texas|midwest|mid-atlantic|inland north|pacific northwest|southern us|northern us)\b/.test(h) ||
+    /[-_/]us[-_./]/.test(h) ||
+    /(?:^|[-_/\s])us[-_.]/.test(h)
+  );
 }
 
 function hintHasUk(h: string): boolean {
+  const cleaned = h.replace(/\bnew\s+(?:england|south\s+wales)\b/g, '');
   return (
-    /\b(uk|gb|rp|brit|received)\b/.test(h) ||
+    /\b(uk|gb|rp|brit|received|england|scotland|scottish|wales|welsh|london|yorkshire|lancashire|northern ireland|ulster|manchester|liverpool|cockney|estuary)\b/.test(cleaned) ||
     /[-_/]uk[-_./]/.test(h) ||
     /[-_/]gb[-_./]/.test(h) ||
     /(?:^|[-_/\s])(?:uk|gb)[-_.]/.test(h)
@@ -214,7 +219,12 @@ export function extractIpaFromWikitext(wikitext: string): Pronunciation[] {
   }
   for (const p of out) {
     if (p.audioUrl) continue;
-    const u = audioByAccent.get(p.accent || 'other') || audioByAccent.get('other');
+    // Never stamp an unlabelled ('other') audio clip onto an explicit US or UK transcription
+    // (e.g. a Southern England / Australian WAV would otherwise land on the US chip too).
+    const u =
+      p.accent === 'uk' || p.accent === 'us'
+        ? audioByAccent.get(p.accent)
+        : audioByAccent.get('other');
     if (u) p.audioUrl = u;
   }
   for (const [accent, url] of audioByAccent) {

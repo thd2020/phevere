@@ -25,7 +25,7 @@ const core = (name) => require(path.join(CORE, name));
 const fixture = (name) => fs.readFileSync(path.join(FIX, name), 'utf8');
 
 const { arpabetToIpa, isCmuWord } = core('cmu-ipa.ts');
-const { extractIpaFromWikitext, formatPronunciationLine } = core('pronunciation.ts');
+const { accentsFromHint, extractIpaFromWikitext, formatPronunciationLine } = core('pronunciation.ts');
 
 // The chips read like a learner's dictionary: British, then American, one each, the
 // transcription most sources agree on leading, and one variant at most. The 'moratorium' list is
@@ -248,6 +248,30 @@ assert.strictEqual(arpabetToIpa('OW0 P EH1 R AH0 N '), 'oʊˈpɛɹən');
   const operon = await settle('operon');
   assert.ok(operon.pronunciations.every((p) => p.source !== 'Datamuse'), `operon: ${JSON.stringify(operon.pronunciations)}`);
   assert.ok(operon.pronunciations.some((p) => p.ipa === 'ˈɒpəˌɹɒn'));
+
+  // Regional accents: "Southern England" -> uk, "New England" -> us, "New South Wales" -> other (not uk);
+  // unlabelled/other audio never stamps onto explicit uk/us IPA chips (e.g. "friar").
+  const friarProns = extractIpaFromWikitext([
+    '==English==', '===Pronunciation===',
+    '* {{a|RP}} {{IPA|en|/ˈfɹaɪə/}}',
+    '* {{a|GA}} {{IPA|en|/ˈfɹaɪɚ/}}',
+    '* {{audio|en|LL-Q1860 (eng)-Vealhurl-fryer.wav|a=Southern England}}',
+  ].join('\n'));
+  const friarUk = friarProns.find((p) => p.accent === 'uk');
+  const friarUs = friarProns.find((p) => p.accent === 'us');
+  assert.ok(friarUk && friarUk.audioUrl && /Vealhurl-fryer/.test(friarUk.audioUrl), 'Southern England audio attaches to UK');
+  assert.ok(friarUs && !friarUs.audioUrl, 'Southern England audio must NOT attach to US');
+  assert.deepStrictEqual(accentsFromHint('New England'), ['us']);
+  assert.deepStrictEqual(accentsFromHint('Southern England'), ['uk']);
+  assert.deepStrictEqual(accentsFromHint('New South Wales'), ['other']);
+  const auProns = extractIpaFromWikitext([
+    '==English==', '===Pronunciation===',
+    '* {{a|RP}} {{IPA|en|/ˈdɑːns/}}',
+    '* {{a|GA}} {{IPA|en|/ˈdæns/}}',
+    '* {{audio|en|en-au-dance.ogg|a=Australia}}',
+  ].join('\n'));
+  assert.ok(!auProns.find((p) => p.accent === 'uk')?.audioUrl, 'Australian audio does not stamp onto UK');
+  assert.ok(!auProns.find((p) => p.accent === 'us')?.audioUrl, 'Australian audio does not stamp onto US');
 
   // A bucket saved without Datamuse (or whose Datamuse entry was removed/expired) only fetches
   // the missing Datamuse IPA on the next lookup while keeping cached sources intact.

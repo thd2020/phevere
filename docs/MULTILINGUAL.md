@@ -1,6 +1,8 @@
 # Multilingual dictionary and pronunciation
 
-Updated 2026-12-18: single-language non-English entries such as French and Spanish now show their language tag alongside Latin and multilingual entries; IPA chip speakers play a matching-accent human recording first before falling back to synthetic speech, and overlapping audio requests cancel cleanly.
+Updated 2026-12-26: English IPA chips now always speak their own IPA transcription (Kokoro neural IPA when installed, else eSpeak NG / platform IPA) while the toolbar speaker plays recorded human clips.
+
+Updated 2026-12-18: single-language non-English entries such as French and Spanish now show their language tag alongside Latin and multilingual entries, and overlapping audio requests cancel cleanly.
 
 Updated 2026-11-03: Settings → Sources has a group, Definitions in other languages, with Chinese, Russian and Japanese Wiktionary, all off until switched on. Japanese is no longer read aloud by the Chinese voice; without an installed Japanese voice, Google Translate's voice reads it.
 
@@ -86,7 +88,7 @@ The catalog lives in `packages/core/src/offline-catalog.ts` and the parsers in `
 
 The neural voice is slower. Measured on 2026-11-03 with the 132 MB int8 Kokoro model on an i5-10500 with six cores, it needs about 1.4 seconds of synthesis per second of speech, so a 125-word paragraph starts after about 4 seconds and pauses between chunks. The worker runs Kokoro on two threads, because three, four or six threads were no faster and used up to 160 percent more CPU time. Looking up a phrase also loads the neural voice in the worker ahead of time (`warmSpeech` in `src/services/speech.ts`), which takes about 4 seconds off the first press.
 
-**IPA chip speakers** play a matching-accent recorded clip first when available, then fall back to the neural voice or a long-lived System.Speech host in the main process (Windows) / `say` `[[inpt PHON]]` (macOS). Chromium `speechSynthesis` strips SSML, so the renderer cannot speak IPA itself.
+**IPA chip speakers** always synthesize their correspondent IPA transcription for English entries — using the installed Kokoro neural voice when available, otherwise eSpeak NG / a long-lived System.Speech host in the main process (Windows) or `say` `[[inpt PHON]]` (macOS) — so regional variants such as UK and US chips sound distinct. Non-English entries play their recorded clip or language voice. Chromium `speechSynthesis` strips SSML, so the renderer cannot speak IPA itself.
 
 **Root causes addressed**
 

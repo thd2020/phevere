@@ -3546,69 +3546,28 @@ function startAutoCloseTimeout() {
           if (audioPrefs.enabled === false) return;
           var ipa = (btn.getAttribute('data-ipa') || '').trim();
           var accent = btn.getAttribute('data-accent') || '';
-          var isVariant = btn.getAttribute('data-variant') === '1';
           if (!ipa) {
             showToast(T('popup.ipa.none'));
             return;
           }
           cancelPopupVoice();
           var myGen = popupVoiceGen;
-          var myLookupSeq = lookupSeq;
           // Non-English words (including Chinese) play their recording / language voice instead of English IPA TTS.
           if (!isEnglishLang(currentEntryLang())) {
             void playToolbarHuman(false);
             return;
           }
           btn.classList.add('is-speaking');
-          var speakIpaFallback = async function () {
-            if (myGen !== popupVoiceGen) return;
-            try {
-              var ok = await speakSynthetic({ ipa: ipa, accent: accent }, myGen);
-              if (myGen !== popupVoiceGen) return;
-              if (!ok && window.electronAPI && typeof window.electronAPI.speakIpa === 'function') {
-                var res = await window.electronAPI.speakIpa({ ipa: ipa, accent: accent });
-                ok = !!(res && res.ok);
-              }
-              if (!ok && myGen === popupVoiceGen) showToast(T('popup.ipa.failed'));
-            } catch (e) {
-              if (myGen === popupVoiceGen) showToast(T('popup.ipa.failed'));
-            }
-          };
           try {
-            // A 2nd/variant IPA chip synthesizes that chip's specific IPA instead of replaying the primary recording.
-            var accentUrls = isVariant ? [] : recordedUrlsForAccent(currentResult, accent);
-            if (accentUrls.length) {
-              var cached = accentUrls.find(function (u) { return recordedAudioCache[u]; });
-              if (cached) {
-                playRecordedDataUrl(recordedAudioCache[cached], function () {
-                  void speakIpaFallback();
-                }, myGen);
-                return;
-              }
-              var fetchFirst = window.electronAPI && window.electronAPI.fetchFirstPronunciationAudio;
-              var fetchAudio = window.electronAPI && window.electronAPI.fetchPronunciationAudio;
-              if (typeof fetchFirst === 'function' || typeof fetchAudio === 'function') {
-                try {
-                  var hit;
-                  if (typeof fetchFirst === 'function') {
-                    var raced = await fetchFirst(accentUrls);
-                    if (!raced || !raced.ok || !(raced.playUrl || raced.dataUrl)) throw new Error('no clip');
-                    hit = { url: raced.url || accentUrls[0], dataUrl: raced.playUrl || raced.dataUrl };
-                  } else {
-                    hit = await firstAudioHit(accentUrls, fetchAudio);
-                  }
-                  if (myGen !== popupVoiceGen || myLookupSeq !== lookupSeq) return;
-                  rememberLocalAudio(hit.url, hit.dataUrl);
-                  playRecordedDataUrl(hit.dataUrl, function () {
-                    void speakIpaFallback();
-                  }, myGen);
-                  return;
-                } catch (e) {
-                  if (myGen !== popupVoiceGen || myLookupSeq !== lookupSeq) return;
-                }
-              }
+            // IPA badges always voice their correspondent IPA transcription (Kokoro neural IPA
+            // when installed, else eSpeak NG / platform IPA). The toolbar speaker plays human clips.
+            var ok = await speakSynthetic({ ipa: ipa, accent: accent }, myGen);
+            if (myGen !== popupVoiceGen) return;
+            if (!ok && window.electronAPI && typeof window.electronAPI.speakIpa === 'function') {
+              var res = await window.electronAPI.speakIpa({ ipa: ipa, accent: accent });
+              ok = !!(res && res.ok);
             }
-            await speakIpaFallback();
+            if (!ok && myGen === popupVoiceGen) showToast(T('popup.ipa.failed'));
           } catch (e) {
             if (myGen === popupVoiceGen) showToast(T('popup.ipa.failed'));
           } finally {

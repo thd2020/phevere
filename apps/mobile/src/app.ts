@@ -3415,9 +3415,18 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       const press = cancelMobileAudio();
       const generation = lookupGeneration;
       const alive = () => press === speakPress && generation === lookupGeneration;
+      const entryLang = String(result?.detectedLanguage || '').toLowerCase();
+      const isEnglish = !entryLang || entryLang === 'auto' || /^en(?:$|[-_])/.test(entryLang);
+      if (!isEnglish) {
+        await pulseSpeak(target, playRecorded(result, prefs, undefined, alive).catch(() => {
+          if (!alive()) return;
+          throw new Error(t('mobile.toast.couldNotPlayIpa'));
+        }));
+        return;
+      }
       const accent = target.dataset.accent;
       const p: Pronunciation = { ipa, accent: accent === 'us' || accent === 'uk' ? accent : 'other' };
-      await pulseSpeak(target, speakIpa(p, prefs, result?.word, result?.pronunciations, alive).catch(() => {
+      await pulseSpeak(target, speakIpa(p, prefs, result?.word, alive).catch(() => {
         if (!alive()) return;
         throw new Error(t('mobile.toast.couldNotPlayIpa'));
       }));

@@ -1036,9 +1036,10 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
 
   /** The chosen voice when it speaks this accent; otherwise the best installed voice for it. */
   private static func voice(for lang: String) -> AVSpeechSynthesisVoice? {
+    let normalized = lang.lowercased() == "en" ? "en-US" : lang
     let chosen = CapturePrefs.speechVoice
-    if !chosen.isEmpty, let v = AVSpeechSynthesisVoice(identifier: chosen), v.language == lang { return v }
-    return englishVoices().first { $0.language == lang } ?? AVSpeechSynthesisVoice(language: lang)
+    if !chosen.isEmpty, let v = AVSpeechSynthesisVoice(identifier: chosen), v.language == normalized { return v }
+    return englishVoices().first { $0.language == normalized } ?? AVSpeechSynthesisVoice(language: normalized)
   }
 
   /** Apple voices as plain rows, plus the Neural downloads in Android's status shape. */

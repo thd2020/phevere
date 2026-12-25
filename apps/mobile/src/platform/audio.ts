@@ -4,7 +4,6 @@ import {
   ipaToEspeakPhonemes,
   ipaToKokoroPhonemes,
   recordedPronunciationUrls,
-  recordedPronunciationUrlsForAccent,
   type DictionaryResult,
   type Pronunciation,
 } from '@phevere/core';
@@ -17,15 +16,6 @@ let cancelClipWait: (() => void) | null = null;
 function speechLang(lang?: string): string | undefined {
   const c = String(lang || '').trim();
   return c && c.toLowerCase() !== 'auto' ? c : undefined;
-}
-
-function cleanIpaKey(raw?: string): string {
-  return String(raw || '')
-    .replace(/<[\s\S]*$/, '')
-    .replace(/\{\{[\s\S]*$/, '')
-    .trim()
-    .replace(/^\/+|\/+$/g, '')
-    .trim();
 }
 
 /** Convert Commons Special:FilePath URLs directly to upload.wikimedia.org to skip the 302 round trip. */
@@ -180,8 +170,9 @@ export async function playRecorded(
 export async function speakText(text: string, prefs: MobilePrefs, lang?: string): Promise<void> {
   if (!prefs.audioEnabled || !text) return;
   const effectiveLang = speechLang(lang);
+  const resolvedLang = !effectiveLang || effectiveLang.toLowerCase() === 'en' ? 'en-US' : effectiveLang;
   if (hasNativeBridge()) {
-    await nativeCall('speak', { text, lang: effectiveLang || 'en-US', rate: rate(prefs), volume: volume(prefs) });
+    await nativeCall('speak', { text, lang: resolvedLang, rate: rate(prefs), volume: volume(prefs) });
     return;
   }
   if (!window.speechSynthesis) return;
@@ -198,52 +189,16 @@ export async function speakText(text: string, prefs: MobilePrefs, lang?: string)
 }
 
 /**
- * Chip speaker: plays a matching-accent human recording first for the primary IPA of an accent
- * (or a clip directly attached to that exact pronunciation). Variant IPA chips of the same
- * accent skip the primary recording and synthesize their own IPA (Kokoro neural or eSpeak).
+ * Chip speaker: always voices its correspondent IPA transcription (Kokoro neural IPA when
+ * installed, else eSpeak phonemes / Apple IPA notation). The toolbar speaker plays human clips.
  */
 export async function speakIpa(
   p: Pronunciation,
   prefs: MobilePrefs,
   word?: string,
-  pronunciations?: Pronunciation[],
   alive: () => boolean = () => true,
 ): Promise<void> {
   if (!prefs.audioEnabled || !alive()) return;
-  const clipUrls: string[] = [];
-  const seen = new Set<string>();
-  const addClip = (raw?: string) => {
-    const u = String(raw || '').trim();
-    if (!u || !/^https?:\/\//i.test(u) || seen.has(u)) return;
-    seen.add(u);
-    clipUrls.push(u);
-  };
-  const targetAccent = p.accent || 'other';
-  const targetIpa = cleanIpaKey(p.ipa);
-  const sameAccent = (pronunciations || []).filter((x) => (x?.accent || 'other') === targetAccent && cleanIpaKey(x?.ipa));
-  const primaryIpa = sameAccent.length ? cleanIpaKey(sameAccent[0].ipa) : '';
-  const isVariant = !!(primaryIpa && targetIpa && primaryIpa !== targetIpa);
-  addClip(p.audioUrl);
-  if (targetIpa) {
-    for (const entry of sameAccent) {
-      if (cleanIpaKey(entry.ipa) === targetIpa) addClip(entry.audioUrl);
-    }
-  }
-  if (!isVariant && pronunciations?.length && typeof recordedPronunciationUrlsForAccent === 'function') {
-    for (const u of recordedPronunciationUrlsForAccent(pronunciations, p.accent)) addClip(u);
-  }
-  for (const url of clipUrls) {
-    if (!alive()) return;
-    try {
-      await playUrl(url, prefs, undefined, alive);
-      return;
-    } catch {
-      if (!alive()) return;
-      stopAudio();
-      /* try next clip or fall back to synthetic IPA */
-    }
-  }
-  if (!alive()) return;
   const lang = accentToBcp47(p.accent);
   const phonemes = ipaToEspeakPhonemes(p.ipa);
   if (hasNativeBridge() && phonemes) {
