@@ -461,9 +461,9 @@ export function parseKaikki(jsonl: string, opts: KaikkiOptions = {}): SourceSens
 /** Languages worth showing when kaikki fills in for an English lookup that found nothing. */
 export const KAIKKI_FALLBACK_LANGUAGES = new Set(Object.keys(LANGUAGE_NAMES).filter((c) => c !== 'en'));
 
-/** Wiktionary glosses that only say the word is a name (Haus: "A surname"). The REST API sends HTML. */
+/** Wiktionary glosses that only say the word is a name (Haus: "A surname", bonjour: "A surname from French."). The REST API sends HTML. */
 export function isNameOnlyGloss(meaning: string): boolean {
-  const text = clean(String(meaning || '').replace(/<[^>]+>/g, ' '));
+  const text = clean(String(meaning || '').replace(/<[^>]+>/g, ' ')).replace(/^(?:\([^)]*\)\s*)+/, '');
   return /^(an? )?((male|female|unisex) )?(surname|given name|placename|place name|toponym|municipality|(small )?(town|city|village|river|commune) in\b)/i.test(
     text,
   );
@@ -525,7 +525,13 @@ export async function fetchKaikki(
   opts: KaikkiOptions = {},
   timeoutMs = 5000,
 ): Promise<SourceSenses> {
-  return parseKaikki(await fetchKaikkiPage(http, word, language, timeoutMs), opts);
+  const page = await fetchKaikkiPage(http, word, language, timeoutMs);
+  const senses = parseKaikki(page, opts);
+  if (senses.definitions.length) return senses;
+  // Follow one soft redirect (e.g. Simplified Chinese "猫" -> Traditional "貓").
+  const to = kaikkiRedirect(page, opts.languages);
+  if (!to || to === word) return senses;
+  return parseKaikki(await fetchKaikkiPage(http, to, language, timeoutMs), opts);
 }
 
 /** kaikki.org directory for any language code, English included. */
@@ -569,14 +575,14 @@ export function editionServes(edition: WiktionaryEdition, lang: string): boolean
   return !langs || langs.includes((lang || '').toLowerCase().split('-')[0]);
 }
 
-/** The page a simplified form points to ("学生" → "學生"), when the page is only that pointer. */
-export function kaikkiRedirect(jsonl: string, languages: Set<string>): string {
+/** The page a simplified form points to ("学生" → "學生", "猫" → "貓"), when the page is only that pointer. */
+export function kaikkiRedirect(jsonl: string, languages?: Set<string>): string {
   for (const line of (jsonl || '').split(/\r?\n/)) {
     const t = line.trim();
     if (!t.startsWith('{')) continue;
     try {
       const entry = JSON.parse(t);
-      if (!languages.has(String(entry?.lang_code || ''))) continue;
+      if (languages && !languages.has(String(entry?.lang_code || ''))) continue;
       const to = Array.isArray(entry?.redirects) ? clean(entry.redirects[0]) : '';
       if (to) return to;
     } catch {

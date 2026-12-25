@@ -417,7 +417,27 @@ export function extractWiktionaryImages(wikitext: string, lang: string): Wiktion
   let pos = '';
   let etymology = 0;
   const lines = section.split('\n');
-  for (const line of lines) {
+  const pushImg = (rawFile: string, captionRaw: string, altRaw: string, footerRaw = '') => {
+    const file = rawFile.replace(/^\s*(?:File|Image)\s*:\s*/i, '').trim().replace(/_/g, ' ');
+    if (!file || NON_IMAGE_EXT.test(file)) return;
+    const senseNo = captionRaw.match(/\{\{\s*senseno\s*\|[^|}]*\|\s*([^}|]+?)\s*\}\}/i);
+    const caption = wikiToText(captionRaw) || wikiToText(altRaw) || wikiToText(footerRaw);
+    // A quotation's book cover or title page ("Afloat and Ashore, cover") shows a book, not the word.
+    if (BOOK_PICTURE.test(caption) || BOOK_PICTURE.test(file)) return;
+    // "A mechanical crane (3)": the number of the sense the picture shows.
+    const numbered = caption.match(/\((\d{1,2})\)\s*$/);
+    images.push({
+      file,
+      caption,
+      senseText: '',
+      pos,
+      etymology,
+      senseId: senseNo ? senseNo[1].toLowerCase() : '',
+      number: numbered ? Number(numbered[1]) : 0,
+    });
+  };
+  for (let li = 0; li < lines.length; li += 1) {
+    const line = lines[li];
     const heading = line.match(/^(={3,})\s*([^=]+?)\s*\1\s*$/);
     if (heading) {
       const h = heading[2].toLowerCase();
@@ -458,18 +478,60 @@ export function extractWiktionaryImages(wikitext: string, lang: string): Wiktion
       const body = line.slice(open + 2, end);
       from = end + 2;
       const parts = splitTopLevel(body);
-      const file = parts[0].replace(/^\s*(?:File|Image)\s*:\s*/i, '').trim().replace(/_/g, ' ');
-      if (!file || NON_IMAGE_EXT.test(file)) continue;
       const opts = parts.slice(1).map((p) => p.trim());
       const captionRaw = [...opts].reverse().find((p) => p && !IMAGE_OPTION.test(p)) || '';
       const altRaw = (opts.find((p) => /^alt=/i.test(p)) || '').replace(/^alt=/i, '');
-      const senseNo = captionRaw.match(/\{\{\s*senseno\s*\|[^|}]*\|\s*([^}|]+?)\s*\}\}/i);
-      const caption = wikiToText(captionRaw) || wikiToText(altRaw);
-      // A quotation's book cover or title page ("Afloat and Ashore, cover") shows a book, not the word.
-      if (BOOK_PICTURE.test(caption) || BOOK_PICTURE.test(file)) continue;
-      // "A mechanical crane (3)": the number of the sense the picture shows.
-      const numbered = caption.match(/\((\d{1,2})\)\s*$/);
-      images.push({ file, caption, senseText: '', pos, etymology, senseId: senseNo ? senseNo[1].toLowerCase() : '', number: numbered ? Number(numbered[1]) : 0 });
+      pushImg(parts[0], captionRaw, altRaw);
+    }
+    // Parse {{multiple image|...}} / {{multiple images|...}} templates (single-line or multi-line).
+    let mFrom = 0;
+    for (;;) {
+      const mAt = line.slice(mFrom).search(/\{\{\s*multiple\s+images?\b/i);
+      if (mAt < 0) break;
+      const open = mFrom + mAt;
+      let depth = 0;
+      let buf = '';
+      let closed = false;
+      for (let j = li; j < lines.length; j += 1) {
+        if (j > li && /^={2,}\s*[^=]+?\s*={2,}\s*$/.test(lines[j])) break;
+        const seg = j === li ? lines[j].slice(open) : `\n${lines[j]}`;
+        for (let k = 0; k < seg.length; k += 1) {
+          const two = seg.slice(k, k + 2);
+          if (two === '{{') { depth += 1; buf += two; k += 1; continue; }
+          if (two === '}}') {
+            depth -= 1;
+            buf += two;
+            k += 1;
+            if (depth === 0) {
+              closed = true;
+              if (j === li) mFrom = open + k + 1;
+              break;
+            }
+            continue;
+          }
+          buf += seg[k];
+        }
+        if (closed) break;
+      }
+      if (!closed) break;
+      const inner = buf.slice(2, -2);
+      const parts = splitTopLevel(inner);
+      const named: Record<string, string> = {};
+      for (const p of parts.slice(1)) {
+        const eq = p.indexOf('=');
+        if (eq <= 0) continue;
+        const k = p.slice(0, eq).trim().toLowerCase();
+        const v = p.slice(eq + 1).trim();
+        if (k) named[k] = v;
+      }
+      const indices = Object.keys(named)
+        .map((k) => /^image(\d+)$/.exec(k)?.[1])
+        .filter((x): x is string => !!x)
+        .sort((a, b) => Number(a) - Number(b));
+      for (const idx of indices) {
+        pushImg(named[`image${idx}`] || '', named[`caption${idx}`] || '', named[`alt${idx}`] || '', named.footer || '');
+      }
+      if (mFrom <= open) break;
     }
   }
   // Sense ids may be defined below the picture, so resolve them after the pass. A linked
@@ -2337,7 +2399,8 @@ async function cardPicture(
     const found = poolFallback(pool, hidden, glosses, false);
     if (found) return found;
   }
-  return poolFallback(pool, hidden, glosses, true);
+  // Never fall back with loose=true to attach unrelated portraits, maps, flags, or charts.
+  return null;
 }
 
 // ---------------------------------------------------------------- building a pool

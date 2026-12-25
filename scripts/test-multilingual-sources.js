@@ -281,7 +281,61 @@ assert.ok(!langs.looksJapaneseKanji('食べる'), 'kana is detected elsewhere');
   seen.length = 0;
   const haus = await settle('Haus');
   assert.ok(haus.sources.includes('Kaikki'), `kaikki fills in Haus: ${haus.sources}`);
-  assert.ok(haus.definitions.some((d) => /house, building/.test(d.meaning)));
+  assert.strictEqual(haus.detectedLanguage, 'de', 'Haus switches from English surname stub to German');
+  assert.ok(
+    haus.definitions.some((d) => /house, building/.test(d.meaning.replace(/<[^>]+>/g, ''))),
+    'Haus shows German "house, building" sense',
+  );
+  assert.ok(!haus.definitions.some((d) => /surname/i.test(d.meaning)), 'Haus omits English surname stub');
+
+  // "bonjour" with auto source language must prefer the real French entry over an English surname stub.
+  routes.push([
+    /wiktionary\.org\/api\/rest_v1\/page\/definition\/bonjour$/,
+    () => JSON.stringify({
+      en: [{ partOfSpeech: 'Proper noun', language: 'English', definitions: [{ definition: 'A surname from French.' }] }],
+      fr: [{ partOfSpeech: 'Interjection', language: 'French', definitions: [{ definition: 'hello; good day; good morning' }] }],
+    }),
+  ]);
+  const bonjour = await settle('bonjour');
+  assert.strictEqual(bonjour.detectedLanguage, 'fr', 'bonjour resolves to French instead of English surname stub');
+  assert.ok(bonjour.definitions.some((d) => /hello/i.test(d.meaning)), 'bonjour shows French greeting senses');
+  assert.ok(!bonjour.definitions.some((d) => /surname/i.test(d.meaning)), 'bonjour omits English surname stub');
+
+  // "猫" (Simplified Chinese + Japanese Shinjitai): follows {{zh-see|貓}} and Kaikki redirect so
+  // Chinese/Mandarin senses appear alongside Japanese in the language switcher.
+  routes.push(
+    [
+      /wiktionary\.org\/api\/rest_v1\/page\/definition\/%E7%8C%AB$/,
+      () => JSON.stringify({
+        ja: [{ partOfSpeech: 'Noun', language: 'Japanese', definitions: [{ definition: 'cat (animal)' }] }],
+      }),
+    ],
+    [
+      /wiktionary\.org\/w\/api\.php\?action=parse&page=%E7%8C%AB&/,
+      () => JSON.stringify({ parse: { wikitext: { '*': '==Chinese==\n{{zh-see|貓}}\n==Japanese==\n===Noun===\n# cat\n' } } }),
+    ],
+    [
+      /wiktionary\.org\/api\/rest_v1\/page\/definition\/%E8%B2%93$/,
+      () => JSON.stringify({
+        zh: [{ partOfSpeech: 'Noun', language: 'Chinese', definitions: [{ definition: 'cat (Felis catus)' }] }],
+      }),
+    ],
+    [
+      /kaikki\.org\/dictionary\/Chinese\/meaning\/%E7%8C%AB\//,
+      () => JSON.stringify({ word: '猫', lang_code: 'zh', redirects: ['貓'] }),
+    ],
+    [
+      /kaikki\.org\/dictionary\/Chinese\/meaning\/%E8%B2%93\//,
+      () => JSON.stringify({ word: '貓', lang_code: 'zh', lang: 'Chinese', pos: 'noun', senses: [{ glosses: ['cat (Felis catus)'] }] }),
+    ],
+  );
+  const catHan = await settle('猫');
+  assert.strictEqual(catHan.detectedLanguage, 'zh', '猫 opens in Chinese when available');
+  assert.ok(catHan.definitions.some((d) => /cat/i.test(d.meaning)), '猫 has Chinese definitions');
+  assert.ok(
+    catHan.languages && catHan.languages.some((l) => l.code === 'zh') && catHan.languages.some((l) => l.code === 'ja'),
+    `猫 lists both Chinese and Japanese in languages: ${JSON.stringify(catHan.languages)}`,
+  );
 
   // A word English sources know never reaches the fallback.
   routes.push([/dictionaryapi\.dev\/api\/v2\/entries\/en\/table/, () => JSON.stringify([

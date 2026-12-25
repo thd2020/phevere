@@ -370,6 +370,29 @@ same(
     ]).map((x) => x && x.title),
     ['Hope allegory.jpg', null],
   );
+
+  // {{multiple image}} / {{multiple images}} templates are extracted with captions & sense links.
+  const multiWiki = `==English==
+===Noun===
+{{multiple image
+ | align = right
+ | image1 = Tincture_of_iodine.jpg
+ | caption1 = A bottle of tincture of iodine (1)
+ | image2 = Heraldic_tinctures.svg
+ | caption2 = Heraldic tinctures {{senseno|en|heraldry}}
+}}
+# An alcoholic extract of a drug.
+# {{senseid|en|heraldry}} One of the colours or metals in heraldry.
+`;
+  const multiImgs = si.extractWiktionaryImages(multiWiki, 'en');
+  same(
+    multiImgs.map((x) => [x.file, x.pos, x.senseText]),
+    [
+      ['Tincture of iodine.jpg', 'noun', 'An alcoholic extract of a drug.'],
+      ['Heraldic tinctures.svg', 'noun', 'One of the colours or metals in heraldry.'],
+    ],
+    '{{multiple image}} parses imageN/captionN and resolves numbered & senseno links',
+  );
 }
 
 // ---------------------------------------------------------------- the whole flow, stubbed network
@@ -550,6 +573,44 @@ function memoryStore() {
     // Nothing anywhere: returns null gracefully.
     const m10 = load({ isCoreConfigured: () => true, getHttp: () => stubHttp([], { search: 'none' }), getLookupCache: () => null });
     assert.strictEqual(await m10.fetchWordImage('gizmo', { lang: 'en', gloss: 'A small gadget.' }), null, 'no picture anywhere');
+
+    // cardPicture must NOT use loose=true to attach unrelated portraits or maps to abstract words.
+    const portraitHttp = {
+      async requestJson(url) {
+        const u = new URL(url);
+        if (u.hostname === 'commons.wikimedia.org' && u.searchParams.get('prop') === 'imageinfo') {
+          return {
+            query: {
+              pages: [{
+                title: 'File:Portrait_of_John_Doe.jpg',
+                imageinfo: [{
+                  url: 'https://upload.wikimedia.org/x/Portrait_of_John_Doe.jpg',
+                  thumburl: 'https://upload.wikimedia.org/x/330px-Portrait_of_John_Doe.jpg',
+                  thumbwidth: 330,
+                  thumbheight: 400,
+                  width: 900,
+                  mime: 'image/jpeg',
+                  descriptionurl: 'https://commons.wikimedia.org/wiki/File:Portrait_of_John_Doe.jpg',
+                  extmetadata: { Categories: { value: 'Portraits of men|John Doe in 2020' }, LicenseShortName: { value: 'CC BY-SA 4.0' } },
+                }],
+              }],
+            },
+          };
+        }
+        if (u.hostname === 'en.wiktionary.org') {
+          return { query: { pages: [{ title: 'serendipity', revisions: [{ slots: { main: { content: '==English==\n===Noun===\n[[File:Portrait_of_John_Doe.jpg|thumb|John Doe]]\n# An unsought, unintended, and unexpected discovery.' } } }] }] } };
+        }
+        if (u.hostname === 'query.wikidata.org') return { results: { bindings: [] } };
+        if (u.hostname === 'api.openverse.org') return { results: [] };
+        return { batchcomplete: true, query: { pages: [{ title: 'serendipity', missing: true }] } };
+      },
+    };
+    const mPortrait = load({ isCoreConfigured: () => true, getHttp: () => portraitHttp, getLookupCache: () => null });
+    assert.strictEqual(
+      await mPortrait.fetchWordImage('serendipity', { lang: 'en', gloss: 'An unsought discovery.' }),
+      null,
+      'cardPicture never attaches a named portrait via loose fallback',
+    );
   }
 
   // Bug 6A: a single timed-out/failed source (e.g. Wikidata SPARQL) must NOT block searchPictures.

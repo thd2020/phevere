@@ -98,11 +98,13 @@ const SKIP_HEADINGS = /^(etymology|pronunciation|noun|verb|adjective|adverb|pron
 
 const COL_TEMPLATES = new Set([
   'col', 'col1', 'col2', 'col3', 'col4', 'col5', 'col-auto',
-  'der-top', 'der-mid', 'der-bottom', 'der2', 'der3', 'der4', 'der5', 'der-top3',
-  'rel-top', 'rel-mid', 'rel-bottom', 'rel2', 'rel3', 'rel4', 'rel5', 'rel-top3',
+  'der2', 'der3', 'der4', 'der5',
+  'rel2', 'rel3', 'rel4', 'rel5',
 ]);
 
-const LINK_TEMPLATES = new Set(['l', 'link', 'm', 'mention', 'll']);
+const LINK_TEMPLATES = new Set(['l', 'link', 'm', 'mention', 'll', 'l-lite', 'll-lite']);
+const CJK_LINK_TEMPLATES = new Set(['ja-r', 'ja-l', 'zh-l', 'ko-l', 'vi-l']);
+const ZH_DER_TEMPLATES = new Set(['zh-der', 'zh-dial']);
 
 const INFL_TEMPLATES = new Set([
   'en-verb', 'en-noun', 'en-adj', 'en-adv', 'en-proper noun', 'en-proper-noun',
@@ -128,8 +130,12 @@ function langSectionName(language?: string): string {
 
 function cleanTerm(raw: string): string {
   let t = String(raw || '').trim();
+  // Never unwrap a raw Wiktionary template call into its template name (e.g. "{{ja-r|foo}}" -> "ja-r").
+  if (t.includes('{{')) {
+    t = t.replace(/\{\{[^{}]*\}\}/g, '').trim();
+    if (!t || t.includes('{{') || t.includes('}}')) return '';
+  }
   t = t.replace(/^\[\[/, '').replace(/\]\]$/, '');
-  t = t.replace(/\{\{|\}\}/g, '');
   t = t.split('|')[0] || t;
   t = t.replace(/#.*$/, '').replace(/_/g, ' ').trim();
   t = t.replace(/^w:/i, '').replace(/^en:/i, '');
@@ -189,16 +195,22 @@ function acceptFamilyTerm(term: string, surfaceKey: string, affixLike: boolean):
   return t;
 }
 
-function collectWikiLinks(body: string, surfaceKey: string, into: string[]): void {
+function collectWikiLinks(body: string, surfaceKey: string, into: string[], isCjkSection = false): void {
   const re = /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(body)) !== null) {
-    const title = m[1] || '';
-    if (/^(File|Category|Special|Wiktionary|Template|Appendix|Help|Module|User|Talk|Reconstruction|Image):/i.test(title)) {
-      continue;
+  for (const line of body.split('\n')) {
+    // In CJK sections, bullet lines often carry English glosses after "—", ":", "(", etc.;
+    // keep only the headword side and ignore ASCII-only English gloss links.
+    const scan = isCjkSection ? line.split(/[—–:(（]/)[0] : line;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(scan)) !== null) {
+      const title = m[1] || '';
+      if (/^(File|Category|Special|Wiktionary|Template|Appendix|Help|Module|User|Talk|Reconstruction|Image):/i.test(title)) {
+        continue;
+      }
+      if (isCjkSection && /^[A-Za-z0-9\s'".,;:!?-]+$/.test(title)) continue;
+      const ok = acceptFamilyTerm(title, surfaceKey, false);
+      if (ok) into.push(ok);
     }
-    const ok = acceptFamilyTerm(title, surfaceKey, false);
-    if (ok) into.push(ok);
   }
 }
 
@@ -272,12 +284,62 @@ function itemsFromTemplate(
     out.push({ word: ok, label });
   };
 
-  if (COL_TEMPLATES.has(name) || LINK_TEMPLATES.has(name)) {
+  if (CJK_LINK_TEMPLATES.has(name)) {
+    const titleHint = named.title || named.titlename || groupHint;
+    // {{ja-r|猫%背|ねこ%ぜ|hunchback}} / {{zh-l|小貓/小猫|kitten}}: only positional[0] is the term.
+    const rawHead = (positional[0] || named.term || '').trim();
+    if (rawHead && rawHead !== '-') {
+      const cleaned = rawHead.split('/')[0].replace(/[%^]/g, '').replace(/\./g, '').trim();
+      push(cleaned, false, posFromWiki(named.pos) || phraseKindLabel(titleHint));
+    }
+    return out;
+  }
+
+  if (ZH_DER_TEMPLATES.has(name)) {
+    const titleHint = named.title || named.titlename || groupHint;
+    for (const p of positional) {
+      if (!p || p === '-' || p.startsWith('!')) continue;
+      if (p.includes('{{')) {
+        for (const inner of scanTemplates(p)) {
+          out.push(...itemsFromTemplate(inner.name, inner.positional, inner.named, surfaceKey, titleHint));
+        }
+        continue;
+      }
+      const head = p.split(':')[0].split('/')[0].trim();
+      if (head) push(head, false, phraseKindLabel(titleHint));
+    }
+    return out;
+  }
+
+  if (LINK_TEMPLATES.has(name)) {
+    const start = /^[a-z]{2,3}(?:-[a-z]+)?$/i.test(positional[0] || '') ? 1 : 0;
+    const titleHint = named.title || named.titlename || groupHint;
+    // Only the linked headword (positional[start], or alt/display when target is empty) — never
+    // positional[start + 2] (the English gloss) or positional[start + 1] (reading/transliteration).
+    const rawTarget = (positional[start] || '').trim();
+    const chosen =
+      (rawTarget && rawTarget !== '-' ? rawTarget : '') ||
+      (named.term && named.term !== '-' ? named.term : '') ||
+      (positional[start + 1] && positional[start + 1] !== '-' ? positional[start + 1] : '') ||
+      (named.alt && named.alt !== '-' ? named.alt : '');
+    if (chosen) {
+      push(chosen, false, posFromWiki(named.pos) || phraseKindLabel(titleHint));
+    }
+    return out;
+  }
+
+  if (COL_TEMPLATES.has(name)) {
     const start = /^[a-z]{2,3}(?:-[a-z]+)?$/i.test(positional[0] || '') ? 1 : 0;
     const titleHint = named.title || named.titlename || groupHint;
     for (let i = 0; i < positional.slice(start).length; i++) {
       const p = positional[start + i];
       if (!p || p === '-' || p.startsWith('!')) continue;
+      if (p.includes('{{')) {
+        for (const inner of scanTemplates(p)) {
+          out.push(...itemsFromTemplate(inner.name, inner.positional, inner.named, surfaceKey, titleHint));
+        }
+        continue;
+      }
       const qn = named[`q${i + 1}`] || named[`qq${i + 1}`];
       push(p, false, posFromWiki(qn) || posFromWiki(named.pos) || phraseKindLabel(qn) || phraseKindLabel(titleHint));
     }
@@ -310,7 +372,7 @@ function itemsFromTemplate(
   return out;
 }
 
-function parseHeadingGroups(scope: string, surfaceKey: string): Map<WordFamilyRelation, WordFamilyItem[]> {
+function parseHeadingGroups(scope: string, surfaceKey: string, isCjkSection = false): Map<WordFamilyRelation, WordFamilyItem[]> {
   const groups = new Map<WordFamilyRelation, WordFamilyItem[]>();
   const heading = /^(={3,})\s*([^=\n]+?)\s*\1\s*$/gm;
   const found: Array<{ title: string; index: number; len: number }> = [];
@@ -328,10 +390,15 @@ function parseHeadingGroups(scope: string, surfaceKey: string): Map<WordFamilyRe
     if (!relation) continue;
     const body = scope.slice(start, end);
     const items: WordFamilyItem[] = [];
+    const topTemplates = scanTemplates(body);
+    // Strip top-level templates before collecting raw [[...]] links so English gloss links
+    // nested inside {{ja-r|...|[[gloss]]}} or {{zh-l|...|[[gloss]]}} never leak out.
+    let strippedBody = body;
+    for (const t of topTemplates) strippedBody = strippedBody.split(t.source).join(' ');
     const words: string[] = [];
-    collectWikiLinks(body, surfaceKey, words);
+    collectWikiLinks(strippedBody, surfaceKey, words, isCjkSection);
     for (const w of words) items.push({ word: w });
-    for (const t of scanTemplates(body)) {
+    for (const t of topTemplates) {
       const titleHint = t.named.title || t.named.titlename || found[i].title;
       items.push(...itemsFromTemplate(t.name, t.positional, t.named, surfaceKey, titleHint));
     }
@@ -475,6 +542,8 @@ function groupsFromBuckets(buckets: FamilyBuckets, surfaceKey = ''): WordFamilyG
     'alternatives', 'derived', 'related', 'phrases', 'affixes', 'roots', 'seeAlso',
   ];
   const out: WordFamilyGroup[] = [];
+  // Words already listed under alternatives/derived/related/phrases are not repeated under seeAlso.
+  const shownHigher = new Set<string>();
   for (const relation of order) {
     const items = buckets.get(relation);
     if (!items || !items.length) continue;
@@ -482,8 +551,9 @@ function groupsFromBuckets(buckets: FamilyBuckets, surfaceKey = ''): WordFamilyG
     const unique: WordFamilyItem[] = [];
     for (const it of items) {
       const k = foldLookupKey(it.word);
-      if (!k || seen.has(k)) {
-        if (k && it.label) {
+      if (!k || (relation === 'seeAlso' && shownHigher.has(k))) continue;
+      if (seen.has(k)) {
+        if (it.label) {
           const hit = unique.find((u) => foldLookupKey(u.word) === k);
           if (hit && !hit.label) hit.label = it.label;
         }
@@ -495,13 +565,21 @@ function groupsFromBuckets(buckets: FamilyBuckets, surfaceKey = ''): WordFamilyG
     if (!unique.length) continue;
     // The closest members are kept when a long list is cut: "give up" is not lost behind
     // forty alphabetically earlier phrases ("give a damn", "give a fig").
+    let finalItems: WordFamilyItem[];
     if (relation === 'derived' || relation === 'phrases' || relation === 'related') {
       const indexed = unique.map((it, i) => ({ it, i, r: familyRank(it.word, surfaceKey, relation) }));
       indexed.sort((a, b) => a.r - b.r || a.i - b.i);
-      out.push({ relation, items: indexed.slice(0, relation === 'phrases' ? PHRASE_INTAKE : FAMILY_CAP).map((x) => x.it) });
+      finalItems = indexed.slice(0, relation === 'phrases' ? PHRASE_INTAKE : FAMILY_CAP).map((x) => x.it);
     } else {
-      out.push({ relation, items: unique.slice(0, FAMILY_CAP) });
+      finalItems = unique.slice(0, FAMILY_CAP);
     }
+    if (relation === 'alternatives' || relation === 'derived' || relation === 'related' || relation === 'phrases') {
+      for (const it of finalItems) {
+        const k = foldLookupKey(it.word);
+        if (k) shownHigher.add(k);
+      }
+    }
+    out.push({ relation, items: finalItems });
   }
   return out;
 }
@@ -726,7 +804,8 @@ export function buildWordFamily(opts: {
     (new RegExp(`^==\\s*${sectionName}\\s*==\\s*$`, 'm').test(opts.wikitext) || !/^==[^=\n]+==\s*$/m.test(opts.wikitext));
   if (opts.wikitext && hasSection) {
     const scope = extractLanguageSection(opts.wikitext, sectionName);
-    const fromHeadings = parseHeadingGroups(scope, surfaceKey);
+    const isCjkSection = sectionName === 'Chinese' || sectionName === 'Japanese' || sectionName === 'Korean';
+    const fromHeadings = parseHeadingGroups(scope, surfaceKey, isCjkSection);
     for (const [rel, items] of fromHeadings) {
       addUniqueItems(buckets, rel, items, surfaceKey);
     }

@@ -77,9 +77,34 @@ function wrapWikipediaDocument(html: string, language: string, title: string): s
 }
 
 export class WikipediaService extends BaseService {
+  private static readonly MAX_CACHE_ENTRIES = 100;
+  private static readonly MAX_THUMB_ENTRIES = 200;
   private cache = new Map<string, { result: WikipediaSearchResult; timestamp: number }>();
   private cacheTimeout = 60 * 60 * 1000; // 1 hour
   private thumbCache = new Map<string, string>();
+
+  private getCached(key: string): WikipediaSearchResult | undefined {
+    const cached = this.cache.get(key);
+    if (!cached) return undefined;
+    if (Date.now() - cached.timestamp >= this.cacheTimeout) {
+      this.cache.delete(key);
+      return undefined;
+    }
+    // Refresh recency for LRU eviction.
+    this.cache.delete(key);
+    this.cache.set(key, cached);
+    return cached.result;
+  }
+
+  private setCached(key: string, result: WikipediaSearchResult): void {
+    this.cache.delete(key);
+    this.cache.set(key, { result, timestamp: Date.now() });
+    while (this.cache.size > WikipediaService.MAX_CACHE_ENTRIES) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
+    }
+  }
 
   /**
    * Search Wikipedia for a term
@@ -90,9 +115,9 @@ export class WikipediaService extends BaseService {
     if (!q) return { query: term, results: [], totalResults: 0 };
     const cacheKey = `${q.toLowerCase()}_${language}_${limit}`;
 
-    const cached = this.cache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < this.cacheTimeout) {
-      return cached.result;
+    const cached = this.getCached(cacheKey);
+    if (cached) {
+      return cached;
     }
 
     try {
@@ -126,7 +151,7 @@ export class WikipediaService extends BaseService {
       };
 
       if (result.results.length > 0) {
-        this.cache.set(cacheKey, { result, timestamp: Date.now() });
+        this.setCached(cacheKey, result);
       }
       return result;
     } catch (error) {
@@ -136,7 +161,7 @@ export class WikipediaService extends BaseService {
       }
       const fallback = await this.searchAPI(q, language, limit);
       if (fallback.results.length > 0) {
-        this.cache.set(cacheKey, { result: fallback, timestamp: Date.now() });
+        this.setCached(cacheKey, fallback);
       }
       return fallback;
     }
@@ -151,9 +176,9 @@ export class WikipediaService extends BaseService {
     const q = String(term || '').trim();
     if (!q) return { query: term, results: [], totalResults: 0 };
     const cacheKey = `hits_${q.toLowerCase()}_${language}_${limit}`;
-    const cached = this.cache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < this.cacheTimeout) {
-      return cached.result;
+    const cached = this.getCached(cacheKey);
+    if (cached) {
+      return cached;
     }
 
     try {
@@ -211,7 +236,7 @@ export class WikipediaService extends BaseService {
       };
 
       if (results.length > 0) {
-        this.cache.set(cacheKey, { result, timestamp: Date.now() });
+        this.setCached(cacheKey, result);
       }
       return result;
     } catch (error) {
@@ -255,7 +280,7 @@ export class WikipediaService extends BaseService {
         };
 
         if (results.length > 0) {
-          this.cache.set(cacheKey, { result, timestamp: Date.now() });
+          this.setCached(cacheKey, result);
         }
         return result;
       } catch (fallbackError) {
@@ -345,8 +370,13 @@ export class WikipediaService extends BaseService {
       const ctype = response.contentType || 'image/jpeg';
       if (!ctype.startsWith('image/')) return undefined;
       const dataUrl = `data:${ctype};base64,${bytesToBase64(response.bytes)}`;
-      if (this.thumbCache.size > 200) this.thumbCache.clear();
+      this.thumbCache.delete(source);
       this.thumbCache.set(source, dataUrl);
+      while (this.thumbCache.size > WikipediaService.MAX_THUMB_ENTRIES) {
+        const oldest = this.thumbCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.thumbCache.delete(oldest);
+      }
       return dataUrl;
     } catch (error) {
       console.warn('Wikipedia thumb fetch failed', source, error);

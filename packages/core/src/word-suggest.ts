@@ -157,13 +157,44 @@ async function fetchRemote(k: string): Promise<Remote> {
   const exact = listed.find((r) => r.word === k);
   const common = (exact && freq(exact) >= 0.5) || listed.some((r) => r.word !== k && freq(r) >= 0.1);
   if (common || localMatches(k, 1).length || k.length < 4) return { words, fixes: [] };
-  const near = await http
-    .requestJson<DatamuseRow[]>(`https://api.datamuse.com/words?sp=${encodeURIComponent(k)}&md=f&max=10`, { timeoutMs: 2500 })
-    .catch((): DatamuseRow[] => []);
-  const fixes = (Array.isArray(near) ? near : [])
-    .filter((r) => r.word && freq(r) >= 0.5 && typoDistance(r.word, k) <= 2)
-    .sort((a, b) => freq(b) - freq(a))
-    .map((r) => String(r.word));
+  // Query exact-length spelling edits (sp=), phonetic/fuzzy matches (sl=), and a stem-prefix
+  // wildcard (sp=stem*) in parallel so missing/transposed letters like "tinctur" or "tinctre"
+  // resolve to "tincture" even when bare sp= returns nothing.
+  const stem = k.slice(0, Math.max(3, k.length - 1));
+  const [near, soundsLike, stemWild] = await Promise.all([
+    http
+      .requestJson<DatamuseRow[]>(`https://api.datamuse.com/words?sp=${encodeURIComponent(k)}&md=f&max=10`, { timeoutMs: 2500 })
+      .catch((): DatamuseRow[] => []),
+    http
+      .requestJson<DatamuseRow[]>(`https://api.datamuse.com/words?sl=${encodeURIComponent(k)}&md=f&max=15`, { timeoutMs: 2500 })
+      .catch((): DatamuseRow[] => []),
+    http
+      .requestJson<DatamuseRow[]>(`https://api.datamuse.com/words?sp=${encodeURIComponent(`${stem}*`)}&md=fp&max=30`, { timeoutMs: 2500 })
+      .catch((): DatamuseRow[] => []),
+  ]);
+  const byWord = new Map<string, { word: string; f: number; d: number }>();
+  for (const r of [
+    ...listed,
+    ...(Array.isArray(near) ? near : []),
+    ...(Array.isArray(soundsLike) ? soundsLike : []),
+    ...(Array.isArray(stemWild) ? stemWild : []),
+  ]) {
+    if (!r?.word) continue;
+    const w = String(r.word).trim();
+    const low = w.toLowerCase();
+    if (!low || low === k) continue;
+    if ((r.tags || []).includes('prop')) continue;
+    if (!k.includes(' ') && low.includes(' ')) continue;
+    const f = freq(r);
+    if (f < 0.05) continue;
+    const d = typoDistance(low, k);
+    if (d > 2) continue;
+    const prev = byWord.get(low);
+    if (!prev || f > prev.f) byWord.set(low, { word: w, f, d });
+  }
+  const fixes = [...byWord.values()]
+    .sort((a, b) => a.d - b.d || b.f - a.f)
+    .map((x) => x.word);
   return { words, fixes };
 }
 

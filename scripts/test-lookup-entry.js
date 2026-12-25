@@ -472,6 +472,23 @@ configureCore({ ...coreConfig, lookupCache: { get: () => null, set: () => {} } }
     assert.notEqual(txSvc.updateSignature(r0), txSvc.updateSignature(rLateSyn), 'updateSignature catches top-level synonyms');
   }
 
+  // WikipediaService.cache is LRU-capped at 100 entries.
+  {
+    const { WikipediaService } = fixture.exports;
+    const wiki = new WikipediaService();
+    wiki.request = async (url) => {
+      const slug = decodeURIComponent(url.split('/').pop() || '');
+      return { title: slug, extract: `Summary for ${slug}`, pageid: 1 };
+    };
+    for (let i = 0; i < 120; i++) {
+      await wiki.search(`term_${i}`, 'en');
+    }
+    const stats = wiki.getCacheStats();
+    assert.equal(stats.size, 100, 'WikipediaService cache stays capped at 100 entries');
+    assert.ok(!stats.entries.includes('term_0_en_5'), 'oldest entry evicted');
+    assert.ok(stats.entries.includes('term_119_en_5'), 'newest entry retained');
+  }
+
   // Built-in offline Easter egg for "phevere" regardless of letter case.
   configureCore({
     ...coreConfig,

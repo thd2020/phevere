@@ -101,7 +101,7 @@ import { normalizeQuery, cacheKeyFor, trimEdges, sanitize, NormalizedQuery, fold
 import { isGrammaticalFormOfGloss, splitSurfaceAndLemma, sameLookupFold, stripGlossText, stripSisterProjects } from './lookup-policy';
 import { alignSenseNotes, alignWikiSenses, extractInlineSenseNotes, glossLabelMark, glossOwnHtml, isExampleCoveredByCollocations, isUmbrellaHeadingGloss, kaikkiSenseNotes, notesFields, stripCollocationExamples, wikiSenseSections, type WikiPosSection } from './sense-notes';
 import { datamuseEntry, datamusePosOrder, formLine, formOfGlossLemma, formOfLemmaFromGlosses, hasOwnFormEntry, isCitationGloss, isOwnNounGloss, isRegularInflection, resolveFormOf } from './form-of';
-import { buildEtymology, EtymologyLink } from './etymology';
+import { buildEtymology, extractLanguageSection, EtymologyLink } from './etymology';
 import { lookupMorpheme, morphemeOffers, parseMorphemeQuery } from './morpheme';
 import { groupYoudaoEtymologies, sameHeadword, serializeEtymologySources } from './etymology-sources';
 import { languageDisplayName, t } from './i18n/runtime';
@@ -1918,7 +1918,9 @@ export class DictionaryService extends BaseService {
     const kaikkiDir = kaikkiLanguage(lang);
     if (kaikkiDir) {
       if (ctx.isSourceEnabled('Kaikki')) {
-        queue('kaikki', `${caseKey}@${lang}`, () => fetchKaikki(http, word, kaikkiDir, { languages: new Set([lang]) }), false);
+        // Chinese entries on Kaikki may use zh, cmn (Mandarin), or lzh (Literary Chinese).
+        const kaikkiLangs = lang === 'zh' ? new Set(['zh', 'cmn', 'lzh']) : new Set([lang]);
+        queue('kaikki', `${caseKey}@${lang}`, () => fetchKaikki(http, word, kaikkiDir, { languages: kaikkiLangs }), false);
       }
       return;
     }
@@ -1930,6 +1932,7 @@ export class DictionaryService extends BaseService {
         !results.some(
           (r: any) =>
             r?.status === 'ok' &&
+            (!r.data?.actualLanguage || r.data.actualLanguage === 'en') &&
             (r.data?.definitions || []).some((d: Definition) => !isNameOnlyGloss(d.meaning)),
         ),
     );
@@ -2617,10 +2620,19 @@ export class DictionaryService extends BaseService {
             examples.push(...senses.examples);
             sources.push(LANGUAGE_SOURCE_LABELS[type]);
             if (type === 'kaikki' && senses.languages?.length) {
-              const firstLang = senses.languages[0];
+              const normLang = (l: { code: string; name: string }) =>
+                l.code === 'cmn' ? { code: 'zh', name: 'Chinese' } : l;
+              const normalized = senses.languages.map(normLang);
+              const firstLang = normalized[0];
               if (!fallbackLang && firstLang.code !== 'en') fallbackLang = firstLang.code;
               if (!entryLangs) {
-                entryLangs = senses.languages.map((l, idx) => ({ code: l.code, name: l.name, ...(idx === 0 ? { current: true } : {}) }));
+                entryLangs = normalized.map((l, idx) => ({ code: l.code, name: l.name, ...(idx === 0 ? { current: true } : {}) }));
+              } else {
+                for (const l of normalized) {
+                  if (!entryLangs.some((e) => e.code === l.code)) {
+                    entryLangs = [...entryLangs, { code: l.code, name: l.name }];
+                  }
+                }
               }
             }
           }
@@ -3522,35 +3534,85 @@ export class DictionaryService extends BaseService {
       }
       // Removed verbose API response logging to prevent HTML floods
 
+      // Surface Mandarin/Chinese entries that Wiktionary REST places under `other`, and resolve
+      // Simplified Chinese {{zh-see|TRAD}} soft redirects (e.g. "猫" -> "貓") so Chinese/Mandarin
+      // senses appear alongside Japanese when available.
+      if (!Array.isArray(response?.zh) || !response.zh.length) {
+        const otherZh = Array.isArray(response?.other)
+          ? response.other.filter((e: any) => /^(?:chinese|mandarin)$/i.test(String(e?.language || '').trim()))
+          : [];
+        if (otherZh.length) {
+          response = { ...response, zh: otherZh };
+        } else if (language === 'zh' || isAmbiguousHan(term)) {
+          const wtEarly = (wikiPageTitle !== term ? await fetchWikitext(wikiPageTitle) : await wikiTextPromise).text;
+          const zhBlock = wtEarly ? extractLanguageSection(wtEarly, 'Chinese') : '';
+          const zhSee = /\{\{\s*zh-see\s*\|\s*([^|}\n]+)/i.exec(zhBlock)?.[1]?.trim();
+          if (zhSee && zhSee !== term) {
+            const tradPage = await this.wiktionaryDefinitions(zhSee);
+            if (Array.isArray(tradPage?.zh) && tradPage.zh.length) {
+              response = { ...response, zh: tradPage.zh };
+            }
+          }
+        }
+      }
+
       // Prioritize the language detected or specified. A word English borrowed ("paparazzo",
       // detected as Italian) has senses there that only repeat the word as its English
-      // translation; the English section is the one with meanings.
+      // translation; the English section is the one with meanings. Conversely, an English
+      // name-only stub ("bonjour": "A surname from French.") must not override the real French entry.
       const echoesWord = (list: any[]) =>
         Array.isArray(list) &&
         list.every((e) =>
           (e?.definitions || []).every((d: any) => foldLookupKey(stripGlossText(String(d?.definition || '')).replace(/\(.*\)/g, '')) === foldLookupKey(term)),
         );
+      const hasSubstantiveSenses = (code: string) =>
+        sectionSenses(response, code).some(
+          (d) => !isCitationGloss(String(d.definition || '')) && !isNameOnlyGloss(String(d.definition || '')),
+        );
       const own = response ? response[language] : null;
-      // A detected language gives way to the page's English entry (englishFirst).
+      // A detected language gives way to the page's English entry (englishFirst), unless the English
+      // section is only a surname/place-name stub while the detected language has real senses.
       const englishEntry =
-        preferEnglish && language !== 'en' && sectionSenses(response, 'en').some((d) => !isCitationGloss(String(d.definition || '')));
+        preferEnglish &&
+        language !== 'en' &&
+        (hasSubstantiveSenses('en') ||
+          (!hasSubstantiveSenses(language) &&
+            sectionSenses(response, 'en').some((d) => !isCitationGloss(String(d.definition || '')))));
       if (preferEnglish && language !== 'en') this.rememberEnglishEntry(text, language, englishEntry);
       let shownKey = chosen && own ? language : englishEntry || !(own && !(language !== 'en' && response.en && echoesWord(own))) ? 'en' : language;
       let langData = response ? response[shownKey] : null;
       let languages = entryLanguages(response, shownKey);
 
-      // If the requested/guessed section (often 'en') is absent or empty on this page and the user
-      // didn't explicitly pick a language, display the best real language section present on the
-      // page (e.g. French for "maison", Spanish for "hablar") so senses AND language tag both show.
+      // If the requested/guessed section (often 'en') is absent, empty, or only a surname stub while
+      // another language has real non-name senses (e.g. French "bonjour", German "Haus"), display
+      // that real language section when the user didn't explicitly pick a language.
+      const shownSubstantive = Array.isArray(langData) && langData.length > 0 && hasSubstantiveSenses(shownKey);
+      const otherHasSubstantive = !chosen && !!languages?.some((l) => l.code !== shownKey && hasSubstantiveSenses(l.code));
       const hasRealShown =
-        Array.isArray(langData) &&
-        langData.length > 0 &&
-        sectionSenses(response, shownKey).some((d) => !isCitationGloss(String(d.definition || '')));
+        shownSubstantive ||
+        (!otherHasSubstantive &&
+          Array.isArray(langData) &&
+          langData.length > 0 &&
+          sectionSenses(response, shownKey).some((d) => !isCitationGloss(String(d.definition || ''))));
       if (!chosen && !hasRealShown && languages?.length) {
         const localHint = detectLanguageLocal(text).lang;
+        const substantiveCount = (code: string) =>
+          sectionSenses(response, code).filter(
+            (d) => !isCitationGloss(String(d.definition || '')) && !isNameOnlyGloss(String(d.definition || '')),
+          ).length;
         const senseCount = (code: string) =>
           sectionSenses(response, code).filter((d) => !isCitationGloss(String(d.definition || ''))).length;
         const pick =
+          languages.find((l) => l.code === language && substantiveCount(l.code) > 0) ||
+          languages.find((l) => l.code === localHint && l.code !== 'en' && substantiveCount(l.code) > 0) ||
+          [...languages]
+            .filter((l) => l.code !== 'en' && substantiveCount(l.code) > 0)
+            .sort((a, b) => {
+              const aMajor = LANGUAGE_NAMES[a.code] ? 1 : 0;
+              const bMajor = LANGUAGE_NAMES[b.code] ? 1 : 0;
+              if (aMajor !== bMajor) return bMajor - aMajor;
+              return substantiveCount(b.code) - substantiveCount(a.code);
+            })[0] ||
           languages.find((l) => l.code === language && senseCount(l.code) > 0) ||
           languages.find((l) => l.code === localHint && l.code !== 'en' && senseCount(l.code) > 0) ||
           [...languages]

@@ -74,6 +74,14 @@ const core = mod.exports;
         if (url.includes('sp=definately&')) {
           return [{ word: 'definately', tags: ['f:0.007'] }, { word: 'definitely', tags: ['f:13.5'] }, { word: 'delicately', tags: ['f:1.6'] }];
         }
+        if (url.includes('sp=tinctur*') || url.includes('sp=tinctur&')) return [];
+        if (url.includes('sl=tinctur') || url.includes('sp=tinctu*')) {
+          return [
+            { word: 'tincture', tags: ['n', 'f:0.4'] },
+            { word: 'tinctured', tags: ['v', 'f:5.0'] },
+            { word: 'picture', tags: ['n', 'f:120'] },
+          ];
+        }
         return [];
       },
       async requestText() { return { ok: false, status: 0, text: '' }; },
@@ -95,6 +103,11 @@ const core = mod.exports;
   assert.deepEqual(await core.suggestWords('recieve', 4), ['receive', 'relieve'], 'local correction before rare misspellings');
   assert.deepEqual(await core.suggestWords('equip', 4), ['equipment'], 'no doubled-consonant form, and not the typed word');
   assert.deepEqual(await core.suggestWords('paparaz', 4), ['paparazzi'], 'rare but real words stay');
+  assert.deepEqual(
+    await core.suggestWords('tinctur', 4),
+    ['tincture', 'tinctured'],
+    'missing-letter typo "tinctur" returns "tincture" (d=1) before "tinctured" (d=2) and filters distant "picture"',
+  );
   console.log('word-suggest: ok');
 })().catch((e) => {
   console.error(e);

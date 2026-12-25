@@ -527,6 +527,37 @@ assert.ok(danish.includes('afgive') && !danish.includes('give up') && !danish.in
 const swedish = words(buildWordFamily({ surface: 'give', wikitext: givePage, language: 'sv', definitions: [] }));
 assert.ok(!swedish.includes('give up') && !swedish.includes('afgive'), 'a language the page has no section for gets no family from it');
 
+// CJK word-family extraction must not leak template names (ja-r, l, der-top) or English glosses,
+// and words already in `related` must not be repeated under `seeAlso`.
+{
+  const nekoPage = `==Japanese==
+===Noun===
+# cat
+====Derived terms====
+{{der-top|Derived terms}}
+* {{ja-r|猫%背|ねこ%ぜ|[[hunchback]]}}
+* {{l|ja|子猫|こねこ|kitten}}
+* {{col3|ja|{{ja-r|野良猫|のらねこ|stray cat}}}}
+* [[黒猫]] — [[black cat]]
+{{der-bottom}}
+====Related terms====
+* {{ja-r|虎|とら|tiger}}
+====See also====
+* {{ja-r|虎|とら|tiger}}
+* {{ja-r|犬|いぬ|dog}}
+`;
+  const fam = buildWordFamily({ surface: '猫', wikitext: nekoPage, language: 'ja', definitions: [] });
+  const allWords = words(fam);
+  assert.ok(allWords.includes('猫背') && allWords.includes('子猫') && allWords.includes('野良猫') && allWords.includes('黒猫'), `CJK terms extracted: ${allWords.join(', ')}`);
+  for (const leak of ['ja-r', 'l', 'Derived terms', 'hunchback', 'kitten', 'stray cat', 'black cat', 'tiger', 'dog', 'ねこぜ', 'こねこ']) {
+    assert.ok(!allWords.includes(leak), `must not leak "${leak}" into CJK word family (${allWords.join(', ')})`);
+  }
+  const relWords = (fam.find((g) => g.relation === 'related')?.items || []).map((i) => i.word);
+  const seeWords = (fam.find((g) => g.relation === 'seeAlso')?.items || []).map((i) => i.word);
+  assert.ok(relWords.includes('虎'), '虎 stays in related');
+  assert.ok(!seeWords.includes('虎') && seeWords.includes('犬'), 'related terms are deduplicated out of seeAlso');
+}
+
 // A word book keeps spellings only, so an entry opened in another language whose spelling has an
 // English entry (Danish "give") is not offered to one; a word with no English entry still is.
 {
