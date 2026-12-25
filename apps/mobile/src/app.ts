@@ -1958,11 +1958,15 @@ async function lookup(raw: string, fromHist = false, keepTab?: ResultTab, lang?:
       if (resultTab === 'translation' || resultTab === 'wikipedia') resultTab = 'lexicon';
       return;
     }
-    void loadWikiHits(next.word || q).then(() => {
-      if (tab === 'lookup' && resultTab === 'wikipedia') {
-        void maybeAutoOpenWiki().then(() => paint());
-      }
-    });
+    if (!wiki.length && !wikiLoading && !wikiArticle) {
+      void loadWikiHits(next.word || q).then(() => {
+        if (tab === 'lookup' && resultTab === 'wikipedia' && !wikiArticle) {
+          void maybeAutoOpenWiki().then(() => {
+            if (!readingWikiArticle()) paint();
+          });
+        }
+      });
+    }
   } catch (err) {
     if (generation !== lookupGeneration) return;
     lookupError = err instanceof Error ? err.message : String(err);
