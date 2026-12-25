@@ -11,7 +11,27 @@ import urllib.request
 APP = Path(__file__).resolve().parents[1] / 'android' / 'app'
 CACHE = APP / 'build' / 'speech-downloads'
 OUT = APP / 'build' / 'generated' / 'speech-v2'
-VERSION = 'espeak-1.52.0-sherpa-1.13.3'
+VERSION = 'espeak-1.52.0-slim-sherpa-1.13.3'
+# OfflineSpeech.java only requests en-us, en-gb, cmn, and [[phoneme]] input.
+# Repack only core phoneme tables + EN/CMN dicts & lang definitions (~0.95 MiB vs 8.79 MiB).
+ESPEAK_CORE = {
+    'espeak-ng-data/phondata',
+    'espeak-ng-data/phondata-manifest',
+    'espeak-ng-data/phonindex',
+    'espeak-ng-data/phontab',
+    'espeak-ng-data/intonations',
+    'espeak-ng-data/en_dict',
+    'espeak-ng-data/cmn_dict',
+}
+ESPEAK_LANG_PREFIXES = (
+    'espeak-ng-data/lang/gmw/en',
+    'espeak-ng-data/lang/sit/cmn',
+)
+ESPEAK_REQUIRED = ESPEAK_CORE | {
+    'espeak-ng-data/lang/gmw/en',
+    'espeak-ng-data/lang/gmw/en-US',
+    'espeak-ng-data/lang/sit/cmn',
+}
 ASSETS = [
     ('sherpa-onnx-1.13.3.aar',
      'https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.3/sherpa-onnx-1.13.3.aar',
@@ -28,6 +48,31 @@ ASSETS = [
 def digest(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def keep_espeak_entry(name):
+    if name in ESPEAK_CORE or name == 'espeak-ng-data/voices/':
+        return True
+    return any(name == prefix or name.startswith(prefix + '-') for prefix in ESPEAK_LANG_PREFIXES)
+
+
+def repack_espeak_data(raw_zip, dest):
+    kept = set()
+    with zipfile.ZipFile(io.BytesIO(raw_zip)) as src, \
+         zipfile.ZipFile(dest, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as dst:
+        for info in sorted(src.infolist(), key=lambda i: i.filename):
+            if not keep_espeak_entry(info.filename):
+                continue
+            out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+            out_info.external_attr = info.external_attr
+            if info.is_dir():
+                dst.writestr(out_info, b'', compress_type=zipfile.ZIP_STORED)
+            else:
+                dst.writestr(out_info, src.read(info), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+            kept.add(info.filename)
+    missing = sorted(ESPEAK_REQUIRED - kept)
+    if missing:
+        raise RuntimeError('Missing required eSpeak voice data entries: ' + ', '.join(missing))
 
 
 def main():
@@ -53,7 +98,7 @@ def main():
         data = [b for b in data if 'espeak-ng-data/en_dict' in zipfile.ZipFile(io.BytesIO(b)).namelist()]
         if len(data) != 1:
             raise RuntimeError('Missing or ambiguous eSpeak voice data')
-        (voice_root / 'espeak-data.zip').write_bytes(data[0])
+        repack_espeak_data(data[0], voice_root / 'espeak-data.zip')
     # The APK's prebuilt libttsespeak.so uses 4 KB pages, which Android 15+ 16 KB devices
     # reject. Gradle builds it from this source tree with NDK r28 instead.
     shutil.rmtree(OUT / 'jniLibs', ignore_errors=True)
