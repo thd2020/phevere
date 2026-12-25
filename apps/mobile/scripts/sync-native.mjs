@@ -16,7 +16,10 @@ if (!existsSync(dist)) {
 async function sync(dest) {
   await rm(dest, { recursive: true, force: true });
   await mkdir(path.dirname(dest), { recursive: true });
-  await cp(dist, dest, { recursive: true });
+  await cp(dist, dest, {
+    recursive: true,
+    filter: (src) => !src.endsWith('.map'),
+  });
   console.log('synced', dest);
 }
 

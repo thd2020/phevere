@@ -1,11 +1,12 @@
 // Bundled like the desktop (src/fonts.ts), so the app renders the same offline and where
-// Google Fonts is blocked.
+// Google Fonts is blocked. vite.config.ts strips legacy .woff fallbacks and unused
+// cyrillic-ext/vietnamese subsets while preserving each package's unicode-range tables.
 import '@fontsource/outfit/400.css';
 import '@fontsource/outfit/500.css';
 import '@fontsource/outfit/600.css';
 import '@fontsource/outfit/700.css';
-import '@fontsource-variable/source-serif-4/opsz.css';
-import '@fontsource-variable/source-serif-4/opsz-italic.css';
+import '@fontsource-variable/source-serif-4/wght.css';
+import '@fontsource-variable/source-serif-4/wght-italic.css';
 import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource/ibm-plex-mono/500.css';
 import '@fontsource/ibm-plex-mono/600.css';
