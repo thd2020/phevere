@@ -58,7 +58,7 @@
 .wb-scope__more svg { width: 16px; height: 16px; }
 .wb-scope__more:hover,
 .wb-scope__more[aria-expanded='true'] { background: #3a3431; }
-.wb-library__bar { display: flex; justify-content: flex-end; margin: 0 0 10px; }
+.wb-library__bar { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
 .wb-sort { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
 .wb-sort .nbv-chip { height: 28px; padding: 0 12px; }
 .wb-scope__n { font: 600 11px/1 var(--nbv-ui, Outfit, system-ui, sans-serif); opacity: 0.6; font-variant-numeric: tabular-nums; }

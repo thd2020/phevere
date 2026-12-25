@@ -3614,6 +3614,20 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
     case 'wb-export':
       await exportWords(target.dataset.scope || 'mine', target.dataset.fmt === 'anki');
       return;
+    case 'wb-new': {
+      const book = await createUserBook('', []);
+      await refreshWords();
+      setWordsScope(book.bookId);
+      toast(t('mobile.books.made', { title: book.title }));
+      paint();
+      window.scrollTo({ top: 0 });
+      const titleInput = document.querySelector<HTMLInputElement>('input[name="book-title"]');
+      if (titleInput) {
+        titleInput.focus();
+        titleInput.select();
+      }
+      return;
+    }
     case 'wb-import':
       await pickAndImportNotebook();
       return;

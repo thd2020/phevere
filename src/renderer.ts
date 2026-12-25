@@ -2848,6 +2848,19 @@ function wireNotebookActions(root: HTMLElement): void {
       case 'wb-export':
         await exportWords(el.dataset.scope || 'mine', el.dataset.fmt === 'anki');
         return;
+      case 'wb-new': {
+        const book = await wordbookApi()?.createBook('', []);
+        await refreshWords();
+        if (book?.bookId) setWordsScope(book.bookId);
+        rerenderNotebook();
+        document.querySelector('.main-shell')?.scrollTo({ top: 0 });
+        const titleInput = document.querySelector<HTMLInputElement>('input[name="book-title"]');
+        if (titleInput) {
+          titleInput.focus();
+          titleInput.select();
+        }
+        return;
+      }
       case 'wb-import':
         await importWords();
         return;
@@ -3023,8 +3036,13 @@ function wireNotebookActions(root: HTMLElement): void {
     answerCurrentReview({ typed });
   });
   root.addEventListener('keydown', (ev) => {
-    if (ev.key !== 'Enter' && ev.key !== ' ') return;
     const el = ev.target as HTMLElement;
+    if (ev.key === 'Enter' && el instanceof HTMLInputElement && el.name === 'book-title') {
+      ev.preventDefault();
+      el.blur();
+      return;
+    }
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
     if (el.tagName === 'BUTTON' || !el.dataset?.act) return;
     ev.preventDefault();
     void run(el, ev);

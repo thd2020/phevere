@@ -1,5 +1,7 @@
 # Word books
 
+2026-12-25. Custom word books can now be created from scratch via **Make a word book** in the word book library (**Add a word book**), beside **Import…**, in addition to creating a book from **Sources**.
+
 Ten books, ordered as a learning path:
 
 | Book | Level | Words | Source | Licence |

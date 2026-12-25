@@ -10,8 +10,8 @@
  * lookup (data-q).
  * The open list's chip in the switcher carries wb-menu (data-scope), which opens the list's
  * own menu (`bookMenuItems`): Export, Export for Anki and, for a book, Remove or Delete, as
- * Anki's deck menu and Quizlet's set menu hold them. The library's wb-import imports a file,
- * since an import adds a book.
+ * Anki's deck menu and Quizlet's set menu hold them. The library's wb-new creates an empty
+ * custom word book and wb-import imports a file, since both add a book.
  *
  * Sources (scope 'sources') lists My words grouped by the document or site they were saved
  * from. Its hooks: src-book (data-source) makes a word book from a source, src-add (data-source,
@@ -424,7 +424,7 @@ export function wordbookLibraryHtml(ctx: WordsContext, now = Date.now()): string
       </div>
     </li>`;
   }).join('');
-  return `<section class="wb-library"><div class="wb-library__bar"><button type="button" class="nbv-secondary" data-act="wb-import">${tHtml('notebook.books.import')}</button></div><ol class="wb-path">${items}</ol></section>`;
+  return `<section class="wb-library"><div class="wb-library__bar"><button type="button" class="nbv-primary" data-act="wb-new">${tHtml('notebook.books.makeBook')}</button><button type="button" class="nbv-secondary" data-act="wb-import">${tHtml('notebook.books.import')}</button></div><ol class="wb-path">${items}</ol></section>`;
 }
 
 /**

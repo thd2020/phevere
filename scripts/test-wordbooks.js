@@ -240,6 +240,7 @@ async function main() {
   assert.equal((sw.match(/data-act="wb-menu"/g) || []).length, 1, 'only the open list carries a menu');
   assert.match(sw, /data-act="wb-menu" data-scope="starter"/);
   assert.doesNotMatch(sw, /wb-scope__x/, 'no close button on the chips');
+  assert.match(core.wordbookLibraryHtml(ctx), /data-act="wb-new"/, 'Make a word book sits in the library, where books are added');
   assert.match(core.wordbookLibraryHtml(ctx), /data-act="wb-import"/, 'Import sits in the library, where books are added');
 
   // "Add to word book" offers the books you made or imported, ticked where the word is; never
