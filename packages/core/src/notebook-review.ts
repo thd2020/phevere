@@ -102,6 +102,14 @@ function isNew(e: NotebookEntry): boolean {
   return memoryLevel(e) === 0;
 }
 
+/** Local midnight `days` days from `ms`, exact across daylight-saving changes. */
+function addLocalDays(ms: number, days: number): number {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + days);
+  return d.getTime();
+}
+
 /** Whole days from one local midnight to another, right across daylight-saving changes. */
 function daysBetween(a: number, b: number): number {
   return Math.round((dayStart(b) - dayStart(a)) / DAY);
@@ -113,6 +121,7 @@ function daysBetween(a: number, b: number): number {
 /** Reviews due on each of the next `days` days, split by how firmly each word is held, with its words. */
 export function forecastChartHtml(entries: NotebookEntry[], now: number, days = 14, id = 'due'): string {
   const today = dayStart(now);
+  const langs = buildLangMap(entries);
   const slots = Array.from({ length: days }, () => ({ learning: [] as string[], young: [] as string[], mature: [] as string[] }));
   let overdue = 0;
   for (const e of entries) {
@@ -125,7 +134,7 @@ export function forecastChartHtml(entries: NotebookEntry[], now: number, days = 
     slots[Math.max(0, d)][key].push(clean(e.lemma));
   }
   const data: BarDatum[] = slots.map((s, i) => {
-    const at = today + i * DAY + DAY / 2;
+    const at = addLocalDays(today, i);
     const date = new Date(at);
     const total = s.learning.length + s.young.length + s.mature.length;
     const when = i === 0 ? t('notebook.review.forecast.today') : i === 1 ? t('notebook.review.forecast.tomorrow') : dayLabel(at);
@@ -154,14 +163,14 @@ export function forecastChartHtml(entries: NotebookEntry[], now: number, days = 
       ],
       mark: i === 0,
       aria: t('notebook.review.forecast.barAria', { day: when, count: total }),
-      detail: `<p class="lrc-read__head"><b>${esc(head)}</b> · ${dueText}</p>${parts.length ? `<p class="lrc-read__sub">${esc(formatList(parts, 'unit'))}</p>` : ''}${wordChips([...s.learning, ...s.young, ...s.mature])}`,
+      detail: `<p class="lrc-read__head"><b>${esc(head)}</b> · ${dueText}</p>${parts.length ? `<p class="lrc-read__sub">${esc(formatList(parts, 'unit'))}</p>` : ''}${wordChips([...s.learning, ...s.young, ...s.mature], 24, langs)}`,
     };
   });
   const totals = data.map((d) => d.segments.reduce((a, x) => a + x.value, 0));
   const sum = totals.reduce((a, b) => a + b, 0);
   const peak = totals.indexOf(Math.max(...totals));
   const peakText =
-    peak > 0 && totals[peak] ? ` · ${tHtml('notebook.review.forecast.peak', { day: dayLabel(today + peak * DAY + DAY / 2), count: totals[peak] })}` : '';
+    peak > 0 && totals[peak] ? ` · ${tHtml('notebook.review.forecast.peak', { day: dayLabel(addLocalDays(today, peak)), count: totals[peak] })}` : '';
   const summary = sum
     ? `<p class="lrc-read__head">${tHtml('notebook.review.forecast.summary', { total: bold(fmt(sum)), count: days, today: bold(fmt(totals[0])) })}${peakText}</p>`
     : `<p class="lrc-read__head">${tHtml('notebook.review.forecast.empty', { count: days })}</p>`;
@@ -182,7 +191,8 @@ export function forecastChartHtml(entries: NotebookEntry[], now: number, days = 
 /** Words saved (or, in a book, started) per day over twelve weeks, with the words of each day. */
 export function savedHeatmapHtml(entries: NotebookEntry[], now: number, noun: 'saved' | 'started' = 'saved', weeks = 12): string {
   const today = dayStart(now);
-  const start = dayStart(today - (weeks * 7 - 1) * DAY + DAY / 2);
+  const start = addLocalDays(today, -(weeks * 7 - 1));
+  const langs = buildLangMap(entries);
   const byDay = new Map<number, string[]>();
   for (const e of entries) {
     const t = Number(e.createdAt || 0);
@@ -195,7 +205,8 @@ export function savedHeatmapHtml(entries: NotebookEntry[], now: number, noun: 's
   const cells = [];
   // `noun` names what a day counts, words saved or (in a word book) started; each has its own sentences.
   const started = noun === 'started';
-  for (let d = start; d <= today; d = dayStart(d + DAY + DAY / 2)) {
+  for (let i = weeks * 7 - 1; i >= 0; i--) {
+    const d = addLocalDays(today, -i);
     const words = byDay.get(d) || [];
     const count = words.length
       ? tHtml(started ? 'notebook.review.heat.started' : 'notebook.review.heat.saved', { count: words.length })
@@ -203,7 +214,7 @@ export function savedHeatmapHtml(entries: NotebookEntry[], now: number, noun: 's
     cells.push({
       day: d,
       count: words.length,
-      detail: `<p class="lrc-read__head"><b>${esc(dayLabel(d))}</b> · ${count}</p>${wordChips(words)}`,
+      detail: `<p class="lrc-read__head"><b>${esc(dayLabel(d))}</b> · ${count}</p>${wordChips(words, 24, langs)}`,
     });
   }
   const total = cells.reduce((s, c) => s + c.count, 0);
@@ -286,8 +297,9 @@ function planHtml(entries: NotebookEntry[], goal: number, now: number, opts: Rev
 
 /* -------------------------------------------------------------------- quiz */
 
-function playButton(lemma: string, big = false): string {
-  return `<button type="button" class="vocab-play${big ? ' nbv-play-big' : ''}" data-act="nb-play" data-lemma="${esc(lemma)}" aria-label="${big ? tHtml('notebook.review.playWord') : tHtml('notebook.review.play', { word: lemma })}">${PLAY_ICON}</button>`;
+function playButton(lemma: string, big = false, sourceLang?: string): string {
+  const lang = vocabLookupLang({ lemma: clean(lemma), sourceLang: clean(sourceLang) });
+  return `<button type="button" class="vocab-play${big ? ' nbv-play-big' : ''}" data-act="nb-play" data-lemma="${esc(lemma)}"${lang ? ` data-lang="${esc(lang)}"` : ''} aria-label="${big ? tHtml('notebook.review.playWord') : tHtml('notebook.review.play', { word: lemma })}">${PLAY_ICON}</button>`;
 }
 
 type LangMap = ReadonlyMap<string, string>;
@@ -350,7 +362,7 @@ function promptHtml(q: ReviewQuestion, e: NotebookEntry, answered: boolean): str
     case 'synonym-choice':
     case 'antonym-choice':
     case 'flash':
-      return `<div class="nbv-quiz__word"><h3>${esc(q.lemma)}</h3>${reading ? `<p class="nbv-card__ipa">${esc(reading.ipa)}</p>` : ''}${playButton(q.lemma)}</div>`;
+      return `<div class="nbv-quiz__word"><h3>${esc(q.lemma)}</h3>${reading ? `<p class="nbv-card__ipa">${esc(reading.ipa)}</p>` : ''}${playButton(q.lemma, false, e.sourceLang)}</div>`;
     case 'word-choice':
     case 'recall':
     case 'spell-tiles':
@@ -363,11 +375,11 @@ function promptHtml(q: ReviewQuestion, e: NotebookEntry, answered: boolean): str
           ? `<div class="nbv-quiz__cue-row"><p class="nbv-quiz__cue" lang="${esc(clean(e.sourceLang) || 'en')}">${esc(q.cue)}</p>${lookupButton(q.cue.toLowerCase(), e.sourceLang)}</div>`
           : `<p class="nbv-quiz__cue" lang="${esc(clean(e.sourceLang) || 'en')}">${esc(q.cue)}</p>`
         : '';
-      return `<p class="nbv-quiz__meaning nbv-quiz__cloze">${esc(q.prompt).replace('_____', `<span class="nbv-gap" aria-label="${tHtml('notebook.review.gap')}"></span>`)}</p>${cue}`;
+      return `<p class="nbv-quiz__meaning nbv-quiz__cloze">${esc(q.prompt).replace(/_____/g, `<span class="nbv-gap" aria-label="${tHtml('notebook.review.gap')}"></span>`)}</p>${cue}`;
     }
     case 'listen-choice':
     case 'listen-type':
-      return `<div class="nbv-quiz__listen" data-autoplay="${esc(q.lemma)}">${playButton(q.lemma, true)}</div>`;
+      return `<div class="nbv-quiz__listen" data-autoplay="${esc(q.lemma)}">${playButton(q.lemma, true, e.sourceLang)}</div>`;
     default:
       return '';
   }
@@ -543,7 +555,7 @@ function answerCardHtml(e: NotebookEntry): string {
   return `<div class="nbv-answer">
     ${picHtml(e, senses[0] || '')}
     <div class="nbv-answer__text">
-      <div class="nbv-answer__head"><h3>${esc(lemma)}</h3>${playButton(lemma)}${lookupButton(lemma, e.sourceLang)}</div>
+      <div class="nbv-answer__head"><h3>${esc(lemma)}</h3>${playButton(lemma, false, e.sourceLang)}${lookupButton(lemma, e.sourceLang)}</div>
       ${readings.length ? `<p class="nbv-card__ipa">${readings.map((r) => `${r.label ? `<span>${esc(r.label)}</span> ` : ''}${esc(r.ipa)}`).join('  ')}</p>` : ''}
       ${senses.length ? `<ol>${senses.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
       ${note ? `<p class="nbv-card__note">${esc(note)}</p>` : ''}
@@ -568,8 +580,8 @@ function overrideButtons(q: ReviewQuestion, state: ReviewState): string {
   const easyOn = a.overridden && a.grade === 4 && a.result !== 'wrong';
   const flipOn = a.overridden && !easyOn;
   const flip = `<button type="button" class="nbv-link" data-act="nb-override" data-mode="flip" aria-pressed="${flipOn}">${flipOn ? tHtml('common.undo') : a.auto === 1 ? tHtml('notebook.review.knewIt') : tHtml('notebook.review.didNotKnow')}</button>`;
-  // An answer finished with Hint was helped, so it cannot be marked too easy.
-  const easy = a.result === 'right' && !q.hinted ? `<button type="button" class="nbv-link" data-act="nb-override" data-mode="easy" aria-pressed="${easyOn}">${easyOn ? tHtml('common.undo') : tHtml('notebook.review.tooEasy')}</button>` : '';
+  // An answer finished with Hint was helped, and one already graded Easy (auto === 4) needs no "Too easy".
+  const easy = a.result === 'right' && a.auto < 4 && !q.hinted ? `<button type="button" class="nbv-link" data-act="nb-override" data-mode="easy" aria-pressed="${easyOn}">${easyOn ? tHtml('common.undo') : tHtml('notebook.review.tooEasy')}</button>` : '';
   return `<span class="nbv-quiz__links">${flip}${easy}</span>`;
 }
 
@@ -631,7 +643,7 @@ function questionHtml(q: ReviewQuestion, e: NotebookEntry, state: ReviewState, o
     <div class="nbv-quiz__stage${stageCls}"${stageStyle}>
       <p class="nbv-quiz__ask">${tHtml(ASK[q.kind])}${tagsHtml(q, e)}${known}</p>
       ${countdownHtml(q, state, opts, now)}
-      <div class="nbv-quiz__q">${promptHtml(q, e, !!a)}</div>
+      <div class="nbv-quiz__q">${q.kind === 'flash' && (state.revealed || !!a) ? '' : promptHtml(q, e, !!a)}</div>
       ${body}
       ${markHtml(q, state, now)}
     </div>
@@ -690,7 +702,8 @@ function startHtml(entries: NotebookEntry[], state: ReviewState, now: number, go
       .sort((a, b) => a - b)[0];
     const when =
       next == null ? '' : daysBetween(now, next) <= 1 ? formatRelativeTime(1, 'day') : formatDate(next, { weekday: 'long', month: 'short', day: 'numeric' });
-    return `<section class="nbv-quiz nbv-quiz--idle"><p class="nbv-quiz__big">${tHtml('notebook.review.nothingDueToday')}</p>${when ? `<p class="nbv-quiz__sub">${tHtml('notebook.review.nextReview', { when })}</p>` : ''}${moreHtml(entries, goal, now)}</section>`;
+    const activeGoal = opts.goalBook ? opts.goalBook.goal : goal;
+    return `<section class="nbv-quiz nbv-quiz--idle"><p class="nbv-quiz__big">${tHtml('notebook.review.nothingDueToday')}</p>${when ? `<p class="nbv-quiz__sub">${tHtml('notebook.review.nextReview', { when })}</p>` : ''}${moreHtml(entries, activeGoal, now)}</section>`;
   }
   const rest = state.rest || 0;
   const held = state.heldBack || 0;
@@ -770,10 +783,13 @@ function summaryHtml(entries: NotebookEntry[], state: ReviewState, now: number, 
   const up = list.filter(([, w]) => w.from !== 'new' && (rank(w.to) > rank(w.from) || (w.from === 'relearning' && w.to !== 'relearning')));
   const down = list.filter(([, w]) => rank(w.to) < rank(w.from) || (w.to === 'relearning' && w.from !== 'relearning'));
   const missed = list.filter(([, w]) => w.missed);
-  const secs = r.reduce((s, x) => s + x.ms, 0) / 1000;
-  const time = `${Math.floor(secs / 60)}:${String(Math.round(secs % 60)).padStart(2, '0')}`;
-  const tomorrow = dayStart(now) + DAY;
-  const dueTomorrow = entries.filter((e) => !isNew(e) && e.reviewDue != null && Number(e.reviewDue) >= tomorrow && Number(e.reviewDue) < tomorrow + DAY).length;
+  const totalSecs = Math.round(r.reduce((s, x) => s + x.ms, 0) / 1000);
+  const time = `${Math.floor(totalSecs / 60)}:${String(totalSecs % 60).padStart(2, '0')}`;
+  const tomorrow = addLocalDays(now, 1);
+  const dayAfter = addLocalDays(now, 2);
+  const dueTomorrow = entries.filter(
+    (e) => !isNew(e) && !(e as { known?: boolean }).known && e.reviewDue != null && Number(e.reviewDue) >= tomorrow && Number(e.reviewDue) < dayAfter,
+  ).length;
   const rest = state.rest || 0;
   const moved = (rows: typeof up, title: string, cls: string) =>
     rows.length
@@ -792,7 +808,7 @@ function summaryHtml(entries: NotebookEntry[], state: ReviewState, now: number, 
       <div><b>${time}</b><span>${tHtml('notebook.review.summary.minutes')}</span></div>
       <div><b>${fmt(dueTomorrow)}</b><span>${tHtml('notebook.review.summary.dueTomorrow')}</span></div>
     </div>
-    ${started.length ? `<div class="nbv-moved nbv-moved--new"><p class="nbv-quiz__ask">${tHtml('notebook.review.summary.newStarted')} <b>${fmt(started.length)}</b></p>${wordChips(started, 40)}</div>` : ''}
+    ${started.length ? `<div class="nbv-moved nbv-moved--new"><p class="nbv-quiz__ask">${tHtml('notebook.review.summary.newStarted')} <b>${fmt(started.length)}</b></p>${wordChips(started, 40, langs)}</div>` : ''}
     ${knownHtml(entries, state, langs)}
     ${moved(up, t('notebook.review.summary.stronger'), 'up')}
     ${moved(down, t('notebook.review.summary.slippedBack'), 'down')}

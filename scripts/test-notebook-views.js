@@ -493,7 +493,8 @@ assert.deepEqual(views.readNotebookView('bogus'), { view: 'list', learn: false }
   assert.doesNotMatch(views.reviewHtml(rq, rs, 10, { now }), /Pick a|Tap a|to see its/, 'no instructions on Today');
   // Today: the answers given and the share right, the two meters, the week of study days.
   assert.match(page, /class="lp-stat__n">2<\/b><span class="lp-stat__label">Answers today<\/span><span class="lp-stat__sub"><b>50%<\/b> right/);
-  assert.match(page, /aria-label="Reviews: 2 of 3"/, 'the review meter says what it counts');
+  assert.equal(s.reviewsDoneToday, 0, 'transport is still due today so 0 words finished review');
+  assert.match(page, /aria-label="Reviews: 0 of 1"/, 'the review meter counts finished words against total due words');
   assert.match(page, /aria-label="New words: 1 of 10"/);
   assert.match(page, /1 left/);
   assert.equal((page.match(/class="lp-day[" ]/g) || []).length, 7, 'a week of days');
@@ -547,6 +548,73 @@ assert.deepEqual(views.readNotebookView('bogus'), { view: 'list', learn: false }
   assert.match(empty, /No answers yet/, 'no study days yet');
   assert.match(empty, /aria-label="Reviews: 0 of 0"[\s\S]*aria-label="New words: 0 of 10"/);
   assert.doesNotMatch(empty, /Right in reviews/, 'no share right before any review');
+
+  // Task 5 progress & chart regressions:
+  // 1. Growth baseline carry: pre-history mature words do not create a Today cliff or fake "known this week".
+  const preHistSummary = progressSummary({ history: history.slice(3), scope: 'mine', ctx: null, mine: words, goal: 10, now: t0 });
+  assert.equal(preHistSummary.growth[0].learned, 1, 'baseline pre-history learned word carried across window');
+  assert.equal(preHistSummary.growth[0].started, 1, 'baseline pre-history started word carried across window');
+  assert.equal(preHistSummary.growth[preHistSummary.growth.length - 1].learned, 1, 'no Today cliff');
+  const preHistPage = progressHtml({ history: history.slice(3), scope: 'mine', ctx: null, mine: words, goal: 10, now: t0 });
+  assert.doesNotMatch(preHistPage, /known this week/, 'legacy baseline does not inflate known this week');
+
+  // 2. Streak & weekRow exclude known/undo events (grade == null).
+  const knownOnly = [
+    { id: 'k1', lemma: 'export', wordId: null, bookId: null, answeredAt: t0 - 1000, kind: 'known', skill: null, correct: true, ms: null, grade: null, device: null, prior: null },
+  ];
+  const knownSum = progressSummary({ history: knownOnly, scope: 'mine', ctx: null, mine: words, goal: 10, now: t0 });
+  assert.equal(knownSum.streak, 0, 'known/undo events do not create a streak');
+  const knownPage = progressHtml({ history: knownOnly, scope: 'mine', ctx: null, mine: words, goal: 10, now: t0 });
+  assert.equal((knownPage.match(/class="lp-day is-on/g) || []).length, 0, 'known/undo events do not light up weekRow');
+
+  // 3. Recall curve floor axis label (50% when >= 50%, 0% unclamped when < 50%).
+  assert.match(page, /class="lp-axis lp-axis--floor"[^>]*>0%|class="lp-axis lp-axis--floor"[^>]*>50%/, 'recall curve shows floor label');
+  const strongWords = [{ id: 'st1', lemma: 'solid', reps: 6, state: 2, stability: 120, lastReview: t0 - DAYMS, reviewDue: t0 + 90 * DAYMS, createdAt: t0 - 60 * DAYMS }];
+  const strongPage = progressHtml({ history: [], scope: 'mine', ctx: null, mine: strongWords, goal: 10, now: t0 });
+  assert.match(strongPage, /class="lp-axis lp-axis--floor"[^>]*>50%/, 'high recall curve labels 50% floor');
+  const weakWords = [{ id: 'wk1', lemma: 'fragile', reps: 1, state: 1, stability: 0.05, lastReview: t0 - 10 * DAYMS, reviewDue: t0 + DAYMS, createdAt: t0 - 12 * DAYMS }];
+  const weakPage = progressHtml({ history: [], scope: 'mine', ctx: null, mine: weakWords, goal: 10, now: t0 });
+  assert.match(weakPage, /class="lp-axis lp-axis--floor"[^>]*>0%/, 'low recall curve unclamps to 0% floor');
+
+  // 4. Heatmap month labels do not collide on a partial leading week (Oct 29 -> Nov 2).
+  const oct29 = new Date(2026, 9, 29, 12).getTime();
+  const hCells = Array.from({ length: 40 }, (_, i) => {
+    const d = new Date(oct29);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + i);
+    return { day: d.getTime(), count: i % 3, detail: '' };
+  });
+  const hm = charts.heatmapHtml({ id: 'hm-test', cells: hCells, noun: 'answered', summary: '' });
+  const monthXs = [...hm.matchAll(/class="lrc-month" x="(\d+)"/g)].map((m) => Number(m[1]));
+  for (let i = 1; i < monthXs.length; i++) assert.ok(monthXs[i] - monthXs[i - 1] >= 18, `month labels spaced apart: ${monthXs}`);
+
+  // 5. 4-digit bar chart widens left axis margin and avoids overflowing bar value labels.
+  const bigBars = charts.barChartHtml({
+    id: 'big',
+    yLabel: 'Words due',
+    summary: '',
+    data: Array.from({ length: 14 }, (_, i) => ({
+      tick: String(i + 1),
+      segments: [{ cls: 'mature', value: 1234 }],
+      detail: '',
+      aria: String(i),
+    })),
+  });
+  const gridX = Number(bigBars.match(/class="lrc-grid[^"]*" x1="(\d+)"/)[1]);
+  assert.ok(gridX > 30, `4-digit y-axis expands left margin (${gridX} > 30)`);
+  assert.doesNotMatch(bigBars, /class="lrc-val"/, 'overflowing 4-digit bar value labels omitted on narrow columns');
+
+  // 6. data-lang emitted on lookup chips in progressHtml and forecastChartHtml.
+  const daWords = [
+    { id: 'da1', lemma: 'give', sourceLang: 'da', reps: 2, state: 2, stability: 2, lastReview: t0 - 2 * DAYMS, reviewDue: t0 + DAYMS, createdAt: t0 - 10 * DAYMS },
+  ];
+  const daHist = [
+    rec('give', t0 - 5 * DAYMS, 'meaning-choice', 'meaning', false),
+    rec('give', t0 - 4 * DAYMS, 'meaning-choice', 'meaning', false),
+    rec('give', t0 - 3 * DAYMS, 'meaning-choice', 'meaning', false),
+  ];
+  const daPage = progressHtml({ history: daHist, scope: 'mine', ctx: null, mine: daWords, goal: 10, now: t0 });
+  assert.match(daPage, /data-act="lookup" data-q="give" data-lang="da"/, 'progress lookup chips carry data-lang');
 }
 
 // A saved word keeps its English senses first and one gloss in another language after them, as

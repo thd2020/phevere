@@ -49,6 +49,8 @@ const DAY = 86_400_000;
 export const DESIRED_RETENTION = 0.9;
 
 const scheduler = fsrs(generatorParameters({ request_retention: DESIRED_RETENTION, enable_fuzz: true, enable_short_term: true }));
+/** Unfuzzed scheduler for "back in X days" previews so labels stay steady across repaints. */
+const previewScheduler = fsrs(generatorParameters({ request_retention: DESIRED_RETENTION, enable_fuzz: false, enable_short_term: true }));
 
 const num = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
@@ -146,9 +148,11 @@ export function recallAt(stability: number, lastReview: number, at: number): num
   return forgetting_curve(default_w, Math.max(0, (at - lastReview) / DAY), stability);
 }
 
-/** Milliseconds until the word would be due again after this grade, without saving anything. */
+/** Milliseconds until the word would be due again after this grade, without fuzz or saving anything. */
 export function previewReview(e: ScheduleFields, grade: ReviewGrade, now = Date.now()): number {
-  return Math.max(0, scheduleReview(e, grade, now).reviewDue - now);
+  const card = cardFromEntry(e, now);
+  const next = previewScheduler.next(card, new Date(now), RATING[grade] ?? Rating.Good).card;
+  return Math.max(0, next.due.getTime() - now);
 }
 
 /** "10 min", "3 days", "2 months": how long until a word comes back. */

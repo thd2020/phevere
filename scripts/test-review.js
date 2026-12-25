@@ -17,6 +17,8 @@ const bundle = esbuild.buildSync({
       export * from './src/review-quiz';
       export * from './src/review-schedule';
       export { reviewHtml, MARK_MS } from './src/notebook-review';
+      export { learnTodayHtml } from './src/learn-view';
+      export { buildWordsContext } from './src/wordbooks';
       export { accountPanelHtml, deleteEmailMatches } from './src/account-view';
       export { configureCore } from './src/runtime';
       export { addVocab, listVocab, getVocab, findByLemma, reviewVocab, updateVocabNote, refreshFromLookup, listCorruptedVocab, onVocabChanged } from './src/vocab-store';
@@ -1598,6 +1600,259 @@ async function main() {
     assert.equal(progressSyncCalls, 3, 'flushSync ran immediately without waiting for 60s debounce');
     assert.equal(H.db.exec(`SELECT COUNT(*) FROM answer_history WHERE synced = 0`)[0].values[0][0], 0, 'answer flushed before quit');
     ctrl.dispose();
+  }
+
+  // ---- Task 5 regressions: quiz grading, cloze masking, preview stability, review UI ----
+  {
+    const c = loadCore();
+    // 1. normalizeAnswer preserves Japanese dakuten/handakuten & non-Latin marks; Latin diacritics still strip.
+    assert.equal(c.normalizeAnswer('café'), 'cafe');
+    assert.equal(c.normalizeAnswer('がっこう'), 'がっこう');
+    assert.notEqual(c.normalizeAnswer('がっこう'), c.normalizeAnswer('かっこう'), 'Japanese dakuten preserved');
+    assert.equal(c.normalizeAnswer('か\u3099っこう'), 'がっこう', 'NFD Japanese dakuten normalized to NFC');
+    assert.notEqual(c.normalizeAnswer('ぱん'), c.normalizeAnswer('はん'), 'Japanese handakuten preserved');
+    assert.equal(c.checkTyped('かっこう', ['がっこう']), 'wrong', 'dakuten mismatch is wrong, not right or typo');
+    assert.equal(c.checkTyped('たべた', ['たべる']), 'wrong', 'kana edit-distance-1 is wrong, not typo');
+    assert.equal(c.checkTyped('図書室', ['図書館']), 'wrong', 'CJK ideograph edit-distance-1 is wrong, not typo');
+    assert.equal(c.checkTyped('図書館', ['図書館']), 'right');
+
+    // 2. formPattern / maskWord does NOT mask unrelated shorter English words when lemma ends in -e.
+    assert.equal(c.maskWord('Do not forget to note the noted details while noting.', 'note'), 'Do not forget to … the … details while ….');
+    assert.equal(c.maskWord('Stand for the fore deck.', 'fore'), 'Stand for the … deck.');
+    assert.equal(c.maskWord('Drive a car with care and caring.', 'care'), 'Drive a car with … and ….');
+    assert.equal(c.maskWord('Let us use useful tools while using them.', 'use'), 'Let us … useful tools while … them.');
+    assert.equal(c.maskWord('A rat at a high rate.', 'rat'), 'A … at a high rate.');
+
+    // 3. clozeFromSentences replaces ALL occurrences, and reviewHtml renders ALL gaps.
+    const cl = c.clozeFromSentences('err', ['To err is human; we all err from time to time.'], 'verb');
+    assert.ok(cl);
+    assert.equal(cl.sentence, 'To _____ is human; we all _____ from time to time.');
+    const errEntry = { id: 'e-err', lemma: 'err', definition: 'To make a mistake.', partOfSpeech: 'verb', reps: 2, state: 2, stability: 10, createdAt: now - 10 * DAY };
+    const clState = {
+      queue: ['e-err'],
+      index: 0,
+      started: true,
+      question: {
+        id: 'e-err',
+        kind: 'cloze',
+        lemma: 'err',
+        level: 2,
+        prompt: cl.sentence,
+        options: [],
+        optionWords: [],
+        correct: -1,
+        answers: ['err'],
+        hint: 'e',
+        reveal: 1,
+        shown: 1,
+        shownAt: now,
+      },
+      answer: null,
+      revealed: false,
+      results: [],
+      seen: {},
+      seed: 1,
+    };
+    const clHtml = c.reviewHtml([errEntry], clState, 10, { now });
+    assert.equal((clHtml.match(/class="nbv-gap"/g) || []).length, 2, 'every blank in cloze renders a gap span');
+
+    // 4. previewReview is stable (no random fuzz jump across repaints).
+    const mature = { reps: 5, state: 2, stability: 25, difficulty: 5, reviewInterval: 25, lastReview: now - 25 * DAY, reviewDue: now };
+    const gaps = new Set(Array.from({ length: 20 }, (_, i) => c.previewReview(mature, 3, now + i * 1000)));
+    assert.equal(gaps.size, 1, 'previewReview stays deterministic across repaints');
+
+    // 5. "Too easy" is hidden when a.auto === 4 (fast typed recall), and shown when a.auto === 3.
+    const fastState = {
+      queue: ['e-err'],
+      index: 0,
+      started: true,
+      question: {
+        id: 'e-err',
+        kind: 'recall',
+        lemma: 'err',
+        level: 2,
+        prompt: 'To make a mistake.',
+        options: [],
+        optionWords: [],
+        correct: -1,
+        answers: ['err'],
+        hint: 'e',
+        reveal: 1,
+        shown: 1,
+        shownAt: now,
+      },
+      answer: null,
+      revealed: false,
+      results: [],
+      seen: {},
+      seed: 1,
+    };
+    c.answerReview(fastState, { typed: 'err' }, now + 500);
+    assert.equal(fastState.answer.auto, 4);
+    const fastHtml = c.reviewHtml([errEntry], fastState, 10, { now: now + 600 });
+    assert.doesNotMatch(fastHtml, /data-mode="easy"/, 'Too easy hidden when auto grade is already Easy (4)');
+
+    // 6. Summary formats 59.6s as 1:00 (never 0:60) and dueTomorrow excludes known words.
+    const tomorrowMid = new Date(now);
+    tomorrowMid.setHours(0, 0, 0, 0);
+    tomorrowMid.setDate(tomorrowMid.getDate() + 1);
+    const dueTom = tomorrowMid.getTime() + 3600_000;
+    const sumEntries = [
+      { id: 's1', lemma: 'alpha', definition: 'first', reps: 2, state: 2, stability: 4, reviewDue: dueTom, createdAt: now - 5 * DAY },
+      { id: 's2', lemma: 'beta', definition: 'second', reps: 2, state: 2, stability: 4, reviewDue: dueTom, known: true, createdAt: now - 5 * DAY },
+    ];
+    const sumState = {
+      queue: [],
+      index: 0,
+      started: true,
+      question: null,
+      answer: null,
+      revealed: false,
+      results: [{ id: 's1', lemma: 'alpha', kind: 'recall', result: 'right', grade: 3, ms: 59_600 }],
+      seen: {},
+      seed: 1,
+    };
+    const sumHtml = c.reviewHtml(sumEntries, sumState, 10, { now });
+    assert.doesNotMatch(sumHtml, /0:60/, 'never formats 0:60');
+    assert.match(sumHtml, /<b>1:00<\/b><span>Minutes<\/span>/, 'rounds 59.6s to 1:00');
+    assert.match(sumHtml, /<b>1<\/b><span>Due tomorrow<\/span>/, 'dueTomorrow excludes known words');
+
+    // 7. Flash reveal does not duplicate the <h3> headword header, and playButton includes data-lang.
+    const dkEntry = { id: 'fl-da', lemma: 'give', sourceLang: 'da', definition: 'at overdrage', reps: 0, createdAt: now - DAY };
+    const flState = {
+      queue: ['fl-da'],
+      index: 0,
+      started: true,
+      question: {
+        id: 'fl-da',
+        kind: 'flash',
+        lemma: 'give',
+        level: 0,
+        prompt: 'at overdrage',
+        options: [],
+        optionWords: [],
+        correct: -1,
+        answers: ['give'],
+        hint: '',
+        shownAt: now,
+      },
+      answer: null,
+      revealed: true,
+      results: [],
+      seen: {},
+      seed: 1,
+    };
+    const flRevealed = c.reviewHtml([dkEntry], flState, 10, { now });
+    assert.equal((flRevealed.match(/<h3>give<\/h3>/g) || []).length, 1, 'revealed flash card renders headword once');
+    assert.match(flRevealed, /data-act="nb-play" data-lemma="give" data-lang="da"/, 'play button carries data-lang');
+
+    // 8. hintReview skips spaces & hyphens without charging a hint.
+    const phraseState = {
+      queue: ['p1'],
+      index: 0,
+      started: true,
+      question: {
+        id: 'p1',
+        kind: 'recall',
+        lemma: 'a-b c',
+        level: 2,
+        prompt: 'phrase',
+        options: [],
+        optionWords: [],
+        correct: -1,
+        answers: ['a-b c'],
+        hint: 'a',
+        reveal: 1,
+        shown: 1,
+        shownAt: now,
+      },
+      answer: null,
+      revealed: false,
+      results: [],
+      seen: {},
+      seed: 1,
+    };
+    assert.equal(c.hintsLeft(phraseState.question), 1, 'only b is hintable (hyphen, space skipped; last letter c protected)');
+    assert.equal(c.hintReview(phraseState, 'a'), true);
+    assert.equal(phraseState.question.draft, 'a-b', 'hint skips hyphen and reveals b in one press');
+    assert.equal(phraseState.question.hinted, 1, 'charged only 1 hint');
+    assert.equal(c.hintsLeft(phraseState.question), 0);
+    assert.equal(c.hintReview(phraseState), false, 'does not reveal last letter c');
+
+    // 9. answerReview ms excludes audio-wait time (markHeard) and paused countdown time.
+    const listenState = {
+      queue: ['e-err'],
+      index: 0,
+      started: true,
+      question: {
+        id: 'e-err',
+        kind: 'listen-type',
+        lemma: 'err',
+        level: 2,
+        prompt: '',
+        options: [],
+        optionWords: [],
+        correct: -1,
+        answers: ['err'],
+        hint: '',
+        reveal: 0,
+        shown: 0,
+        shownAt: now,
+      },
+      answer: null,
+      revealed: false,
+      results: [],
+      seen: {},
+      seed: 1,
+    };
+    c.markHeard(listenState, 'err', now + 5000);
+    const la = c.answerReview(listenState, { typed: 'err' }, now + 7000);
+    assert.equal(la.ms, 2000, 'listening response ms excludes 5s audio wait');
+
+    const pausedState = {
+      queue: ['e-err'],
+      index: 0,
+      started: true,
+      question: {
+        id: 'e-err',
+        kind: 'meaning-choice',
+        lemma: 'err',
+        level: 1,
+        prompt: 'err',
+        options: ['a', 'b', 'c', 'd'],
+        optionWords: ['err', 'x', 'y', 'z'],
+        correct: 0,
+        answers: ['err'],
+        hint: '',
+        shownAt: now,
+        countdownSpent: 2300,
+      },
+      answer: null,
+      revealed: false,
+      results: [],
+      seen: {},
+      seed: 1,
+    };
+    const pa = c.answerReview(pausedState, { choice: 0 }, now + 60_000);
+    assert.equal(pa.ms, 2300, 'paused choice response ms uses active countdownSpent, not wall clock');
+
+    // 10. learnTodayHtml passes active book goal to moreHtml ("Learn N more new words").
+    const bookWords = Array.from({ length: 25 }, (_, i) => `word${i}`);
+    const bctx = c.buildWordsContext(
+      [],
+      [],
+      [{ bookId: 'starter', dailyNew: 18, active: true, createdAt: 1, updatedAt: 1 }],
+      new Map([['starter', bookWords]]),
+    );
+    const idleBook = c.learnTodayHtml({
+      scope: 'starter',
+      ctx: bctx,
+      mine: [],
+      review: { queue: [], index: 0, started: false, question: null, answer: null, revealed: false, results: [], seen: {}, seed: 1 },
+      goal: 6,
+      now,
+    });
+    assert.match(idleBook, /data-act="learn-more" data-kind="new" data-count="18"/, 'moreHtml uses active book goal (18), not My words goal (6)');
   }
 
   console.log('test-review: ok');

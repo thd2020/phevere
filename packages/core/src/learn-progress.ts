@@ -14,7 +14,15 @@ import { bookEntry, bookProgress, learnScopeEntries, wordStatus, wordbookMeta, t
 import { isLearnable, LEECH_LAPSES, MATURITY_NAME, memoryLevel, wordMaturity, type Maturity } from './review-quiz';
 import { dayLabel, heatmapHtml, niceTicks, retentionAt, wordChips, type HeatCell, type RetentionWord } from './learn-charts';
 import { forecastChartHtml } from './notebook-review';
+import { vocabLookupLang } from './vocab-lang';
 import { formatDate, formatList, formatNumber, formatPercent, rawHtml, t, tHtml, type MessageKey } from './i18n/runtime';
+
+function addLocalDays(ms: number, days: number): number {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + days);
+  return d.getTime();
+}
 
 export interface ProgressInput {
   history: AnswerRecord[];
@@ -37,8 +45,9 @@ export interface ProgressSummary {
   /** Words first answered today, and the day's goal for new words. */
   newToday: number;
   newGoal: number;
-  /** Graded answers today, and how many reviews are still due today. */
+  /** Graded answers today, distinct words finished today, and how many reviews are still due today. */
   reviewsToday: number;
+  reviewsDoneToday: number;
   dueLeft: number;
   correctToday: number;
   /** Days in a row with at least one answer, ending today (or yesterday when today has none yet). */
@@ -113,10 +122,10 @@ function streaks(days: Set<number>, today: number): { streak: number; best: numb
     prev = d;
   }
   let streak = 0;
-  let d = days.has(today) ? today : dayStart(today - DAY / 2);
+  let d = days.has(today) ? today : addLocalDays(today, -1);
   while (days.has(d)) {
     streak += 1;
-    d = dayStart(d - DAY / 2);
+    d = addLocalDays(d, -1);
   }
   return { streak, best };
 }
@@ -132,7 +141,7 @@ function stageIndex(e: WordsEntry): number {
 export function progressSummary(input: ProgressInput): ProgressSummary {
   const now = input.now ?? Date.now();
   const today = dayStart(now);
-  const end = today + DAY;
+  const end = addLocalDays(today, 1);
   const words = scopeWords(input);
   const keys = new Set(words.map((e) => key(e.lemma)));
   const history = input.history.filter((r) => keys.has(r.lemma));
@@ -146,13 +155,16 @@ export function progressSummary(input: ProgressInput): ProgressSummary {
     if (first && !first.prior && first.answeredAt >= today) newToday += 1;
   }
   const todays = graded.filter((r) => r.answeredAt >= today);
-  const dueLeft = words.filter((e) => wordStatus(e) !== 'new' && !(e.known && !e.saved) && e.reviewDue != null && Number(e.reviewDue) < end).length;
+  const dueEntries = words.filter((e) => wordStatus(e) !== 'new' && !e.known && e.reviewDue != null && Number(e.reviewDue) < end);
+  const dueLeft = dueEntries.length;
+  const dueKeys = new Set(dueEntries.map((e) => key(e.lemma)));
+  const reviewsDoneToday = new Set(todays.map((r) => r.lemma).filter((l) => !dueKeys.has(l))).size;
   const ctx = input.ctx;
   const bookIds = !ctx || input.scope === 'mine' ? [] : input.scope === 'all' ? ctx.subs.map((s) => s.bookId) : [input.scope];
   const newGoal = (input.scope === 'mine' || input.scope === 'all' || !ctx ? input.goal : 0) + bookIds.reduce((s, id) => s + (ctx?.subs.find((x) => x.bookId === id)?.dailyNew ?? 0), 0);
 
-  // Streak over every answer, whatever the list: a day of study is a day of study.
-  const days = new Set(input.history.map((r) => dayStart(r.answeredAt)));
+  // Streak over every graded answer, whatever the list (excluding "Already know it" / undo events).
+  const days = new Set(input.history.filter((r) => r.grade != null).map((r) => dayStart(r.answeredAt)));
   const { streak, best } = streaks(days, today);
 
   // Lists, and what each shares with the others.
@@ -223,13 +235,14 @@ export function progressSummary(input: ProgressInput): ProgressSummary {
     }
   }
   const mix = Object.fromEntries(SKILLS.map((k) => [k, 0])) as Record<Skill, number>;
-  for (const r of graded) if (r.answeredAt >= today - 6 * DAY && r.skill) mix[r.skill] += 1;
+  const mixStart = addLocalDays(today, -6);
+  for (const r of graded) if (r.answeredAt >= mixStart && r.skill) mix[r.skill] += 1;
 
   // Answers per day.
   const perDay: ProgressSummary['perDay'] = [];
   const index = new Map<number, ProgressSummary['perDay'][number]>();
   for (let i = 29; i >= 0; i--) {
-    const d = dayStart(today - i * DAY + DAY / 2);
+    const d = addLocalDays(today, -i);
     const slot = { day: d, right: 0, wrong: 0, ms: 0, words: [] as string[], skills: { meaning: 0, spelling: 0, listening: 0 } };
     perDay.push(slot);
     index.set(d, slot);
@@ -244,7 +257,7 @@ export function progressSummary(input: ProgressInput): ProgressSummary {
   }
 
   // Memory: the words in rotation, their curve and how firmly they are held.
-  const inRot = words.filter((e) => !(e.known && !e.saved) && predictedRecall(e, now) != null);
+  const inRot = words.filter((e) => !e.known && predictedRecall(e, now) != null);
   const rotation: RetentionWord[] = inRot.map((e) => ({ lemma: clean(e.lemma), stability: Number(e.stability), lastReview: Number(e.lastReview) }));
   const curve: number[] = [];
   for (let day = 0; day <= 30; day++) {
@@ -254,7 +267,7 @@ export function progressSummary(input: ProgressInput): ProgressSummary {
   // Words by stage; a word marked "Already know it" without a review has none.
   const strength = STAGES.map((m) => ({ label: MATURITY_NAME[m], words: [] as string[] }));
   for (const e of words) {
-    if (e.known && !e.saved && !Number(e.reps)) continue;
+    if (e.known && !Number(e.reps)) continue;
     strength[wordStatus(e) === 'new' ? 0 : stageIndex(e)].words.push(clean(e.lemma));
   }
 
@@ -275,25 +288,41 @@ export function progressSummary(input: ProgressInput): ProgressSummary {
   const growth = growthOver(history, today, Math.min(90, Math.max(14, Math.round((today - dayStart(first)) / DAY) + 1)));
   let reviewed = 0;
   let reviewedRight = 0;
+  const retentionStart = addLocalDays(today, -29);
   for (const list of byWord.values()) {
     list.forEach((r, i) => {
-      if ((i > 0 || r.prior) && r.answeredAt >= today - 29 * DAY) {
+      if ((i > 0 || r.prior) && r.answeredAt >= retentionStart) {
         reviewed += 1;
         if (r.correct) reviewedRight += 1;
       }
     });
   }
   const statuses = words.map((e) => wordStatus(e));
-  // The chart ends on today's counts, so its last point reads as the "Known" figure beside it
-  // (words started before their answers were kept have no history to replay).
+  // Carry pre-history baseline counts across the entire window so legacy words do not create a
+  // vertical cliff on Today or inflate "known this week".
   const startedCount = statuses.filter((st) => st !== 'new').length;
   const learnedCount = words.filter((e) => e.known || isLearned(e)).length;
-  if (growth.length) growth[growth.length - 1] = { ...growth[growth.length - 1], started: startedCount, learned: learnedCount };
+  if (growth.length) {
+    const lastPoint = growth[growth.length - 1];
+    const baseStarted = Math.max(0, startedCount - lastPoint.started);
+    const baseLearned = Math.max(0, learnedCount - lastPoint.learned);
+    if (baseStarted || baseLearned) {
+      for (let i = 0; i < growth.length; i++) {
+        growth[i] = {
+          day: growth[i].day,
+          started: growth[i].started + baseStarted,
+          learned: growth[i].learned + baseLearned,
+        };
+      }
+    }
+    growth[growth.length - 1] = { ...growth[growth.length - 1], started: startedCount, learned: learnedCount };
+  }
 
   return {
     newToday,
     newGoal,
     reviewsToday: todays.length,
+    reviewsDoneToday,
     dueLeft,
     correctToday: todays.filter((r) => r.correct).length,
     streak,
@@ -349,8 +378,8 @@ function growthOver(history: AnswerRecord[], today: number, days: number): Progr
   }
   const out: ProgressSummary['growth'] = [];
   for (let i = days - 1; i >= 0; i--) {
-    const day = dayStart(today - i * DAY + DAY / 2);
-    const end = day + DAY;
+    const day = addLocalDays(today, -i);
+    const end = addLocalDays(day, 1);
     let started = 0;
     let held = 0;
     for (const w of words) {
@@ -392,7 +421,7 @@ function stat(n: string, label: string, sub = '', cls = ''): string {
 function weekRow(days: Set<number>, today: number): string {
   const cells: string[] = [];
   for (let i = 6; i >= 0; i--) {
-    const day = dayStart(today - i * DAY + DAY / 2);
+    const day = addLocalDays(today, -i);
     const on = days.has(day);
     const name = formatDate(day, { weekday: 'narrow' });
     const spoken = t(on ? 'notebook.learn.week.studied' : 'notebook.learn.week.missed', { day: dayLabel(day) });
@@ -441,9 +470,10 @@ function growthChart(growth: ProgressSummary['growth']): string {
 function curveChart(curve: number[]): string {
   const W = 600;
   const H = 110;
-  const floor = 0.5;
+  const minVal = curve.length ? Math.min(...curve) : 1;
+  const floor = minVal < 0.5 ? 0 : 0.5;
   const x = (d: number) => (d / 30) * W;
-  const y = (p: number) => H - ((Math.max(floor, p) - floor) / (1 - floor)) * H;
+  const y = (p: number) => H - ((Math.max(floor, Math.min(1, p)) - floor) / (1 - floor)) * H;
   const d = curve.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p).toFixed(1)}`).join('');
   const at = (days: number) => formatPercent(Math.round((curve[days] ?? 0) * 100) / 100);
   return `<figure class="lp-curve" role="img" aria-label="${tHtml('notebook.learn.curve.aria', { week: at(7), month: at(30) })}">
@@ -455,6 +485,7 @@ function curveChart(curve: number[]): string {
         <line class="lp-tick" x1="${x(7)}" y1="0" x2="${x(7)}" y2="${H}" vector-effect="non-scaling-stroke"/>
       </svg>
       <span class="lp-axis lp-axis--aim" style="top:${((y(0.9) / H) * 100).toFixed(1)}%">${esc(formatPercent(0.9))}</span>
+      <span class="lp-axis lp-axis--floor" style="bottom:-5px;left:0">${esc(formatPercent(floor))}</span>
     </div>
     <figcaption class="lp-curve__marks">
       <span class="lp-curve__head">${tHtml('notebook.charts.memory.withoutReview')}</span>
@@ -466,7 +497,7 @@ function curveChart(curve: number[]): string {
 
 /** Reviews due within `days` days from today, overdue ones included (as on the forecast chart). */
 function dueWithin(words: WordsEntry[], now: number, days: number): number {
-  const end = dayStart(now) + days * DAY;
+  const end = addLocalDays(now, days);
   return words.filter((e) => e.reviewDue != null && memoryLevel(e) > 0 && !e.known && Number(e.reviewDue) < end).length;
 }
 
@@ -500,24 +531,35 @@ export function progressHtml(input: ProgressInput): string {
   const now = input.now ?? Date.now();
   const s = progressSummary(input);
   const words = scopeWords(input);
+  const langs = new Map<string, string>();
+  for (const e of words) {
+    const k = key(e.lemma);
+    if (!k || langs.has(k)) continue;
+    langs.set(k, vocabLookupLang({ lemma: clean(e.lemma), sourceLang: clean(e.sourceLang) }) || '');
+  }
+  const langAttr = (lemma: string) => {
+    const lang = langs.get(key(lemma)) || '';
+    return lang ? ` data-lang="${esc(lang)}"` : '';
+  };
   const today = dayStart(now);
   const date = formatDate(now, { weekday: 'long', day: 'numeric', month: 'long' });
 
-  // Today: the answers given, then the two things the day asks for, then the week.
-  const due = s.reviewsToday + s.dueLeft;
+  // Today: the answers given, then the two things the day asks for (words finished vs still due), then the week.
+  const doneToday = s.reviewsDoneToday;
+  const due = doneToday + s.dueLeft;
   const answered = s.reviewsToday
     ? `${stat(esc(fmt(s.reviewsToday)), t('notebook.learn.hero.answers'), tHtml('notebook.learn.hero.right', { percent: bold(esc(formatPercent(pct(s.correctToday, s.reviewsToday) / 100))) }), 'is-hero')}`
     : `<p class="lp-quiet">${tHtml('notebook.learn.hero.none')}</p>`;
-  const reviewsShown = s.dueLeft ? `${tHtml('notebook.learn.valueOf', { value: bold(fmt(s.reviewsToday)), total: due })} · ${tHtml('notebook.learn.reviewsLeft', { count: s.dueLeft })}` : tHtml('notebook.learn.valueOf', { value: bold(fmt(s.reviewsToday)), total: due });
+  const reviewsShown = s.dueLeft ? `${tHtml('notebook.learn.valueOf', { value: bold(fmt(doneToday)), total: due })} · ${tHtml('notebook.learn.reviewsLeft', { count: s.dueLeft })}` : tHtml('notebook.learn.valueOf', { value: bold(fmt(doneToday)), total: due });
   const newShown = s.newGoal && s.newToday >= s.newGoal
     ? tHtml('notebook.learn.goalMet', { value: bold(fmt(s.newToday)), total: s.newGoal })
     : tHtml('notebook.learn.valueOf', { value: bold(fmt(s.newToday)), total: s.newGoal });
-  const studyDays = new Set(input.history.map((r) => dayStart(r.answeredAt)));
+  const studyDays = new Set(input.history.filter((r) => r.grade != null).map((r) => dayStart(r.answeredAt)));
   const todayPanel = `<section class="lp-sec lp-today" aria-label="${tHtml('notebook.learn.today')}">
     <h3 class="lp-h">${tHtml('notebook.learn.today')}<span class="lp-h__date">${esc(date)}</span></h3>
     <div class="lp-today__grid">
       <div class="lp-today__main">${answered}</div>
-      <div class="lp-meters">${meter(t('notebook.learn.gauge.reviews'), s.reviewsToday, due, reviewsShown, t('notebook.learn.valueOf', { value: s.reviewsToday, total: due }))}${meter(
+      <div class="lp-meters">${meter(t('notebook.learn.gauge.reviews'), doneToday, due, reviewsShown, t('notebook.learn.valueOf', { value: doneToday, total: due }))}${meter(
         t('notebook.learn.gauge.newWords'),
         s.newToday,
         s.newGoal,
@@ -540,7 +582,7 @@ export function progressHtml(input: ProgressInput): string {
       <div class="lp-stage-key">${s.strength
         .map((b, i) =>
           b.words.length
-            ? `<details class="lp-stage"><summary><i class="lp-stage--${STAGE_CLS[i]}"></i>${esc(b.label)} <b>${esc(fmt(b.words.length))}</b></summary>${wordChips(b.words, 40)}</details>`
+            ? `<details class="lp-stage"><summary><i class="lp-stage--${STAGE_CLS[i]}"></i>${esc(b.label)} <b>${esc(fmt(b.words.length))}</b></summary>${wordChips(b.words, 40, langs)}</details>`
             : `<span class="lp-stage is-empty"><i class="lp-stage--${STAGE_CLS[i]}"></i>${esc(b.label)} <b>0</b></span>`,
         )
         .join('')}</div>`
@@ -554,7 +596,7 @@ export function progressHtml(input: ProgressInput): string {
   const fading = s.inRotation ? retentionAt(s.rotation, now, 0, 8).weakest.filter((w) => w.recall < 0.97) : [];
   const fadingChips = fading.length
     ? `<div class="lp-fading"><p class="lp-sub">${tHtml('notebook.charts.memory.fadingFirst')}</p><div class="lrc-chips">${fading
-        .map((w) => `<button type="button" class="lrc-chip lp-fade" data-act="lookup" data-q="${esc(w.lemma)}">${esc(w.lemma)} <small>${esc(formatPercent(Math.round(w.recall * 100) / 100))}</small></button>`)
+        .map((w) => `<button type="button" class="lrc-chip lp-fade" data-act="lookup" data-q="${esc(w.lemma)}"${langAttr(w.lemma)}>${esc(w.lemma)} <small>${esc(formatPercent(Math.round(w.recall * 100) / 100))}</small></button>`)
         .join('')}</div></div>`
     : '';
   const retention = s.retention.total
@@ -576,7 +618,7 @@ export function progressHtml(input: ProgressInput): string {
   for (const r of input.history) if (r.grade != null && listed.has(r.lemma)) perDay.set(dayStart(r.answeredAt), (perDay.get(dayStart(r.answeredAt)) || 0) + 1);
   const span = 26 * 7;
   for (let i = span - 1; i >= 0; i--) {
-    const day = dayStart(today - i * DAY + DAY / 2);
+    const day = addLocalDays(today, -i);
     const count = perDay.get(day) || 0;
     cells.push({ day, count, detail: `<p class="lrc-read__head"><b>${esc(dayLabel(day))}</b> · ${count ? tHtml('notebook.learn.answers.dayCount', { count }) : tHtml('notebook.learn.answers.none')}</p>` });
   }
@@ -601,7 +643,7 @@ export function progressHtml(input: ProgressInput): string {
     ? `<div class="lrc-chips">${s.trouble
         .map((tw) => {
           const title = tHtml('notebook.learn.trouble.title', { misses: tw.misses, answers: tw.answers, day: dayLabel(tw.lastMiss) });
-          return `<button type="button" class="lrc-chip lp-tw${tw.leech ? ' is-leech' : ''}" data-act="lookup" data-q="${esc(tw.lemma)}" title="${title}">${esc(tw.lemma)} <small>${tw.misses}/${tw.answers}</small></button>`;
+          return `<button type="button" class="lrc-chip lp-tw${tw.leech ? ' is-leech' : ''}" data-act="lookup" data-q="${esc(tw.lemma)}"${langAttr(tw.lemma)} title="${title}">${esc(tw.lemma)} <small>${tw.misses}/${tw.answers}</small></button>`;
         })
         .join('')}</div><p class="lp-sub lp-sub--key">${tHtml('notebook.learn.trouble.key')}${s.trouble.some((tw) => tw.leech) ? ` · <i class="lp-leech"></i>${tHtml('notebook.learn.trouble.leech')}` : ''}</p>`
     : `<p class="lp-quiet">${tHtml('notebook.learn.none.trouble')}</p>`;

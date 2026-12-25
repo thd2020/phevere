@@ -96,8 +96,12 @@ export interface ReviewQuestion {
   predicted?: number;
   /** Countdown milliseconds used while the question was on screen (`armCountdown`). */
   countdownSpent?: number;
+  /** Timestamp of the last active countdown tick, for computing elapsed response ms without paused time. */
+  countdownMark?: number;
   /** A listening question's word has played, or could not be played (`markHeard`). */
   heard?: boolean;
+  /** Timestamp when a listening question's audio finished waiting (`markHeard`). */
+  heardAt?: number;
   /** Letter tiles (spell-tiles): the word's letters in a shuffled row. */
   tiles?: string[];
   /** Letter tiles placed so far, by their place in `tiles`, in the order tapped. */
@@ -403,11 +407,22 @@ export interface QueuePlan {
  * `newWordsToday`) spread among them. One form of each word only, and only what Learn studies
  * (`isLearnable`).
  */
+function addLocalDays(ms: number, days: number): number {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + days);
+  return d.getTime();
+}
+
 export function reviewPlan(all: NotebookEntry[], goal: number, now = Date.now(), startedToday = 0, pace?: StudyPace | null): QueuePlan {
-  const end = dayStart(now) + DAY;
+  const end = addLocalDays(now, 1);
   const entries = all.filter(isLearnable);
-  const dueAll = entries.filter((e) => !isNew(e) && e.reviewDue != null && Number(e.reviewDue) < end).sort((x, y) => Number(x.reviewDue) - Number(y.reviewDue));
-  const newAll = entries.filter((e) => isNew(e) && clean(e.lemma)).sort((x, y) => Number(x.createdAt || 0) - Number(y.createdAt || 0));
+  const dueAll = entries
+    .filter((e) => !isNew(e) && !(e as { known?: boolean }).known && e.reviewDue != null && Number(e.reviewDue) < end)
+    .sort((x, y) => Number(x.reviewDue) - Number(y.reviewDue));
+  const newAll = entries
+    .filter((e) => isNew(e) && !(e as { known?: boolean }).known && clean(e.lemma))
+    .sort((x, y) => Number(x.createdAt || 0) - Number(y.createdAt || 0));
   const kept = new Set(dedupeLemmas([...dueAll, ...newAll]));
   const due = dueAll.filter((e) => kept.has(e));
   const fresh = newAll.filter((e) => kept.has(e));
@@ -451,7 +466,7 @@ export type ExtraRound = 'new' | 'ahead';
  * Answering early is fine for the schedule, which counts the days that really passed.
  */
 export function extraRoundIds(all: NotebookEntry[], kind: ExtraRound, now = Date.now(), count = ROUND_WORDS): string[] {
-  const end = dayStart(now) + DAY;
+  const end = addLocalDays(now, 1);
   const entries = dedupeLemmas(all.filter((e) => isLearnable(e) && clean(e.lemma) && !(e as { known?: boolean }).known));
   if (kind === 'new') {
     return entries
@@ -569,16 +584,20 @@ const isLatin = (s: string) => /^[\p{Script=Latin}\s'’-]+$/u.test(s);
 function formPattern(lemma: string): RegExp {
   const low = lemma.toLowerCase();
   if (!isLatin(low)) return new RegExp(escRe(low), 'gi');
-  let base = low;
-  let tail = `${escRe(low.slice(-1))}?`;
-  if (base.length > 3 && base.endsWith('e')) {
-    base = base.slice(0, -1);
-    tail = '';
-  } else if (base.length > 3 && base.endsWith('y')) {
-    base = base.slice(0, -1);
-    tail = '(?:y|i)';
+  if (low.length >= 3 && low.endsWith('e')) {
+    // Keep the trailing -e unless dropped before -ing so "note" never masks "not" and "care" never masks "car".
+    const stem = escRe(low.slice(0, -1));
+    return new RegExp(`(?<!\\p{L})${stem}(?:e(?:s|d|r|rs|st|ly|ing)?|ing)(?!\\p{L})`, 'giu');
   }
-  return new RegExp(`(?<!\\p{L})${escRe(base)}${tail}(?:e|s|es|ed|d|ing|er|ers|est|ly)?(?!\\p{L})`, 'giu');
+  if (low.length >= 3 && /[^aeiou]y$/i.test(low)) {
+    const stem = escRe(low.slice(0, -1));
+    return new RegExp(`(?<!\\p{L})${stem}(?:y(?:s|ing|er|ers|est|ly)?|i(?:es|ed|er|ers|est|ly))(?!\\p{L})`, 'giu');
+  }
+  const last = low.slice(-1);
+  const doubleable = low.length >= 3 && /[bcdfghjklmnpqrstvwxz]/.test(last) && /[aeiou]/.test(low[low.length - 2] || '');
+  const doubled = doubleable ? `${escRe(last)}(?:ed|ing|er|ers|est)` : '';
+  const suffix = doubled ? `(?:s|es|ed|ing|er|ers|est|ly|${doubled})?` : `(?:s|es|ed|ing|er|ers|est|ly)?`;
+  return new RegExp(`(?<!\\p{L})${escRe(low)}${suffix}(?!\\p{L})`, 'giu');
 }
 
 /**
@@ -854,10 +873,11 @@ export function clozeFromSentences(lemma: string, sentences: string[], pos?: unk
       const re = clozePattern(lemma, pos);
       const m = re.exec(sentence);
       if (!m) continue;
-      const rest = sentence.replace(m[0], ' ').trim();
+      const blanked = sentence.replace(re, '_____');
+      const rest = sentence.replace(re, ' ').trim();
       const enough = isLatin(lemma) ? rest.split(/\s+/).filter(Boolean).length >= 3 : rest.length >= 4;
       if (!enough) continue;
-      return { sentence: sentence.slice(0, m.index) + '_____' + sentence.slice(m.index + m[0].length), form: m[0] };
+      return { sentence: blanked, form: m[0] };
     }
   }
   return null;
@@ -1508,47 +1528,65 @@ export function buildQuestion(entry: NotebookEntry, pool: NotebookEntry[], opts:
   return base;
 }
 
+const isHintChar = (c: string) => /[\p{L}\p{N}]/u.test(c);
+
+function lastHintCharIndex(chars: string[]): number {
+  for (let i = chars.length - 1; i >= 0; i--) if (isHintChar(chars[i])) return i;
+  return -1;
+}
+
 /** Leading letters of the answer shown so far, by the question and by Hint. */
 export function shownLetters(q: ReviewQuestion): number {
   return q.shown ?? (q.reveal || 0) + (q.hinted || 0);
 }
 
-/** Letters still hidden that Hint may reveal: all but the last one. */
+/** Letters still hidden that Hint may reveal: all word characters except the last one. */
 export function hintsLeft(q: ReviewQuestion): number {
   if (!TYPED_KINDS.includes(q.kind)) return 0;
-  const len = [...(q.answers[0] || '')].length;
-  return Math.max(0, len - 1 - shownLetters(q));
+  const answer = [...(q.answers[0] || '')];
+  const lastIdx = lastHintCharIndex(answer);
+  if (lastIdx <= 0) return 0;
+  const shown = shownLetters(q);
+  if (shown >= lastIdx) return 0;
+  let count = 0;
+  for (let i = shown; i < lastIdx; i++) if (isHintChar(answer[i])) count += 1;
+  return count;
 }
 
 /**
  * The share of the letters the learner had to supply that Hint gave instead. Each press gives
- * one letter, so three presses on a word with twelve hidden letters give a quarter of it.
+ * one letter (spaces and punctuation are skipped free), so three presses on a word with twelve
+ * hidden letters give a quarter of it.
  */
 export function hintShare(q: ReviewQuestion): number {
   if (!q.hinted) return 0;
-  const hidden = Math.max(1, [...(q.answers[0] || '')].length - (q.reveal || 0));
+  const answer = [...(q.answers[0] || '')];
+  const hidden = Math.max(1, answer.slice(q.reveal || 0).filter(isHintChar).length);
   return Math.min(1, q.hinted / hidden);
 }
 
 /**
  * Hint gives one more letter: the one after the letters the learner already has right, or after
- * the letters shown so far, whichever reaches further. `typed` is the answer box as it stands
- * (by default the kept draft). The box is never cleared. When it holds the start of the answer,
- * letter case aside, the new letter is added after it; when it holds anything else it stays as
- * typed, and the letters shown appear under it. The last letter is never given. Each press lowers
- * the answer's credit (`hintShare`, `autoGrade`).
+ * the letters shown so far, whichever reaches further. Spaces and punctuation are skipped without
+ * charging a hint. `typed` is the answer box as it stands (by default the kept draft). The box is
+ * never cleared. When it holds the start of the answer, letter case aside, the new letter is added
+ * after it; when it holds anything else it stays as typed, and the letters shown appear under it.
+ * The last letter is never given. Each press lowers the answer's credit (`hintShare`, `autoGrade`).
  */
 export function hintReview(state: ReviewState, typed?: string): boolean {
   const q = state.question;
   if (!q || state.answer || !TYPED_KINDS.includes(q.kind)) return false;
   const box = typed ?? q.draft ?? '';
   const answer = [...(q.answers[0] || '')];
+  const lastIdx = lastHintCharIndex(answer);
+  if (lastIdx <= 0) return false;
   const mine = [...box];
   let right = 0;
   while (right < mine.length && right < answer.length && mine[right].toLowerCase() === answer[right].toLowerCase()) right += 1;
-  const known = Math.max(right, shownLetters(q));
-  if (known + 1 > answer.length - 1) return false;
-  q.shown = known + 1;
+  let pos = Math.max(right, shownLetters(q));
+  while (pos < lastIdx && !isHintChar(answer[pos])) pos += 1;
+  if (pos >= lastIdx) return false;
+  q.shown = pos + 1;
   q.hinted = (q.hinted || 0) + 1;
   q.draft = right === mine.length ? box + answer.slice(right, q.shown).join('') : box;
   return true;
@@ -1601,11 +1639,12 @@ export function keepDraft(state: ReviewState | null | undefined, typed: string):
 
 export function normalizeAnswer(s: string): string {
   return String(s || '')
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+    .normalize('NFKC')
+    // Strip combining accents only on Latin letters so Japanese dakuten/handakuten, Thai, Indic, and Arabic marks stay intact.
+    .replace(/\p{Script=Latin}\p{M}*/gu, (seg) => seg.normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC'))
     .toLowerCase()
     .replace(/[’`]/g, "'")
-    .replace(/[^\p{L}\p{N}' -]+/gu, '')
+    .replace(/[^\p{L}\p{M}\p{N}' -]+/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/^to /, '');
@@ -1722,8 +1761,11 @@ function isOtherSpelling(typed: string, answer: string): boolean {
  * extra, one replaced, or two neighbours swapped, in a word of three letters or more, and the slip
  * must not spell another word (Duolingo's rule: "te" passes for "the", "he" does not).
  */
+const CJK_OR_KANA = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+
 function wordMatch(t: string, a: string): AnswerResult {
   if (t === a || isOtherSpelling(t, a)) return 'right';
+  if (CJK_OR_KANA.test(a) || CJK_OR_KANA.test(t)) return 'wrong';
   if ([...a].length < 3) return 'wrong';
   if (editDistance(t, a) !== 1) return 'wrong';
   return isOtherWord(t, a) ? 'wrong' : 'typo';
@@ -1880,7 +1922,15 @@ export function ensureReviewQuestion(state: ReviewState, entries: NotebookEntry[
 export function answerReview(state: ReviewState, input: { choice?: number; typed?: string; knew?: boolean } = {}, now = Date.now()): ReviewAnswer | null {
   const q = state.question;
   if (!q || state.answer) return null;
-  const ms = Math.max(0, now - q.shownAt);
+  let ms: number;
+  if (q.countdownSpent != null) {
+    const extra = q.countdownMark != null && !pageHidden() && !countdownWaiting(q, now) ? Math.max(0, now - q.countdownMark) : 0;
+    ms = Math.max(0, q.countdownSpent + extra);
+  } else if (kindSkill(q.kind) === 'listening' && q.heardAt != null) {
+    ms = Math.max(0, now - Math.max(q.shownAt, q.heardAt));
+  } else {
+    ms = Math.max(0, now - q.shownAt);
+  }
   let result: AnswerResult = 'wrong';
   if (q.kind === 'flash') result = input.knew ? 'right' : 'wrong';
   else if (q.correct >= 0) result = input.choice === q.correct ? 'right' : 'wrong';
@@ -1918,10 +1968,11 @@ export function countdownWaiting(q: ReviewQuestion, now = Date.now()): boolean {
  * The word of the question on screen has played, or could not be played: a listening question's
  * countdown may start. True when that changed something, so the shell repaints.
  */
-export function markHeard(state: ReviewState | null | undefined, lemma: string): boolean {
+export function markHeard(state: ReviewState | null | undefined, lemma: string, now = Date.now()): boolean {
   const q = state?.question;
   if (!q || state.answer || q.heard || clean(q.lemma).toLowerCase() !== clean(lemma).toLowerCase()) return false;
   q.heard = true;
+  q.heardAt = now;
   // Only a question with a countdown has anything to redraw. Repainting a dictation here would
   // interrupt the learner typing while the word plays.
   return COUNTDOWN_KINDS.includes(q.kind);
@@ -1929,10 +1980,11 @@ export function markHeard(state: ReviewState | null | undefined, lemma: string):
 
 /**
  * Countdown time a question has used: the time it was on screen once `armCountdown` has run, and
- * until then the time since it was shown, or none while a listening question waits for its word.
+ * until then the time since it was shown (or since audio played), or none while a listening
+ * question waits for its word.
  */
 export function countdownElapsed(q: ReviewQuestion, now = Date.now()): number {
-  return q.countdownSpent ?? (countdownWaiting(q, now) ? 0 : Math.max(0, now - q.shownAt));
+  return q.countdownSpent ?? (countdownWaiting(q, now) ? 0 : Math.max(0, now - (q.heardAt ?? q.shownAt)));
 }
 
 /**
@@ -1943,6 +1995,8 @@ export function expireCountdown(state: ReviewState, seconds: number | null | und
   const q = state.question;
   const ms = countdownMs(q, seconds);
   if (!q || state.answer || !ms || countdownElapsed(q, now) < ms) return false;
+  q.countdownMark = undefined;
+  if (q.countdownSpent != null) q.countdownSpent = ms;
   const a = answerReview(state, {}, q.shownAt + ms);
   if (a) a.timedOut = true;
   return !!a;
@@ -1969,9 +2023,11 @@ export function armCountdown(state: ReviewState | null | undefined, seconds: num
   const ms = countdownMs(q, seconds);
   if (!state || !q || state.answer || !ms) return;
   q.countdownSpent = countdownElapsed(q, now);
+  q.countdownMark = pageHidden() || countdownWaiting(q, now) ? undefined : now;
   let mark = now;
   let wasHidden = false;
   const stop = () => {
+    q.countdownMark = undefined;
     if (countdownTick === tick) clearInterval(tick);
     if (countdownTick === tick) countdownTick = null;
   };
@@ -1982,10 +2038,12 @@ export function armCountdown(state: ReviewState | null | undefined, seconds: num
     // In the background, or a listening question whose word has not played yet: no time counts.
     if (pageHidden() || countdownWaiting(q, t)) {
       wasHidden = true;
+      q.countdownMark = undefined;
       mark = t;
       return;
     }
     q.countdownSpent = (q.countdownSpent || 0) + (t - mark);
+    q.countdownMark = t;
     mark = t;
     if (q.countdownSpent >= ms) {
       stop();

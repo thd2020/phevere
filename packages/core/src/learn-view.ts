@@ -85,8 +85,8 @@ export function learnTodayHtml(input: LearnViewInput): string {
   // My words through the word-book context, so a word marked "Already know it" counts as known here as on Progress.
   if (scope === 'mine') return reviewHtml(scopeEntries('mine', ctx), review, goal, options);
   const sub = ctx.subs.find((s) => s.bookId === scope);
-  // All books: My words' goal and every book's together.
-  const total = scope === 'all' ? goal + ctx.subs.reduce((s, x) => s + (x.dailyNew || 0), 0) : goal;
+  // All books: My words' goal and every book's together; a single book uses its own daily goal.
+  const total = scope === 'all' ? goal + ctx.subs.reduce((s, x) => s + (x.dailyNew || 0), 0) : sub ? sub.dailyNew : goal;
   return reviewHtml(scopeEntries(scope, ctx), review, total, {
     ...options,
     books: reviewBookRows(scope, ctx, now),
