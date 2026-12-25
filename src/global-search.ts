@@ -4,7 +4,7 @@
  * with it, saved words, recent lookups, and the Settings page that holds a matching option. Arrow keys move through the
  * rows, Enter opens the highlighted one (looking the query up by default), Escape closes.
  */
-import { rawHtml, t, tHtml, type MessageKey } from '@phevere/core';
+import { rawHtml, t, tHtml, type MessageKey } from '@phevere/core/i18n/runtime';
 
 export interface SearchEntry {
   id: string;
@@ -20,6 +20,8 @@ export interface GlobalSearchSources {
   /** Show every notebook match in the list (the field already filters it). */
   showNotebook(): void;
   openSettings(section: string): void;
+  /** Open the account popover or page when the user searches for account/sync. */
+  openAccount?(): void;
   /** Common words beginning with the query, as far as they are known right now. */
   suggestions?(q: string): string[];
   /** Fetch better suggestions; the panel repaints when this settles. */
@@ -37,8 +39,9 @@ interface Row {
  * Settings pages and the words people use for what is on them. The words are English search
  * terms; the page's name, in the interface language, matches as well.
  */
-const SETTINGS: Array<{ section: string; labelKey: MessageKey; words: string[] }> = [
+const SETTINGS: Array<{ section: string; labelKey: MessageKey; words: string[]; account?: boolean }> = [
   { section: 'shortcuts', labelKey: 'settings.section.shortcuts', words: ['shortcut', 'hotkey', 'keyboard', 'accelerator', 'key binding'] },
+  { section: 'shortcuts', labelKey: 'settings.language', words: ['language', 'app language', 'interface language', 'locale', 'ui language', 'english', '中文', '日本語', '한국어', 'français', 'deutsch', 'español', 'русский'] },
   { section: 'capture', labelKey: 'settings.section.capture', words: ['selection', 'select', 'hover', 'ocr', 'scan', 'clipboard', 'popup', 'pop-up', 'region', 'screen', 'remember', 'source', 'where', 'page', 'pdf', 'book'] },
   { section: 'learn', labelKey: 'settings.section.learn', words: ['learn', 'new words', 'words a day', 'daily goal', 'goal', 'countdown', 'timer', 'speaking', 'microphone', 'review'] },
   { section: 'notifications', labelKey: 'settings.section.notifications', words: ['notification', 'toast', 'banner', 'tray', 'alert'] },
@@ -46,6 +49,8 @@ const SETTINGS: Array<{ section: string; labelKey: MessageKey; words: string[] }
   { section: 'offline', labelKey: 'settings.section.offline', words: ['offline', 'pack', 'download', 'wordnet', 'cedict', 'jmdict', 'freedict', 'kengdic', 'webster'] },
   { section: 'api', labelKey: 'settings.section.api', words: ['api', 'key', 'token', 'deepl', 'google cloud', 'youdao'] },
   { section: 'audio', labelKey: 'settings.section.audio', words: ['audio', 'voice', 'speech', 'speak', 'pronunciation', 'kokoro', 'espeak', 'tts', 'sound'] },
+  { section: 'updates', labelKey: 'settings.section.updates', words: ['update', 'updates', 'upgrade', 'rollback', 'roll back', 'check for updates', 'auto update', 'new version'] },
+  { section: 'account', labelKey: 'settings.account.title', words: ['account', 'sign in', 'signin', 'login', 'log in', 'sign out', 'logout', 'sync', 'cloud', 'profile', 'holarky'], account: true },
   { section: 'about', labelKey: 'settings.section.about', words: ['about', 'version', 'star', 'github', 'source code', 'changelog', "what's new", 'report', 'bug', 'issue', 'licence', 'license', 'credits', 'privacy', 'author'] },
 ];
 
@@ -100,7 +105,13 @@ export function searchRows(q: string, src: GlobalSearchSources): Row[] {
   for (const s of SETTINGS) {
     const label = t(s.labelKey);
     const hit = label.toLowerCase().includes(lower) || s.words.some((w) => w.includes(lower) || (lower.length > 3 && lower.includes(w)));
-    if (hit && lower.length >= 2) rows.push({ kind: 'setting', label, run: () => src.openSettings(s.section) });
+    if (hit && lower.length >= 2) {
+      rows.push({
+        kind: 'setting',
+        label,
+        run: () => (s.account && src.openAccount ? src.openAccount() : src.openSettings(s.section)),
+      });
+    }
   }
   return rows;
 }
@@ -154,7 +165,7 @@ export function wireGlobalSearch(input: HTMLInputElement, src: GlobalSearchSourc
     input.removeAttribute('aria-activedescendant');
   };
 
-  const paint = () => {
+  const paint = (scrollActive = false) => {
     rows = searchRows(input.value, src);
     if (!rows.length) {
       close();
@@ -184,6 +195,9 @@ export function wireGlobalSearch(input: HTMLInputElement, src: GlobalSearchSourc
     panel.hidden = false;
     input.setAttribute('aria-expanded', 'true');
     input.setAttribute('aria-activedescendant', `gsearch-${active}`);
+    if (scrollActive) {
+      panel.querySelector('.gsearch__row.is-active')?.scrollIntoView({ block: 'nearest' });
+    }
   };
 
   const run = (i: number) => {
@@ -213,7 +227,7 @@ export function wireGlobalSearch(input: HTMLInputElement, src: GlobalSearchSourc
       }
       ev.preventDefault();
       active = (active + (ev.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length;
-      paint();
+      paint(true);
     } else if (ev.key === 'Enter') {
       if (panel.hidden) return;
       ev.preventDefault();

@@ -42,125 +42,121 @@ import '@phevere/core/settings-sources.css';
 import '@phevere/core/settings-about.css';
 import '@phevere/core/settings-offline.css';
 import '@phevere/core/settings-keys.css';
+import { accountButtonHtml, accountPanelHtml, deleteEmailMatches } from '@phevere/core/account-view';
+import { HOLARKY_ACCOUNT, type AccountState } from '@phevere/core/account';
 import {
-  accountButtonHtml,
-  accountPanelHtml,
-  HOLARKY_ACCOUNT,
   analyzeNotebook,
-  attachNotebookMap,
-  attachFamilies,
   attachCardTable,
+  attachFamilies,
+  attachNotebookMap,
   cardLayoutIn,
-  readCardLayouts,
-  withCardLayout,
   cardsHtml,
   disposeNotebookMaps,
-  deleteEmailMatches,
   familiesHtml,
   familiesTraceProgress,
-  traceNotebookFamilies,
-  fetchWordImage,
   fillWordImages,
-  registerPictureBytesFetcher,
-  mineStartedTodayFromHistory,
-  type WordImageFetcher,
-  formatVocabLangPair,
   mapHtml,
   notebookViewSwitchHtml,
-  filterRecentLookups,
-  recentListHtml,
-  vocabCopyText,
-  flashCopied,
-  learnHtml,
-  attachLearnCharts,
-  revealQuestion,
-  reviewArmed,
-  markKnownInReview,
-  primeBookLevels,
-  ROUND_WORDS,
-  memoryLevel,
+  parseGoal,
+  readCardLayouts,
   readNotebookView,
-  reviewAnswerDetails,
-  scopeBookFor,
-  type AnswerRecord,
-  type LearnPage,
-  type LearnerModel,
-  type StudyPace,
-  learnerModel,
-  studyPace,
-  hintReview,
-  keepDraft,
-  placeTile,
-  returnTile,
-  tileKey,
-  armCountdown,
-  markHeard,
-  singleVoice,
-  startReview,
-  startExtraRound,
-  extraNewCount,
-  answerReview,
-  overrideReview,
-  advanceReview,
-  isNewWord,
-  previewReview,
-  formatReviewGap,
-  vocabEntryGroup,
-  groupCatalogByLanguage,
-  vocabListHtml,
-  API_PROVIDERS,
-  SOURCE_INFO,
-  TRANSLATION_ENGINES,
-  apiKeysPanelHtml,
-  patchApiKeyCard,
-  offlineShelvesHtml,
-  packCardHtml,
-  packInspectorHtml,
-  sourcesPanelHtml,
-  type KeyCardState,
-  type KeyStatus,
-  type PackDetails,
-  type PackProgress,
-  type PackView,
-  type SourceRowInput,
-  type AccountState,
+  traceNotebookFamilies,
+  withCardLayout,
   type CardLayout,
   type FamilyGrouping,
-  type MorphKind,
   type NotebookView,
-  type RecentLookup,
   type ReviewState,
-  BOOK_LIST_PAGE,
+  type WordImageFetcher,
+} from '@phevere/core/notebook-views';
+import type { MorphKind } from '@phevere/core/morphology';
+import { fetchWordImage } from '@phevere/core/sense-images';
+import { registerPictureBytesFetcher } from '@phevere/core/picture-load';
+import {
   bookEntry,
   buildWordsContext,
-  learnListsLeft,
   dropCurrentReview,
   isBookOnlyId,
+  isUserBookId,
+  learnListsLeft,
   loadWordbook,
+  markKnownInReview,
+  mineStartedTodayFromHistory,
+  primeBookLevels,
   reviewNeedsMeaning,
   scopeEntries,
+  sourceGroups,
   startScopeReview,
+  wordbookMeta,
+  type WordsContext,
+  type WordsScope,
+} from '@phevere/core/wordbooks';
+import { filterVocabByLang, formatVocabLangPair, savedForSpelling, vocabLangChipsHtml, vocabLanguages } from '@phevere/core/vocab-lang';
+import {
+  AZ_INDEX,
+  compareAz,
+  filterRecentLookups,
+  recentListHtml,
+  vocabAzLetter,
+  vocabCopyText,
+  vocabEntryGroup,
+  vocabListHtml,
+  type RecentLookup,
+} from '@phevere/core/vocab-view';
+import { flashCopied } from '@phevere/core/copy-feedback';
+import { learnHtml, reviewAnswerDetails, scopeBookFor, type LearnPage } from '@phevere/core/learn-view';
+import { attachLearnCharts, revealQuestion } from '@phevere/core/learn-charts';
+import {
+  ROUND_WORDS,
+  advanceReview,
+  answerReview,
+  armCountdown,
+  hintReview,
+  isNewWord,
+  keepDraft,
+  markHeard,
+  memoryLevel,
+  overrideReview,
+  placeTile,
+  returnTile,
+  reviewArmed,
+  startExtraRound,
+  startReview,
+  tileKey,
+  type LearnerModel,
+  type StudyPace,
+} from '@phevere/core/review-quiz';
+import type { AnswerRecord } from '@phevere/core/answer-history';
+import { learnerModel, studyPace } from '@phevere/core/learn-adapt';
+import { singleVoice } from '@phevere/core/pronounce-once';
+import { extraNewCount } from '@phevere/core/notebook-review';
+import { formatReviewGap, previewReview } from '@phevere/core/review-schedule';
+import { groupCatalogByLanguage } from '@phevere/core/offline-catalog';
+import { API_PROVIDERS, apiKeysPanelHtml, patchApiKeyCard, type KeyCardState, type KeyStatus } from '@phevere/core/settings-keys';
+import { SOURCE_INFO, TRANSLATION_ENGINES, sourcesPanelHtml, type SourceRowInput } from '@phevere/core/settings-sources';
+import { offlineShelvesHtml, packCardHtml, packInspectorHtml, type PackDetails, type PackProgress, type PackView } from '@phevere/core/settings-offline';
+import {
+  BOOK_LIST_PAGE,
+  bookMenuItems,
+  bookPickItems,
+  bookRemovalPrompt,
+  sourcesHtml,
   wordbookHeaderHtml,
   wordbookLibraryHtml,
   wordbookListHtml,
-  wordbookMeta,
   wordsScopeSwitchHtml,
-  sourcesHtml,
-  sourceGroups,
-  sourceBookTitle,
-  isUserBookId,
-  type WordsContext,
-  type WordsScope,
   type BookSort,
-} from '@phevere/core';
-import { choiceRowHtml, enhanceSelect, keycapsHtml, rangeRowHtml, segRowHtml, switchRowHtml } from '@phevere/core';
-import { filterVocabByLang, parseGoal, vocabLangChipsHtml, vocabLanguages, savedForSpelling } from '@phevere/core';
-import { aboutSettingsHtml, flashAboutCopied, type AboutPlatform } from '@phevere/core';
-import { learnPickValue, learnSettingsHtml, microphoneAvailable, readLearnPrefs, syncLearnPick, watchMicrophone, writeLearnPrefs, type LearnPrefs } from '@phevere/core';
-import { peekSuggestions, suggestWords, warmSuggestions } from '@phevere/core';
-import { AZ_INDEX, compareAz, followIndexRail, vocabAzLetter, wireIndexRail } from '@phevere/core';
-import { bookMenuItems, bookPickItems, bookRemovalPrompt, openMenu } from '@phevere/core';
-import { languageRowHtml, asUiLanguagePref, t, tHtml, formatNumber, formatPercent, formatMegabytes, formatDate, formatList, languageDisplayName, uiLocale, UI_LANGUAGE_SELECT_ID } from '@phevere/core';
+} from '@phevere/core/wordbook-views';
+import { sourceBookTitle } from '@phevere/core/source-context';
+import { choiceRowHtml, keycapsHtml, rangeRowHtml, segRowHtml, switchRowHtml } from '@phevere/core/settings-kit';
+import { enhanceSelect } from '@phevere/core/settings-menu';
+import { aboutSettingsHtml, flashAboutCopied, type AboutPlatform } from '@phevere/core/settings-about';
+import { learnPickValue, learnSettingsHtml, syncLearnPick } from '@phevere/core/settings-learn';
+import { microphoneAvailable, readLearnPrefs, watchMicrophone, writeLearnPrefs, type LearnPrefs } from '@phevere/core/learn-prefs';
+import { peekSuggestions, suggestWords, warmSuggestions } from '@phevere/core/word-suggest';
+import { followIndexRail, wireIndexRail } from '@phevere/core/index-rail';
+import { openMenu } from '@phevere/core/popover-menu';
+import { languageRowHtml, UI_LANGUAGE_SELECT_ID } from '@phevere/core/settings-language';
+import { asUiLanguagePref, formatDate, formatList, formatMegabytes, formatNumber, formatPercent, languageDisplayName, t, tHtml, uiLocale } from '@phevere/core/i18n';
 import { setUiLanguagePref, uiLanguagePref, windowLanguageReady } from './ui-language';
 
 const rlog = (...args: unknown[]) => {
@@ -1137,6 +1133,14 @@ async function wireOfflineSettingsPanel(): Promise<void> {
   };
   catalogEl?.addEventListener('click', onClick);
   inspectorEl?.addEventListener('click', onClick);
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !inspecting) return;
+    e.preventDefault();
+    const was = inspecting;
+    inspecting = null;
+    renderInspector();
+    (catalogEl?.querySelector(`.sv-pack__open[data-id="${CSS.escape(was)}"]`) as HTMLElement | null)?.focus();
+  });
 
   document.getElementById('offline-import-json')?.addEventListener('click', async () => {
     if (!api?.importJson) return;
@@ -1321,6 +1325,7 @@ async function wireQuickTranslateSettings(
   const options = (auto: string) => langs.map((l) => `<option value="${escapeHtmlSelection(l.code)}">${escapeHtmlSelection(l.code === 'auto' ? auto : l.name)}</option>`).join('');
   fromEl.innerHTML = options(t('desktop.settings.quickTranslation.detect'));
   toEl.innerHTML = options(t('desktop.settings.quickTranslation.auto'));
+  let revealRows = false;
   const paint = (prefs: any) => {
     enabledEl.checked = !!prefs.enabled;
     replaceEl.value = prefs.replaceShortcut;
@@ -1329,7 +1334,8 @@ async function wireQuickTranslateSettings(
     toEl.value = prefs.to;
     paintShortcutKeycaps(replaceEl);
     paintShortcutKeycaps(panelEl);
-    section.querySelectorAll<HTMLElement>('[data-qt]').forEach((row) => (row.hidden = !prefs.enabled));
+    if (prefs.enabled) revealRows = false;
+    section.querySelectorAll<HTMLElement>('[data-qt]').forEach((row) => (row.hidden = !prefs.enabled && !revealRows));
   };
   paint(state.prefs);
   const save = async () => {
@@ -1340,6 +1346,7 @@ async function wireQuickTranslateSettings(
       from: fromEl.value,
       to: toEl.value,
     });
+    if (!r?.success) revealRows = true;
     const taken: string[] = r?.taken || [];
     const note = !r?.success
       ? r?.error || t('desktop.settings.shortcuts.saveFailed')
@@ -2549,7 +2556,7 @@ function answerCurrentReview(input: { choice?: number; typed?: string; knew?: bo
   renderLearn();
 }
 
-/** Review keys: 1 to 4 choose, Enter starts or continues. Typing goes to the answer box. */
+/** Review keys: 1 to 4 choose, Enter starts or continues, R replays audio, H hints. Typing goes to the answer box. */
 function onReviewKey(ev: KeyboardEvent): void {
   if (mainTab !== 'learn' || !nbReview || ev.ctrlKey || ev.metaKey || ev.altKey) return;
   const body = document.querySelector<HTMLElement>('#paneLearn .lrn-body');
@@ -2557,11 +2564,29 @@ function onReviewKey(ev: KeyboardEvent): void {
   const target = ev.target as HTMLElement | null;
   if (target && target.id !== 'nbv-answer' && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
   if (target?.id === 'nbv-answer') return;
-  // Letter tiles from the keyboard: a letter places a tile, Backspace takes the last one back.
-  if (body.querySelector('.nbv-tiles__bank') && !nbReview.answer && (ev.key === 'Backspace' || /^\p{L}$/u.test(ev.key))) {
+  // Letter tiles from the keyboard: a letter (or - / ') places a tile, Backspace takes the last one back.
+  if (body.querySelector('.nbv-tiles__bank') && !nbReview.answer && (ev.key === 'Backspace' || /^[\p{L}'’-]$/u.test(ev.key))) {
     ev.preventDefault();
-    if (reviewArmed(nbReview) && tileKey(nbReview, ev.key)) renderLearn();
+    const k = ev.key === '’' ? "'" : ev.key;
+    if (reviewArmed(nbReview) && tileKey(nbReview, k)) renderLearn();
     return;
+  }
+  const lower = ev.key.toLowerCase();
+  if (lower === 'r') {
+    const playBtn = body.querySelector<HTMLElement>('[data-act="nb-play"]');
+    if (playBtn) {
+      ev.preventDefault();
+      playBtn.click();
+      return;
+    }
+  }
+  if (lower === 'h' && !nbReview.answer) {
+    const hintBtn = body.querySelector<HTMLElement>('[data-act="nb-hint"]:not([disabled])');
+    if (hintBtn) {
+      ev.preventDefault();
+      hintBtn.click();
+      return;
+    }
   }
   if (ev.key === 'Enter') {
     if (target?.closest('[data-act="lookup"], [data-act="nb-play"], [data-act="nb-override"], [data-act="nb-review-exit"]')) return;
@@ -2992,7 +3017,9 @@ function wireNotebookActions(root: HTMLElement): void {
     }
     if (!(form instanceof HTMLFormElement) || form.dataset.actForm !== 'nb-submit') return;
     ev.preventDefault();
-    const typed = (form.querySelector('#nbv-answer') as HTMLInputElement | null)?.value || '';
+    if (!nbReview || !reviewArmed(nbReview)) return;
+    const typed = ((form.querySelector('#nbv-answer') as HTMLInputElement | null)?.value || '').trim();
+    if (!typed) return;
     answerCurrentReview({ typed });
   });
   root.addEventListener('keydown', (ev) => {
@@ -3075,6 +3102,10 @@ function wireMainWorkspace(): void {
         rerenderNotebook();
       },
       openSettings: (section) => void window.electronAPI?.showSettingsWindow?.(section),
+      openAccount: () => {
+        const btn = document.querySelector<HTMLElement>('[data-act="account-open"]');
+        if (btn) btn.click();
+      },
       suggestions: (q) => peekSuggestions(q),
       loadSuggestions: (q) => suggestWords(q),
     });
@@ -3533,11 +3564,20 @@ function renderClipboardItemsHtml(entries: { id: string; text: string; timestamp
     .join('');
 }
 
+let activeClipboardClose: (() => void) | null = null;
+
 async function showClipboardHistory() {
   if (!window.clipboardAPI) {
     console.error('Clipboard API not available');
     return;
   }
+
+  // Prevent duplicate stacked overlays and clean up any prior keydown listener.
+  if (activeClipboardClose) {
+    activeClipboardClose();
+    activeClipboardClose = null;
+  }
+  document.querySelectorAll('.clipboard-popup').forEach((el) => el.remove());
 
   try {
     const history = await window.clipboardAPI.getHistory();
@@ -3546,6 +3586,7 @@ async function showClipboardHistory() {
     const textById = new Map<string, string>();
     history.forEach((e) => textById.set(e.id, e.text));
 
+    const standalone = document.body.classList.contains('clipboard-window');
     const popup = document.createElement('div');
     popup.className = 'clipboard-popup';
     popup.innerHTML = `
@@ -3566,7 +3607,11 @@ async function showClipboardHistory() {
 
     document.body.appendChild(popup);
 
-    const clipboardListEl = () => document.getElementById('clipboard-list');
+    const headerTitleEl = popup.querySelector<HTMLElement>('.popup-header h3');
+    const clipboardListEl = () => popup.querySelector<HTMLElement>('#clipboard-list');
+    const updateCount = (count: number) => {
+      if (headerTitleEl) headerTitleEl.innerHTML = tHtml('desktop.clipboard.title', { count });
+    };
 
     const setList = (entries: typeof history) => {
       entries.forEach((e) => textById.set(e.id, e.text));
@@ -3576,14 +3621,33 @@ async function showClipboardHistory() {
       }
     };
 
+    const cleanup = () => {
+      document.removeEventListener('keydown', onKeydown);
+      if (activeClipboardClose === cleanup) activeClipboardClose = null;
+      popup.remove();
+    };
+    const closePopup = () => {
+      if (standalone) {
+        document.removeEventListener('keydown', onKeydown);
+        if (activeClipboardClose === cleanup) activeClipboardClose = null;
+        window.close();
+      } else {
+        cleanup();
+      }
+    };
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closePopup();
+      }
+    };
+    activeClipboardClose = cleanup;
+    document.addEventListener('keydown', onKeydown);
+
     popup.addEventListener('click', async (ev) => {
       const target = ev.target as HTMLElement;
       if (target.closest('[data-close-clipboard]')) {
-        if (document.body.classList.contains('clipboard-window')) {
-          window.close();
-        } else {
-          popup.remove();
-        }
+        closePopup();
         return;
       }
       const copyId = target.closest('[data-copy-id]')?.getAttribute('data-copy-id');
@@ -3606,10 +3670,11 @@ async function showClipboardHistory() {
         const next = await window.clipboardAPI.getHistory();
         next.forEach((e) => textById.set(e.id, e.text));
         setList(next);
+        updateCount(next.length);
       }
     });
 
-    const searchInput = document.getElementById('clipboard-search') as HTMLInputElement;
+    const searchInput = popup.querySelector<HTMLInputElement>('#clipboard-search');
     searchInput?.addEventListener('input', async (e) => {
       const query = (e.target as HTMLInputElement).value;
       if (query.trim()) {
@@ -3621,20 +3686,18 @@ async function showClipboardHistory() {
       }
     });
 
-    document.getElementById('clear-clipboard')?.addEventListener('click', async () => {
+    popup.querySelector<HTMLButtonElement>('#clear-clipboard')?.addEventListener('click', async () => {
       if (confirm(t('desktop.clipboard.clearConfirm'))) {
         await window.clipboardAPI.clear();
-        popup.remove();
+        textById.clear();
+        if (standalone) {
+          setList([]);
+          updateCount(0);
+        } else {
+          closePopup();
+        }
       }
     });
-
-    const onKeydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        popup.remove();
-        document.removeEventListener('keydown', onKeydown);
-      }
-    };
-    document.addEventListener('keydown', onKeydown);
   } catch (error) {
     console.error('Error loading clipboard history:', error);
   }
@@ -3719,7 +3782,17 @@ async function renderSourcesPanel(): Promise<void> {
       blocked: !!e.key && !presence[e.key],
       open: settingsOpenDetails.has(`src:radio:${e.id}`),
     }));
-    host.innerHTML = sourcesPanelHtml({ dictionary, engines });
+    let senseImagesOn = true;
+    try {
+      senseImagesOn = JSON.parse(localStorage.getItem('phevereSettings') || '{}').senseImages !== false;
+    } catch {
+      senseImagesOn = true;
+    }
+    const picturesHtml = `<div class="sv sv-sources">
+      <header class="sv-head"><h3 class="sv-head__title">${tHtml('popup.options.images')}</h3></header>
+      <div class="sv-ledger">${switchRowHtml({ label: t('mobile.sources.picturesBesideSenses'), on: senseImagesOn, attrs: 'data-act="sense-images"' })}</div>
+    </div>`;
+    host.innerHTML = sourcesPanelHtml({ dictionary, engines }) + picturesHtml;
   } catch (error) {
     console.error('Failed to load sources:', error);
   }
@@ -3745,7 +3818,8 @@ async function wireSourcesPanel(): Promise<void> {
       }
       input.closest('.sv-src')?.classList.toggle('is-on', input.checked);
       const ledger = input.closest('.sv-ledger');
-      const count = host.querySelector('.sv-head__count');
+      const head = ledger?.previousElementSibling;
+      const count = head?.classList.contains('sv-head') ? head.querySelector('.sv-head__count') : null;
       if (ledger && count) {
         const all = ledger.querySelectorAll('input[data-act="src"]');
         const on = ledger.querySelectorAll('input[data-act="src"]:checked');
@@ -3756,6 +3830,14 @@ async function wireSourcesPanel(): Promise<void> {
       host.querySelectorAll('input[data-act="engine"]').forEach((r) => {
         (r as HTMLInputElement).closest('.sv-src')?.classList.toggle('is-on', (r as HTMLInputElement).checked);
       });
+    } else if (input.dataset.act === 'sense-images') {
+      try {
+        const cur = JSON.parse(localStorage.getItem('phevereSettings') || '{}');
+        cur.senseImages = input.checked;
+        localStorage.setItem('phevereSettings', JSON.stringify(cur));
+      } catch {
+        /* ignore */
+      }
     }
   });
   await renderSourcesPanel();
@@ -3937,10 +4019,14 @@ async function wireUpdatesPanel(): Promise<void> {
   const rollback = document.getElementById('update-rollback') as HTMLButtonElement | null;
   if (!api?.getState || !status || !action || !bar || !modes.length || !check || !rollback) return;
   const fill = bar.firstElementChild as HTMLElement | null;
+  let lastState: UpdateView | null = null;
+  let activeRollbackVersion: string | null = null;
   const paint = (s: UpdateView) => {
+    lastState = s;
     const busy = s.status === 'checking' || s.status === 'downloading' || s.status === 'installing';
+    if (!busy) activeRollbackVersion = null;
     const next = s.available?.version;
-    const v = String(next || '');
+    const v = String(activeRollbackVersion || next || s.rollback || '');
     status.classList.toggle('is-error', s.status === 'error');
     status.textContent =
       s.status === 'checking' ? t('desktop.settings.updates.checking')
@@ -3966,8 +4052,14 @@ async function wireUpdatesPanel(): Promise<void> {
     check.disabled = busy;
   };
   const run = async (call: () => Promise<UpdateView>) => paint(await call());
-  action.addEventListener('click', () => void run(() => api.install()));
-  rollback.addEventListener('click', () => void run(() => api.rollBack()));
+  action.addEventListener('click', () => {
+    activeRollbackVersion = null;
+    void run(() => api.install());
+  });
+  rollback.addEventListener('click', () => {
+    activeRollbackVersion = lastState?.rollback || null;
+    void run(() => api.rollBack());
+  });
   check.addEventListener('click', () => void run(() => api.check()));
   for (const radio of modes) {
     radio.addEventListener('change', () => {
@@ -4061,7 +4153,7 @@ const sayLemma = singleVoice({
     // A newer press (or the next question) came while the voice was being made: it stays silent.
     if (!alive()) return;
     if (speech?.ok && speech.dataUrl) await playLemmaSrc(speech.dataUrl, false);
-    else if (!speech?.cancelled && !(await speakInWindow(lemma, lang, alive)) && alive()) showNotification(t('desktop.audio.playFailed'));
+    else if (!speech?.cancelled && !(await speakInWindow(lemma, lang, alive)) && alive()) showNotification(t('desktop.audio.playFailed'), 'error');
   },
   stop: () => {
     try {
@@ -4270,12 +4362,13 @@ function setupAudioSettings() {
   void api.speechVoices?.().then(renderVoices);
 }
 
-function showNotification(message: string) {
+function showNotification(message: string, kind: 'info' | 'error' = 'info') {
   const notification = document.createElement('div');
-  notification.className = 'notification';
+  notification.className = kind === 'error' ? 'notification is-error' : 'notification';
+  notification.setAttribute('role', kind === 'error' ? 'alert' : 'status');
   notification.textContent = message;
   document.body.appendChild(notification);
-  setTimeout(() => notification.remove(), 2000);
+  setTimeout(() => notification.remove(), 2400);
 }
 
 
