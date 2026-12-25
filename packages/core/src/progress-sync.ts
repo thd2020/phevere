@@ -133,6 +133,7 @@ export function syncProgress(account: ProgressSyncAccount): Promise<ProgressSync
 async function runSync(account: ProgressSyncAccount): Promise<ProgressSyncResult> {
   await ensureVocabReady();
   const db = getVocabDb();
+  await db.refresh?.();
   const user = await account.getUser();
   if (!user) throw new Error('Not signed in');
   // Progress belongs to one account: a different account starts over and gets this device's answers.

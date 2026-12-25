@@ -339,22 +339,42 @@ export class AccountController {
         do {
           this.syncAgain = false;
           try {
+            const isNotFound = (err: unknown): boolean => (err as { status?: unknown })?.status === 404;
             const result = await syncVocab(account);
             // Word book subscriptions travel in their own namespace. A server that does not know it yet
-            // must not stop the notebook from syncing.
-            const books = await syncWordbooks(account).catch((err) => {
-              this.opts.log?.('word book sync failed', String(err));
-              return { pushed: 0, received: 0 };
-            });
+            // (HTTP 404) must not stop the notebook from syncing, but real failures surface in lastError.
+            let books = { pushed: 0, received: 0 };
+            let progress = 0;
+            let partialErr: unknown = null;
+            try {
+              books = await syncWordbooks(account);
+            } catch (err) {
+              if (isNotFound(err)) {
+                this.opts.log?.('word book sync unsupported', String(err));
+              } else {
+                this.opts.log?.('word book sync failed', String(err));
+                partialErr = err;
+              }
+            }
             // Normal user accounts sync saved words and word-book subscriptions only; learning progress
             // stays local unless the server explicitly enables progress sync for the account.
-            const progress = await this.syncProgressIfAllowed(account);
+            if (!partialErr || (partialErr as { code?: unknown })?.code !== 'signed_out') {
+              try {
+                progress = await this.syncProgressIfAllowed(account);
+              } catch (err) {
+                this.opts.log?.('progress sync failed', String(err));
+                if (!partialErr) partialErr = err;
+              }
+            }
+            if (result.received || result.merged || books.received || progress) this.opts.onNotebookChanged?.(result);
+            if (partialErr) throw partialErr;
             await this.opts.meta.set(META_LAST_SYNC, String(result.at));
             this.set({ lastSyncAt: result.at, lastError: null });
-            if (result.received || result.merged || books.received || progress) this.opts.onNotebookChanged?.(result);
           } catch (err) {
             this.opts.log?.('notebook sync failed', String(err));
-            const signedOut = err instanceof HolarkyAccountError && err.code === 'signed_out';
+            const signedOut =
+              (err instanceof HolarkyAccountError && err.code === 'signed_out') ||
+              (err as { code?: unknown })?.code === 'signed_out';
             this.set({ lastError: signedOut ? t('settings.account.error.signedOut') : describeError(err, 'settings.account.error.syncFailed') });
             if (signedOut) this.set({ user: null, role: undefined });
             this.syncAgain = false;
@@ -390,18 +410,14 @@ export async function syncProgressForAccount(
     const col = ent.collections?.[PROGRESS_SYNC_NAMESPACE];
     access = !!(ent.allTiers || col?.access);
   } catch (err) {
-    if ((err as { status?: unknown })?.status !== 404) log?.('entitlements check failed', String(err));
-    return 0;
+    if ((err as { status?: unknown })?.status === 404) return 0;
+    log?.('entitlements check failed', String(err));
+    throw err;
   }
   if (!access) return 0;
-  try {
-    const res = await syncProgress(account);
-    if (res.status !== 'synced') return 0;
-    return res.received + (res.goalChanged ? 1 : 0);
-  } catch (err) {
-    log?.('progress sync failed', String(err));
-    return 0;
-  }
+  const res = await syncProgress(account);
+  if (res.status !== 'synced') return 0;
+  return res.received + (res.goalChanged ? 1 : 0);
 }
 
 /** The error line the account panel shows, in the interface language at the time of the error. */

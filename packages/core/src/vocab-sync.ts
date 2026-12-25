@@ -112,6 +112,7 @@ async function runSync(account: VocabSyncAccount, now: () => number): Promise<Vo
     await writeState('vocab.user', user.id);
     await writeState('vocab.cursor', '0');
     await writeState('vocab.pushedAt', '0');
+    await writeState('vocab.carried', '');
   }
   let cursor = Number(await readState('vocab.cursor')) || 0;
   const pushedAt = Number(await readState('vocab.pushedAt')) || 0;
@@ -119,8 +120,9 @@ async function runSync(account: VocabSyncAccount, now: () => number): Promise<Vo
   const startedAt = now();
   const outgoing = await localChangesSince(pushedAt);
   let received = 0;
-  // Progress of rows a remote tombstone deletes, by lemma, for the row that replaces them.
-  const carried = new Map<string, Partial<VocabEntry>>();
+  // Progress of rows a remote tombstone deletes, by lemma|lang, for the row that replaces them.
+  // Persisted across pages in sync_state so a mid-pull network failure never loses carried progress.
+  const carried = await readCarriedState();
   const exchange = async (changes: SyncRecord[]) => {
     let offset = 0;
     let more = true;
@@ -128,6 +130,8 @@ async function runSync(account: VocabSyncAccount, now: () => number): Promise<Vo
       const res = await account.sync<Partial<VocabEntry>>(VOCAB_SYNC_NAMESPACE, cursor, changes.slice(offset, offset + PAGE));
       offset += PAGE;
       for (const change of res.changes) if (await applyRemote(change, carried)) received += 1;
+      await settleCarriedProgress(carried);
+      await writeCarriedState(carried);
       cursor = res.cursor;
       await writeState('vocab.cursor', String(cursor));
       more = res.more;
@@ -140,6 +144,8 @@ async function runSync(account: VocabSyncAccount, now: () => number): Promise<Vo
   await writeState('vocab.pushedAt', String(startedAt - (shared ? SHARED_RESEND_MS : 1)));
 
   await settleCarriedProgress(carried);
+  carried.clear();
+  await writeCarriedState(carried);
   // Folding duplicates edits rows here; send those edits now rather than on the next sync.
   const mergeAt = now();
   const merged = await mergeDuplicateLemmas(mergeAt);
@@ -220,18 +226,47 @@ async function applyRemote(
   return true;
 }
 
+async function readCarriedState(): Promise<Map<string, Partial<VocabEntry>>> {
+  const raw = await readState('vocab.carried');
+  const map = new Map<string, Partial<VocabEntry>>();
+  if (!raw) return map;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, Partial<VocabEntry>>;
+    if (parsed && typeof parsed === 'object') {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (v && typeof v === 'object') map.set(k, v);
+      }
+    }
+  } catch {
+    // ignore corrupt state
+  }
+  return map;
+}
+
+async function writeCarriedState(carried: Map<string, Partial<VocabEntry>>): Promise<void> {
+  if (!carried.size) {
+    await writeState('vocab.carried', '');
+    return;
+  }
+  const obj: Record<string, Partial<VocabEntry>> = {};
+  for (const [k, v] of carried) obj[k] = v;
+  await writeState('vocab.carried', JSON.stringify(obj));
+}
+
 /**
  * Progress carried from rows that remote tombstones deleted goes to the surviving row with the same
  * lemma when that row has less of it (a row first seen here arrives without progress). The row's
  * updatedAt is left alone: progress is not part of the synced record.
  */
 async function settleCarriedProgress(carried: Map<string, Partial<VocabEntry>>): Promise<void> {
+  if (!carried.size) return;
   const db = getVocabDb();
-  for (const [key, p] of carried) {
+  for (const [key, p] of [...carried.entries()]) {
     const lemma = key.slice(0, key.lastIndexOf('|'));
     const rows = (await db.queryAll(`SELECT * FROM vocab WHERE lower(lemma) = ? ORDER BY id ASC`, [lemma])).map(rowToEntry);
     const mine = rows.find((e) => vocabLangKey(e) === key);
     if (!mine) continue;
+    carried.delete(key);
     if (hasProgress(mine) && Number(mine.reps || 0) >= Number(p.reps || 0)) continue;
     await db.runWrite(
       `UPDATE vocab SET review_due = ?, review_interval = ?, ease = ?, reps = ?, stability = ?, difficulty = ?, state = ?, lapses = ?,
@@ -348,6 +383,7 @@ export async function mergeDuplicateLemmas(at: number): Promise<number> {
         context: [...entries].sort((a, b) => a.createdAt - b.createdAt).find((x) => x.context)?.context,
       });
       for (const e of entries.slice(1)) {
+        await db.runWrite(`UPDATE answer_history SET word_id = ? WHERE word_id = ?`, [keep.id, e.id]);
         await db.runWrite(`DELETE FROM vocab WHERE id = ?`, [e.id]);
         await db.runWrite(`INSERT OR REPLACE INTO vocab_deleted (id, deleted_at) VALUES (?, ?)`, [e.id, at]);
         folded += 1;
@@ -450,11 +486,12 @@ export async function foldStoredPlurals(): Promise<number> {
   const db = getVocabDb();
   const done = await db.queryOne(`SELECT value FROM sync_state WHERE key = ?`, [PLURALS_FOLDED_KEY]);
   if (done) return 0;
-  const rows = await db.queryAll(`SELECT id, lemma, definition FROM vocab`);
+  const rows = await db.queryAll(`SELECT id, lemma, definition, source_lang FROM vocab`);
   const now = Date.now();
   let changed = 0;
   for (const row of rows) {
     const lemma = String(row.lemma || '');
+    if (vocabHeadwordLang({ lemma, sourceLang: String(row.source_lang || '') }) !== 'en') continue;
     const one = plainPluralOf(String(row.definition || '').split('\n'));
     if (!one || !isRegularPlural(lemma, one)) continue;
     await db.runWrite(`UPDATE vocab SET lemma = ?, definition = '', reading = '', updated_at = ? WHERE id = ?`, [one.toLowerCase(), now, row.id]);
@@ -483,8 +520,8 @@ const FORMS_CHECKED_KEY = 'lemma-forms-checked-v2';
 
 type StoredRow = { id: string; lemma: string; definition: string; pos: string; lang: string };
 
-function isEnglishRow(r: { lang: string }): boolean {
-  return !r.lang || r.lang.toLowerCase().split('-')[0] === 'en';
+function isEnglishRow(r: { lemma?: string; lang: string }): boolean {
+  return vocabHeadwordLang({ lemma: r.lemma || '', sourceLang: r.lang }) === 'en';
 }
 
 function wordSet(text: string): Set<string> {
@@ -529,7 +566,7 @@ export function offlineFormTarget(row: StoredRow, saved: Map<string, StoredRow>)
     }
   }
   for (const other of saved.values()) {
-    if (other.id === row.id || !isRegularInflection(w, other.lemma)) continue;
+    if (other.id === row.id || !isEnglishRow(other) || !isRegularInflection(w, other.lemma)) continue;
     if (row.definition && other.definition && overlap(row.definition, other.definition) >= 0.5) return other.lemma;
   }
   return null;
@@ -622,7 +659,10 @@ async function foldStoredForm(formId: string, expected: string, target: string, 
     const form = rowToEntry(row);
     const lemma = normalizeVocabLemma(target, { pos: form.partOfSpeech, lang: form.sourceLang });
     if (!lemma || lemma.toLowerCase() === form.lemma.toLowerCase()) return null;
-    const hostRow = await db.queryOne(`SELECT * FROM vocab WHERE lower(lemma) = lower(?) AND id != ? ORDER BY id ASC LIMIT 1`, [lemma, formId]);
+    const formLang = vocabHeadwordLang(form);
+    const hostCandidates = await db.queryAll(`SELECT * FROM vocab WHERE lower(lemma) = lower(?) AND id != ? ORDER BY id ASC`, [lemma, formId]);
+    const hostRow =
+      hostCandidates.find((r) => vocabHeadwordLang({ lemma: String(r.lemma || ''), sourceLang: String(r.source_lang || '') }) === formLang) || null;
     if (!hostRow) {
       const own = ownLines(form.definition || '');
       if (own.length) {
@@ -666,6 +706,7 @@ async function foldStoredForm(formId: string, expected: string, target: string, 
         device: byAge.find((e) => e.device)?.device,
         context: byAge.find((e) => e.context)?.context,
       });
+      await db.runWrite(`UPDATE answer_history SET word_id = ? WHERE word_id = ?`, [host.id, formId]);
       await db.runWrite(`DELETE FROM vocab WHERE id = ?`, [formId]);
       await db.runWrite(`INSERT OR REPLACE INTO vocab_deleted (id, deleted_at) VALUES (?, ?)`, [formId, now]);
     }
@@ -708,21 +749,27 @@ export async function foldStoredForms(now = Date.now()): Promise<number> {
   return changed;
 }
 
+function storedRowKey(r: { lemma: string; lang: string }): string {
+  return vocabLangKey({ lemma: r.lemma, sourceLang: r.lang });
+}
+
 /** Every saved word whose form the saved data settles (offlineFormTarget), or only `onlyId`. */
 async function foldOffline(now: number, onlyId?: string, folded: string[] = []): Promise<number> {
   const rows = await readStoredRows();
-  const saved = new Map(rows.map((r) => [r.lemma.toLowerCase(), r] as [string, StoredRow]));
+  const saved = new Map(rows.map((r) => [storedRowKey(r), r] as [string, StoredRow]));
   let changed = 0;
   for (const row of rows) {
     if (onlyId && row.id !== onlyId) continue;
-    if (saved.get(row.lemma.toLowerCase())?.id !== row.id) continue;
+    const key = storedRowKey(row);
+    if (saved.get(key)?.id !== row.id) continue;
     const target = offlineFormTarget(row, saved);
     if (!target) continue;
     const pair = await foldStoredForm(row.id, row.lemma, target, now);
     if (!pair) continue;
     folded.push(pair[1]);
-    saved.delete(row.lemma.toLowerCase());
-    if (!saved.has(pair[1].toLowerCase())) saved.set(pair[1].toLowerCase(), { ...row, lemma: pair[1] });
+    saved.delete(key);
+    const targetKey = storedRowKey({ lemma: pair[1], lang: row.lang });
+    if (!saved.has(targetKey)) saved.set(targetKey, { ...row, lemma: pair[1] });
     changed += 1;
   }
   return changed;
@@ -745,8 +792,10 @@ function mayBeStoredForm(row: StoredRow, saved: Map<string, StoredRow>): boolean
   if (!w || /\s/.test(w) || !isEnglishRow(row) || w.length < 3) return false;
   if (/(?:s|ed|ing|er|est|i|ae|a|en)$/i.test(w) || !row.definition.trim()) return true;
   if (w.length < 6) return false;
-  for (const other of saved.keys()) {
-    if (other !== w.toLowerCase() && Math.abs(other.length - w.length) <= 2 && typoDistance(other, w) <= 2) return true;
+  for (const other of saved.values()) {
+    if (!isEnglishRow(other)) continue;
+    const ol = other.lemma.trim().toLowerCase();
+    if (ol !== w.toLowerCase() && Math.abs(ol.length - w.length) <= 2 && typoDistance(ol, w) <= 2) return true;
   }
   return false;
 }
@@ -780,7 +829,7 @@ async function runResolveStoredForms(http: HttpClient, opts: { pauseMs?: number;
   }
   const done = new Set(checked.map((w) => String(w).toLowerCase()));
   const rows = await readStoredRows();
-  const saved = new Map(rows.map((r) => [r.lemma.toLowerCase(), r] as [string, StoredRow]));
+  const saved = new Map(rows.map((r) => [storedRowKey(r), r] as [string, StoredRow]));
   const todo = rows.filter((r) => !done.has(r.lemma.toLowerCase()) && mayBeStoredForm(r, saved));
   const max = opts.max ?? 120;
   const pause = opts.pauseMs ?? 600;
@@ -790,7 +839,8 @@ async function runResolveStoredForms(http: HttpClient, opts: { pauseMs?: number;
   const offline = () => (globalThis as { navigator?: { onLine?: boolean } }).navigator?.onLine === false;
   for (const row of todo) {
     if (asked >= max || offline()) break;
-    if (saved.get(row.lemma.toLowerCase())?.id !== row.id) continue;
+    const key = storedRowKey(row);
+    if (saved.get(key)?.id !== row.id) continue;
     asked += 1;
     let target: string | null = null;
     try {
@@ -813,7 +863,7 @@ async function runResolveStoredForms(http: HttpClient, opts: { pauseMs?: number;
       const pair = await foldStoredForm(row.id, row.lemma, target, Date.now());
       if (pair) {
         pairs.push(pair);
-        saved.delete(row.lemma.toLowerCase());
+        saved.delete(key);
         notifyVocabChanged();
       }
     }

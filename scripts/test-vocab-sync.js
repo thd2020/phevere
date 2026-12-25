@@ -22,8 +22,8 @@ const bundle = esbuild.buildSync({
   stdin: {
     contents: `
       export { configureCore } from './src/runtime';
-      export { addVocab, listVocab, removeVocab, updateVocabNote, findByLemma, reviewVocab } from './src/vocab-store';
-      export { syncVocab, foldStoredForms, foldSavedWord } from './src/vocab-sync';
+      export { addVocab, listVocab, removeVocab, updateVocabNote, findByLemma, getVocab, reviewVocab } from './src/vocab-store';
+      export { syncVocab, foldStoredForms, foldStoredPlurals, foldSavedWord } from './src/vocab-sync';
       export { syncProgress } from './src/progress-sync';
       export { reviewBookWord } from './src/wordbook-store';
       export { VOCAB_SCHEMA_SQL } from './src/schema';
@@ -363,6 +363,134 @@ async function main() {
     const dev2Da = await dev2.core.findByLemma('give', 'da');
     assert.strictEqual(dev2En.reps, 1, 'English give keeps its review');
     assert.strictEqual(dev2Da.reps, 0, 'Danish give does not steal English give schedule');
+
+    // 12. reviewVocab does NOT bump updated_at: reviewing on A never overwrites a note edit on B
+    //     and never resurrects a word deleted on B.
+    const rvServer = fakeServer();
+    const rvAcct = fakeAccount(rvServer);
+    const rvA = await makeDevice(SQL, 'rva', rvAcct);
+    const rvB = await makeDevice(SQL, 'rvb', rvAcct);
+    const keepWord = await rvA.core.addVocab({ lemma: 'solstice', definition: 'Turning point of the sun.' });
+    const delWord = await rvA.core.addVocab({ lemma: 'equinox', definition: 'Equal day and night.' });
+    await rvA.sync();
+    await rvB.sync();
+    await tick();
+    // Device B edits note on solstice and deletes equinox.
+    await rvB.core.updateVocabNote(keepWord.id, 'edited on B');
+    await rvB.core.removeVocab(delWord.id);
+    await tick();
+    // Later, Device A reviews both words locally.
+    const beforeKeepAt = (await rvA.core.getVocab(keepWord.id)).updatedAt;
+    const beforeDelAt = (await rvA.core.getVocab(delWord.id)).updatedAt;
+    await rvA.core.reviewVocab(keepWord.id, 3, Date.now() + 5000);
+    await rvA.core.reviewVocab(delWord.id, 3, Date.now() + 5000);
+    assert.strictEqual((await rvA.core.getVocab(keepWord.id)).updatedAt, beforeKeepAt, 'reviewVocab leaves updated_at untouched');
+    assert.strictEqual((await rvA.core.getVocab(delWord.id)).updatedAt, beforeDelAt, 'reviewVocab leaves updated_at untouched');
+    await rvB.sync();
+    await rvA.sync();
+    await rvB.sync();
+    assert.strictEqual((await rvA.core.findByLemma('solstice'))?.note, 'edited on B', 'review on A does not overwrite B note edit');
+    assert.strictEqual((await rvB.core.findByLemma('solstice'))?.note, 'edited on B', 'B keeps its note edit');
+    assert.strictEqual(await rvA.core.findByLemma('equinox'), null, 'review on A does not resurrect word deleted on B');
+    assert.strictEqual(await rvB.core.findByLemma('equinox'), null, 'equinox stays deleted on B');
+
+    // 13. Homograph guards in foldStoredForm & foldStoredPlurals: English "giving" never merges into
+    //     Danish "give", and non-English plurals are not folded by foldStoredPlurals.
+    const homDev = await makeDevice(SQL, 'hom', rvAcct);
+    const daGive = await homDev.core.addVocab({ lemma: 'give', sourceLang: 'da', definition: 'at overdrage' });
+    const enGiving = await homDev.core.addVocab({ lemma: 'giving', sourceLang: 'en', definition: 'Present participle of give.' });
+    await homDev.core.foldSavedWord(enGiving);
+    const daAfter = await homDev.core.getVocab(daGive.id);
+    const enAfter = await homDev.core.findByLemma('give', 'en');
+    assert.ok(daAfter && daAfter.sourceLang === 'da' && daAfter.definition === 'at overdrage', 'Danish give untouched by folding English giving');
+    assert.ok(enAfter && enAfter.id !== daGive.id, 'English giving folded to its own English give row');
+    await homDev.core.addVocab({ lemma: 'chats', sourceLang: 'fr', definition: 'plural of chat' });
+    await homDev.core.foldStoredPlurals();
+    assert.ok(await homDev.core.findByLemma('chats', 'fr'), 'foldStoredPlurals skips non-English rows');
+
+    // 14. Page-2 network failure preserves carried FSRS progress both when survivor arrives on page 1
+    //     and when survivor arrives on page 2 after retry.
+    let failOnce = true;
+    const pagedAcct = {
+      getUser: async () => ({ id: 'u-paged' }),
+      async sync(_ns, cursor) {
+        if (cursor === 0) {
+          return {
+            changes: [
+              { id: 'old-same-page', updatedAt: 5000, deleted: true, data: null },
+              { id: 'new-same-page', updatedAt: 5000, deleted: false, data: { lemma: 'zephyr', sourceLang: 'en', definition: 'A gentle breeze.' } },
+              { id: 'old-next-page', updatedAt: 5000, deleted: true, data: null },
+            ],
+            cursor: 1,
+            more: true,
+          };
+        }
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('network timeout on page 2');
+        }
+        return {
+          changes: [
+            { id: 'new-next-page', updatedAt: 5000, deleted: false, data: { lemma: 'mistral', sourceLang: 'en', definition: 'A cold north wind.' } },
+          ],
+          cursor: 2,
+          more: false,
+        };
+      },
+    };
+    const pDev = await makeDevice(SQL, 'pg', pagedAcct);
+    // Insert local rows with FSRS progress under the old ids.
+    await pDev.core.addVocab({ lemma: 'zephyr', sourceLang: 'en', definition: 'breeze' });
+    await pDev.core.addVocab({ lemma: 'mistral', sourceLang: 'en', definition: 'wind' });
+    const zRow = await pDev.core.findByLemma('zephyr', 'en');
+    const mRow = await pDev.core.findByLemma('mistral', 'en');
+    // Review them so they carry real FSRS progress, then re-key to match the tombstone ids.
+    await pDev.core.reviewVocab(zRow.id, 3, Date.now() - 10_000);
+    await pDev.core.reviewVocab(zRow.id, 3, Date.now() - 5_000);
+    await pDev.core.reviewVocab(mRow.id, 3, Date.now() - 10_000);
+    await pDev.core.reviewVocab(mRow.id, 3, Date.now() - 5_000);
+    // Re-run via sql.js direct id update on a clean device with deterministic ids:
+    const pDb = new SQL.Database();
+    const pCore = loadCore();
+    for (const stmt of pCore.VOCAB_SCHEMA_SQL.split(';')) if (stmt.trim()) pDb.run(stmt);
+    const pVocabDb = {
+      ready: async () => {},
+      initError: () => null,
+      async queryAll(sql, params = []) {
+        const st = pDb.prepare(sql);
+        try {
+          st.bind(params);
+          const rows = [];
+          while (st.step()) rows.push(st.getAsObject());
+          return rows;
+        } finally {
+          st.free();
+        }
+      },
+      async queryOne(sql, params) {
+        return (await pVocabDb.queryAll(sql, params))[0] || null;
+      },
+      async runWrite(sql, params = []) {
+        pDb.run(sql, params);
+      },
+    };
+    const fixedIds = ['old-same-page', 'old-next-page'];
+    pCore.configureCore({ http: {}, sha256Hex: () => '', vocabDb: pVocabDb, newId: () => fixedIds.shift() || 'extra' });
+    const oldZ = await pCore.addVocab({ lemma: 'zephyr', sourceLang: 'en', definition: 'breeze' });
+    const oldM = await pCore.addVocab({ lemma: 'mistral', sourceLang: 'en', definition: 'wind' });
+    await pCore.reviewVocab(oldZ.id, 3, Date.now() - 20_000);
+    await pCore.reviewVocab(oldZ.id, 3, Date.now() - 10_000);
+    await pCore.reviewVocab(oldM.id, 3, Date.now() - 20_000);
+    await pCore.reviewVocab(oldM.id, 3, Date.now() - 10_000);
+    pDb.run(`UPDATE vocab SET updated_at = 1000`);
+    await assert.rejects(() => pCore.syncVocab(pagedAcct), /network timeout on page 2/);
+    // Even after page 2 failed, same-page survivor already received carried progress!
+    const zMid = await pCore.getVocab('new-same-page');
+    assert.ok(zMid && zMid.reps === 2 && zMid.stability > 0, 'page-1 carried progress flushed before page-2 failure');
+    // Retry sync: page 2 succeeds and delivers new-next-page, which receives persisted carried progress!
+    await pCore.syncVocab(pagedAcct);
+    const mAfter = await pCore.getVocab('new-next-page');
+    assert.ok(mAfter && mAfter.reps === 2 && mAfter.stability > 0, 'cross-page carried progress survived page-2 failure');
   }
 
   console.log(`test-vocab-sync: ok (${API && TOKEN ? 'live server' : 'in-memory server'})`);

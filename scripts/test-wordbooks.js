@@ -391,6 +391,45 @@ async function main() {
     assert.match(vHtml, /Marked known/, 'known review fact shown in My words');
   }
 
+  // ---- wordbook-sync dailyNew: null fallback, refresh() call, and saveBookWord sourceLang guard ----
+  {
+    const db = new SQL.Database();
+    const core2 = loadCore();
+    for (const stmt of core2.VOCAB_SCHEMA_SQL.split(';')) if (stmt.trim()) db.run(stmt);
+    let refreshed = 0;
+    const vdb = { ...sqlDb(db), refresh: async () => { refreshed += 1; } };
+    let seqId = 0;
+    core2.configureCore({ http: {}, sha256Hex: () => '', vocabDb: vdb, newId: () => `wb2-${++seqId}` });
+    const nullGoalAcct = {
+      getUser: async () => ({ id: 'u-null' }),
+      sync: async () => ({
+        changes: [
+          { id: 'sub:starter', updatedAt: 1000, deleted: false, data: { dailyNew: null, active: true, createdAt: 1000 } },
+          { id: 'sub:zhongkao', updatedAt: 1000, deleted: false, data: { dailyNew: 0, active: true, createdAt: 1000 } },
+        ],
+        cursor: 2,
+        more: false,
+      }),
+    };
+    await core2.syncWordbooks(nullGoalAcct);
+    assert.equal(refreshed, 1, 'syncWordbooks calls vocabDb.refresh()');
+    const subs2 = await core2.listWordbookSubs();
+    assert.equal(subs2.find((s) => s.bookId === 'starter').dailyNew, 10, 'null dailyNew defaults to 10 (not 0)');
+    assert.equal(subs2.find((s) => s.bookId === 'zhongkao').dailyNew, 0, 'explicit 0 dailyNew stays 0');
+
+    // saveBookWord does NOT leak English book_words meaning/progress onto a Danish homograph.
+    await core2.cacheBookWordMeaning('give', { definition: 'To transfer possession.' });
+    await core2.reviewBookWord('give', 3, now);
+    const daSaved = await core2.saveBookWord('give', { sourceLang: 'da', definition: 'At overdrage.' });
+    assert.equal(daSaved.sourceLang, 'da');
+    assert.equal(daSaved.definition, 'At overdrage.');
+    assert.equal(daSaved.reps || 0, 0, 'Danish saveBookWord does not copy English book_words progress');
+    const enSaved = await core2.saveBookWord('give', { sourceLang: 'en' });
+    assert.equal(enSaved.sourceLang, 'en');
+    assert.equal(enSaved.definition, 'To transfer possession.');
+    assert.ok(enSaved.reps > 0, 'English saveBookWord carries English book_words progress');
+  }
+
   console.log('test-wordbooks: all passed');
 }
 

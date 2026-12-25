@@ -18,11 +18,12 @@ import type { SyncChange } from './holarky-account';
 import { getVocabDb } from './runtime';
 import type { VocabSyncAccount } from './vocab-sync';
 import { ensureVocabReady } from './vocab-store';
-import { rowToSub, rowToUserBook, writeSub, writeUserBook, type WordbookSub } from './wordbook-store';
+import { DEFAULT_DAILY_NEW, rowToSub, rowToUserBook, writeSub, writeUserBook, type WordbookSub } from './wordbook-store';
 import { t } from './i18n/runtime';
 
 export const WORDBOOK_SYNC_NAMESPACE = 'phevere/wordbooks';
 const PAGE = 500;
+const SHARED_RESEND_MS = 60_000;
 
 type SubData = Omit<WordbookSub, 'bookId' | 'updatedAt'>;
 type BookData = { name: string; source?: string; words: string[]; deleted: boolean; createdAt: number; parts: number };
@@ -76,6 +77,8 @@ export function syncWordbooks(account: VocabSyncAccount, now: () => number = Dat
 
 async function runSync(account: VocabSyncAccount, now: () => number): Promise<WordbookSyncResult> {
   await ensureVocabReady();
+  const shared = !!getVocabDb().refresh;
+  await getVocabDb().refresh?.();
   const user = await account.getUser();
   if (!user) throw new Error('Not signed in');
   if ((await readState('wordbooks.user')) !== user.id) {
@@ -100,7 +103,7 @@ async function runSync(account: VocabSyncAccount, now: () => number): Promise<Wo
   }
   // One millisecond back: a change saved in the same millisecond the sync started is sent
   // again next time rather than never. Sending a record twice is harmless.
-  await writeState('wordbooks.pushedAt', String(startedAt - 1));
+  await writeState('wordbooks.pushedAt', String(startedAt - (shared ? SHARED_RESEND_MS : 1)));
   return { pushed: outgoing.length, received };
 }
 
@@ -134,9 +137,12 @@ async function applyRemote(change: { id: string; updatedAt: number; deleted: boo
     const bookId = change.id.slice(4);
     const local = await db.queryOne(`SELECT updated_at FROM wordbook_subs WHERE book_id = ?`, [bookId]);
     if (!bookId || (local && Number(local.updated_at) > change.updatedAt)) return false;
+    const rawGoal = data.dailyNew;
+    const parsedGoal =
+      rawGoal == null || rawGoal === '' || typeof rawGoal === 'boolean' ? NaN : Number(rawGoal);
     await writeSub({
       bookId,
-      dailyNew: Number(data.dailyNew) >= 0 ? Number(data.dailyNew) : 10,
+      dailyNew: Number.isFinite(parsedGoal) && parsedGoal >= 0 ? Math.round(parsedGoal) : DEFAULT_DAILY_NEW,
       active: data.active !== false,
       createdAt: Number(data.createdAt) || change.updatedAt,
       updatedAt: change.updatedAt,

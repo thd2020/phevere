@@ -134,7 +134,7 @@ async function afterSave(entry: VocabEntry): Promise<VocabEntry> {
     return null;
   });
   const into = await Promise.race([fold, new Promise<null>((r) => setTimeout(() => r(null), 1500))]);
-  return (await getVocab(entry.id)) || (typeof into === 'string' ? await findByLemma(into) : null) || entry;
+  return (await getVocab(entry.id)) || (typeof into === 'string' ? await findByLemma(into, entry.sourceLang) : null) || entry;
 }
 
 export function rowToEntry(row: Record<string, unknown>): VocabEntry {
@@ -478,7 +478,7 @@ export async function reviewVocab(id: string, grade: ReviewGrade, now = Date.now
   const next = scheduleReview(before, grade, now);
   await db.runWrite(
     `UPDATE vocab SET review_due = ?, review_interval = ?, ease = ?, reps = ?, stability = ?, difficulty = ?, state = ?, lapses = ?,
-     last_review = ?, learning_steps = ?, updated_at = ? WHERE id = ?`,
+     last_review = ?, learning_steps = ? WHERE id = ?`,
     [
       next.reviewDue,
       next.reviewInterval,
@@ -490,7 +490,6 @@ export async function reviewVocab(id: string, grade: ReviewGrade, now = Date.now
       next.lapses,
       next.lastReview,
       next.learningSteps,
-      now,
       id,
     ],
   );

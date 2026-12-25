@@ -22,8 +22,9 @@
 import { getNewId, getVocabDb } from './runtime';
 import { scheduleReview, type ReviewGrade, type ScheduleFields } from './review-schedule';
 import { listAnswerHistory, logGradedAnswer, logKnownAnswer, replaySchedule, type AnswerDetails, type AnswerRecord } from './answer-history';
-import { addVocab, ensureVocabReady, findByLemma, getVocab, notifyVocabChanged, type VocabAddInput, type VocabEntry } from './vocab-store';
+import { addVocab, ensureVocabReady, findByLemma, getVocab, notifyVocabChanged, rowToEntry, type VocabAddInput, type VocabEntry } from './vocab-store';
 import { isCorruptedVocabDefinition } from './vocab-payload';
+import { vocabLookupLang } from './vocab-lang';
 import { t } from './i18n/runtime';
 
 export interface WordbookSub {
@@ -254,9 +255,56 @@ export interface RebuildScheduleOptions {
  * overwriting another language's entry. Notifies listeners when a row actually changes. Returns
  * true when it modified a row.
  */
-function isEnglishSourceLang(lang?: string | null): boolean {
-  const s = String(lang || '').trim().toLowerCase();
-  return !s || s === 'auto' || s === 'en' || s.startsWith('en-');
+/** True when an entry is in the default language of its spelling (English for Latin headwords). */
+function isDefaultLangRow(e: { lemma: string; sourceLang?: string | null }): boolean {
+  return !vocabLookupLang({ lemma: e.lemma, sourceLang: e.sourceLang || undefined });
+}
+
+async function applyVocabSchedule(
+  key: string,
+  saved: VocabEntry,
+  scopedRecords: AnswerRecord[],
+): Promise<boolean> {
+  if (!scopedRecords.length) return false;
+  const db = getVocabDb();
+  const { schedule: s, known } = replaySchedule(scopedRecords);
+  let modified = false;
+  if (s && !sameSchedule(saved, s)) {
+    await db.runWrite(
+      `UPDATE vocab SET review_due = ?, review_interval = ?, ease = ?, reps = ?, stability = ?, difficulty = ?, state = ?, lapses = ?,
+       last_review = ?, learning_steps = ? WHERE id = ?`,
+      [s.reviewDue, s.reviewInterval, s.ease, s.reps, s.stability, s.difficulty, s.state, s.lapses, s.lastReview, s.learningSteps, saved.id],
+    );
+    modified = true;
+  }
+  // "Already know it" is kept on the book row even for a saved word (default-language wordbooks only).
+  if (isDefaultLangRow(saved)) {
+    const prev = await getBookWord(key);
+    if (prev && prev.known !== known) {
+      await writeBookWord({ ...prev, known });
+      modified = true;
+    } else if (!prev && known) {
+      await writeBookWord({ lemma: key, known: true, updatedAt: 0 });
+      modified = true;
+    }
+  }
+  return modified;
+}
+
+async function applyBookSchedule(key: string, records: AnswerRecord[]): Promise<boolean> {
+  if (!records.length) return false;
+  const { schedule: s, known, startedAt } = replaySchedule(records);
+  const prev = await getBookWord(key);
+  const sched = s ?? { reviewDue: null, reviewInterval: 0, ease: 2.5, reps: 0, stability: null, difficulty: null, state: null, lapses: 0, lastReview: null, learningSteps: 0 };
+  const nextStarted = startedAt ?? prev?.createdAt;
+  const changed =
+    !prev ||
+    !sameSchedule(prev, sched) ||
+    prev.known !== known ||
+    (prev.createdAt ?? null) !== (nextStarted ?? null);
+  if (!changed) return false;
+  await writeBookWord({ ...(prev || { lemma: key, known: false, updatedAt: 0 }), ...sched, lemma: key, known, createdAt: nextStarted, updatedAt: prev?.updatedAt ?? 0 });
+  return true;
 }
 
 export async function rebuildWordSchedule(
@@ -270,75 +318,56 @@ export async function rebuildWordSchedule(
   if (!records.length) return false;
   const db = getVocabDb();
 
-  // Resolve the specific vocab row for this word without touching homographs in other languages.
-  let saved: VocabEntry | null = null;
+  // Explicit single-row target (e.g. a newly synced homograph vocab row).
   if (opts.vocabId) {
     const byId = await getVocab(opts.vocabId);
-    if (byId && bookWordKey(byId.lemma) === key) saved = byId;
-  }
-  if (!saved) {
-    for (let i = records.length - 1; i >= 0; i--) {
-      const wid = records[i].wordId;
-      if (!wid) continue;
-      const byId = await getVocab(wid);
-      if (byId && bookWordKey(byId.lemma) === key) {
-        saved = byId;
-        break;
-      }
-    }
-  }
-  if (!saved && opts.sourceLang) saved = await findByLemma(key, opts.sourceLang);
-  if (!saved && records.some((r) => r.bookId)) saved = (await findByLemma(key, 'en')) || (await findByLemma(key));
-  if (!saved) saved = await findByLemma(key);
-
-  if (saved) {
-    const otherRows = await db.queryAll(`SELECT id FROM vocab WHERE lower(lemma) = ? AND id != ?`, [key, saved.id]);
-    const otherIds = new Set(otherRows.map((r) => String(r.id)));
-    const scopedRecords = opts.vocabId
-      ? records.filter((r) => r.wordId === saved!.id || (!r.wordId && isEnglishSourceLang(saved!.sourceLang)))
-      : otherIds.size > 0
-        ? records.filter((r) => (r.wordId ? !otherIds.has(r.wordId) : isEnglishSourceLang(saved!.sourceLang)))
-        : records;
-    if (!scopedRecords.length) return false;
-    const { schedule: s, known } = replaySchedule(scopedRecords);
-    let modified = false;
-    if (s && !sameSchedule(saved, s)) {
-      await db.runWrite(
-        `UPDATE vocab SET review_due = ?, review_interval = ?, ease = ?, reps = ?, stability = ?, difficulty = ?, state = ?, lapses = ?,
-         last_review = ?, learning_steps = ? WHERE id = ?`,
-        [s.reviewDue, s.reviewInterval, s.ease, s.reps, s.stability, s.difficulty, s.state, s.lapses, s.lastReview, s.learningSteps, saved.id],
-      );
-      modified = true;
-    }
-    // "Already know it" is kept on the book row even for a saved word (English wordbooks only).
-    if (isEnglishSourceLang(saved.sourceLang)) {
-      const prev = await getBookWord(key);
-      if (prev && prev.known !== known) {
-        await writeBookWord({ ...prev, known });
-        modified = true;
-      } else if (!prev && known) {
-        await writeBookWord({ lemma: key, known: true, updatedAt: 0 });
-        modified = true;
-      }
-    }
+    if (!byId || bookWordKey(byId.lemma) !== key) return false;
+    const scoped = records.filter((r) => r.wordId === byId.id || (!r.wordId && isDefaultLangRow(byId)));
+    const modified = await applyVocabSchedule(key, byId, scoped);
     if (modified && !opts.silent) notifyVocabChanged('remote');
     return modified;
   }
 
-  const { schedule: s, known, startedAt } = replaySchedule(records);
+  if (opts.sourceLang) {
+    const byLang = await findByLemma(key, opts.sourceLang);
+    if (byLang) {
+      const scoped = records.filter((r) => r.wordId === byLang.id || (!r.wordId && isDefaultLangRow(byLang)));
+      const modified = await applyVocabSchedule(key, byLang, scoped);
+      if (modified && !opts.silent) notifyVocabChanged('remote');
+      return modified;
+    }
+    if (!isDefaultLangRow({ lemma: key, sourceLang: opts.sourceLang })) return false;
+    const unscoped = records.filter((r) => !r.wordId);
+    const modified = await applyBookSchedule(key, unscoped);
+    if (modified && !opts.silent) notifyVocabChanged('remote');
+    return modified;
+  }
 
-  const prev = await getBookWord(key);
-  const sched = s ?? { reviewDue: null, reviewInterval: 0, ease: 2.5, reps: 0, stability: null, difficulty: null, state: null, lapses: 0, lastReview: null, learningSteps: 0 };
-  const nextStarted = startedAt ?? prev?.createdAt;
-  const changed =
-    !prev ||
-    !sameSchedule(prev, sched) ||
-    prev.known !== known ||
-    (prev.createdAt ?? null) !== (nextStarted ?? null);
-  if (!changed) return false;
-  await writeBookWord({ ...(prev || { lemma: key, known: false, updatedAt: 0 }), ...sched, lemma: key, known, createdAt: nextStarted, updatedAt: prev?.updatedAt ?? 0 });
-  if (!opts.silent) notifyVocabChanged('remote');
-  return true;
+  // General rebuild: update EVERY homograph vocab row matching this spelling independently,
+  // and rebuild book_words when unscoped book history has no default-language vocab row.
+  const rows = (await db.queryAll(`SELECT * FROM vocab WHERE lower(lemma) = ? ORDER BY id ASC`, [key])).map(rowToEntry);
+  if (!rows.length) {
+    const modified = await applyBookSchedule(key, records);
+    if (modified && !opts.silent) notifyVocabChanged('remote');
+    return modified;
+  }
+
+  const allIds = new Set(rows.map((r) => r.id));
+  const defaultRow = rows.find((r) => isDefaultLangRow(r)) || null;
+  let modified = false;
+  for (const row of rows) {
+    const scoped =
+      row === defaultRow
+        ? records.filter((r) => r.wordId === row.id || !r.wordId || !allIds.has(r.wordId))
+        : records.filter((r) => r.wordId === row.id);
+    if (await applyVocabSchedule(key, row, scoped)) modified = true;
+  }
+  if (!defaultRow) {
+    const unscoped = records.filter((r) => !r.wordId);
+    if (unscoped.length && (await applyBookSchedule(key, unscoped))) modified = true;
+  }
+  if (modified && !opts.silent) notifyVocabChanged('remote');
+  return modified;
 }
 
 /**
@@ -414,11 +443,12 @@ export async function listCorruptedBookWords(limit = 80): Promise<BookWordProgre
  */
 export async function saveBookWord(lemma: string, payload: Partial<VocabAddInput> = {}): Promise<VocabEntry> {
   await ensureVocabReady();
-  const key = bookWordKey(lemma);
-  const book = await getBookWord(key);
+  const targetLemma = payload.lemma || lemma;
+  const key = bookWordKey(targetLemma);
+  const book = isDefaultLangRow({ lemma: targetLemma, sourceLang: payload.sourceLang }) ? await getBookWord(key) : null;
   const entry = await addVocab({
     ...payload,
-    lemma: payload.lemma || lemma,
+    lemma: targetLemma,
     definition: payload.definition || book?.definition,
     reading: payload.reading || book?.reading,
     partOfSpeech: payload.partOfSpeech || book?.partOfSpeech,
@@ -426,7 +456,7 @@ export async function saveBookWord(lemma: string, payload: Partial<VocabAddInput
   if (book && Number(book.reps) > 0 && !(Number(entry.reps) > 0) && entry.lastReview == null) {
     await getVocabDb().runWrite(
       `UPDATE vocab SET review_due = ?, review_interval = ?, ease = ?, reps = ?, stability = ?, difficulty = ?, state = ?, lapses = ?,
-       last_review = ?, learning_steps = ?, updated_at = ? WHERE id = ?`,
+       last_review = ?, learning_steps = ? WHERE id = ?`,
       [
         book.reviewDue ?? null,
         book.reviewInterval ?? 0,
@@ -438,12 +468,11 @@ export async function saveBookWord(lemma: string, payload: Partial<VocabAddInput
         book.lapses ?? 0,
         book.lastReview ?? null,
         book.learningSteps ?? 0,
-        Date.now(),
         entry.id,
       ],
     );
     notifyVocabChanged();
-    return (await findByLemma(entry.lemma)) || entry;
+    return (await getVocab(entry.id)) || entry;
   }
   return entry;
 }

@@ -1464,6 +1464,86 @@ async function main() {
     assert.equal(fChanged, 1, 'notifyVocabChanged not fired on no-op');
     offF();
 
+    // Both English AND Danish homographs with answers get rebuilt independently in one call.
+    await F.c.reviewVocab(daGive.id, 3, todayNow + 500, { kind: 'meaning-choice', correct: true, ms: 1800 });
+    F.db.run(`UPDATE vocab SET reps = 0, stability = NULL WHERE lower(lemma) = 'give'`);
+    assert.equal(await F.c.rebuildWordSchedule('give'), true);
+    assert.equal((await F.c.getVocab(enGive.id)).reps, 1, 'English give rebuilt alongside Danish');
+    assert.equal((await F.c.getVocab(daGive.id)).reps, 1, 'Danish give rebuilt alongside English');
+
+    // When ONLY Danish "gift" is saved, English book reviews for "gift" rebuild book_words, not Danish "gift".
+    const daGift = await F.c.addVocab({ lemma: 'gift', sourceLang: 'da', definition: 'married / poison' });
+    await F.c.reviewBookWord('gift', 3, todayNow, { kind: 'meaning-choice', correct: true, ms: 2000, bookId: 'starter' });
+    F.db.run(`UPDATE book_words SET reps = 0, stability = NULL WHERE lemma = 'gift'`);
+    assert.equal(await F.c.rebuildWordSchedule('gift'), true);
+    assert.equal((await F.c.getVocab(daGift.id)).reps, 0, 'Danish gift not corrupted by English book review');
+    assert.equal((await F.c.listBookProgress()).find((p) => p.lemma === 'gift').reps, 1, 'English book_words gift rebuilt');
+
+    // AccountController.syncNow surfaces syncWordbooks and syncProgress errors in lastError.
+    const errDev = device('err');
+    const makeErrCtrl = (failNs) => {
+      const m = new Map();
+      const acct = {
+        getUser: async () => ({ id: 'u-err', email: 'e@example.com', name: 'E', avatarUrl: null, emailVerified: true }),
+        refreshUser: async () => ({ id: 'u-err', email: 'e@example.com', name: 'E', avatarUrl: null, emailVerified: true }),
+        onChange: () => () => {},
+        getEntitlements: async () => ({ allTiers: true, collections: { 'phevere/progress': { access: true, keptUntil: null } } }),
+        async sync(ns, cursor, changes) {
+          if (ns === failNs) throw new Error(`${failNs} server 500`);
+          return serverSync(ns, cursor, JSON.parse(JSON.stringify(changes)));
+        },
+      };
+      return new errDev.c.AccountController({
+        account: acct,
+        meta: { get: (k) => m.get(k) ?? null, set: (k, v) => m.set(k, v), remove: (k) => m.delete(k) },
+        onState: () => {},
+        editDelayMs: 60_000,
+        periodMs: 600_000,
+      });
+    };
+    for (const ns of ['phevere/wordbooks', 'phevere/progress']) {
+      const c = makeErrCtrl(ns);
+      await c.init();
+      await c.syncNow();
+      assert.ok(c.getState().lastError, `${ns} failure surfaces in lastError`);
+      assert.equal(c.getState().lastSyncAt, null, `${ns} failure does not claim Synced just now`);
+      c.dispose();
+    }
+    // 404 on wordbooks (server without that namespace) stays silent and still succeeds.
+    {
+      const m = new Map();
+      const acct404 = {
+        getUser: async () => ({ id: 'u-404', email: 'e@example.com', name: 'E', avatarUrl: null, emailVerified: true }),
+        refreshUser: async () => ({ id: 'u-404', email: 'e@example.com', name: 'E', avatarUrl: null, emailVerified: true }),
+        onChange: () => () => {},
+        getEntitlements: async () => {
+          const e = new Error('not found');
+          e.status = 404;
+          throw e;
+        },
+        async sync(ns, cursor, changes) {
+          if (ns === 'phevere/wordbooks') {
+            const e = new Error('not found');
+            e.status = 404;
+            throw e;
+          }
+          return serverSync(ns, cursor, JSON.parse(JSON.stringify(changes)));
+        },
+      };
+      const c = new errDev.c.AccountController({
+        account: acct404,
+        meta: { get: (k) => m.get(k) ?? null, set: (k, v) => m.set(k, v), remove: (k) => m.delete(k) },
+        onState: () => {},
+        editDelayMs: 60_000,
+        periodMs: 600_000,
+      });
+      await c.init();
+      await c.syncNow();
+      assert.equal(c.getState().lastError, null, '404 on unsupported namespaces stays silent');
+      assert.ok(c.getState().lastSyncAt > 0, '404 still records lastSyncAt');
+      c.dispose();
+    }
+
     // 4. AccountController queues one follow-up sync when triggered mid-sync, and flushSync flushes promptly.
     const H = device('h');
     server.ns.delete('phevere/vocab');
