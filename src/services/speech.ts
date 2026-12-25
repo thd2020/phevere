@@ -19,6 +19,7 @@ import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
+import { createGunzip } from 'zlib';
 import { ipaToEspeakPhonemes, ipaToKokoroPhonemes, splitSpeechText } from '@phevere/core';
 import { formatMegabytes, t, type MessageKey } from '@phevere/core/i18n/runtime';
 import { log } from '../logger';
@@ -69,6 +70,53 @@ const VARIANTS: Variant[] = [
 
 const modelUrl = (v: Variant) => `https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/${v.archiveDir}.tar.bz2`;
 
+/**
+ * Native sherpa-onnx runtimes downloaded on demand when a Kokoro voice is installed.
+ * Versions and base64 SHA-512 integrity digests match the pinned sherpa-onnx-node
+ * dependency in package.json / package-lock.json. Windows ARM64 has no upstream build.
+ */
+interface SherpaRuntimeSpec {
+  pkg: string;
+  version: string;
+  sha512?: string;
+}
+
+const SHERPA_PINNED_VERSION = '1.13.8';
+const SHERPA_RUNTIMES: Record<string, { pkg: string; sha512: string }> = {
+  'win32/x64': {
+    pkg: 'sherpa-onnx-win-x64',
+    sha512: 'oZF1c9VPOKtMwn83Bboc5XSWL+76BRoyB3eUuVnCknBKxwSULZU2Foia9VHWzU+n4I12rPsP6z6H9Rp1hD9o8g==',
+  },
+  'win32/ia32': {
+    pkg: 'sherpa-onnx-win-ia32',
+    sha512: 'H0Ojln9hfvM+pxWqW0cnjB/XK8/JPq4/k0IWu2JpY5Z458M3zv+XC3Hu+wmot3AoH/K1Bgt23n/tTKtPV9x8qg==',
+  },
+  'darwin/arm64': {
+    pkg: 'sherpa-onnx-darwin-arm64',
+    sha512: 'FPNgJMgnWVl/KhRTIhG3KL3A4Om63Rn4YKXc9/uHY7SzLcvqLJLc/h7UBWJwduXvv7K18t5NpxHR6XgXn4sjWw==',
+  },
+  'darwin/x64': {
+    pkg: 'sherpa-onnx-darwin-x64',
+    sha512: '7BLRpjM6w4f9W46/nmkmq8lEKUayhebvcpslCVQ+6QN2uReYlZEMDZlSpXMjme+hUFrPfRz8P3UNq8ep/4d19g==',
+  },
+  'linux/x64': {
+    pkg: 'sherpa-onnx-linux-x64',
+    sha512: '6plnhjagsSeTntCgnlag86hWbs/uZE9Crms1LgOb68/1nKsIQjMd+WG519m+aPwT6TrsBOiEMzrx41t8sL5L5g==',
+  },
+  'linux/arm64': {
+    pkg: 'sherpa-onnx-linux-arm64',
+    sha512: 'Tlg7a70b/Wge3OF8IgTHF9jhSVCsLyKQKhwc4BsJ5A+dL/SrFtGBjzuHp4XeLhiiOT7afCxX5PdSn/D4c8Lnuw==',
+  },
+};
+
+function sherpaRuntimeUrls(spec: SherpaRuntimeSpec): string[] {
+  const rel = `${spec.pkg}/-/${spec.pkg}-${spec.version}.tgz`;
+  return [
+    `https://registry.npmmirror.com/${rel}`,
+    `https://registry.npmjs.org/${rel}`,
+  ];
+}
+
 // ---------- prefs ----------
 
 const prefsPath = () => path.join(app.getPath('userData'), 'audio-prefs.json');
@@ -83,7 +131,19 @@ export function getAudioPrefs(): AudioPrefs {
     /* first run */
   }
   prefsCache = { ...DEFAULT_PREFS, ...saved };
-  if (prefsCache.voice !== 'mechanical' && !isInstalled(prefsCache.voice)) prefsCache.voice = 'mechanical';
+  if (prefsCache.voice !== 'mechanical' && !isInstalled(prefsCache.voice)) {
+    const v = VARIANTS.find((x) => x.id === prefsCache!.voice);
+    // Upgraded from an older installer that bundled sherpa-onnx: keep the saved voice
+    // choice while fetching the runtime in the background; speech falls back to eSpeak
+    // until the runtime is ready.
+    if (v && hasModel(v) && neuralSupported()) {
+      void ensureSherpaRuntime().catch((err) =>
+        log.warn('speech', 'background sherpa-onnx runtime install failed', { err: String(err) }),
+      );
+    } else {
+      prefsCache.voice = 'mechanical';
+    }
+  }
   return prefsCache;
 }
 
@@ -119,6 +179,79 @@ function devRoot(): string {
   return path.resolve(__dirname, '..', '..');
 }
 
+function sherpaJsTemplateDir(): string {
+  const res = process.resourcesPath || '';
+  const root = devRoot();
+  return firstExisting([
+    path.join(res, 'speech', 'sherpa-onnx-node'),
+    path.join(root, 'node_modules', 'sherpa-onnx-node'),
+  ]);
+}
+
+function sherpaRuntimeSpec(platform: string = process.platform, arch: string = process.arch): SherpaRuntimeSpec | null {
+  const entry = SHERPA_RUNTIMES[`${platform}/${arch}`];
+  if (!entry) return null;
+  let version = SHERPA_PINNED_VERSION;
+  const jsDir = sherpaJsTemplateDir();
+  if (jsDir) {
+    try {
+      const meta = JSON.parse(fs.readFileSync(path.join(jsDir, 'package.json'), 'utf8'));
+      if (meta && typeof meta.version === 'string' && meta.version.trim()) {
+        version = meta.version.trim();
+      }
+    } catch {
+      /* keep pinned version */
+    }
+  }
+  return {
+    pkg: entry.pkg,
+    version,
+    sha512: version === SHERPA_PINNED_VERSION ? entry.sha512 : undefined,
+  };
+}
+
+const runtimeRoot = () => path.join(speechRoot(), 'runtime');
+
+function hasMatchingNative(sherpaNodeDir: string, spec: SherpaRuntimeSpec, checkVersion: boolean): boolean {
+  if (!sherpaNodeDir) return false;
+  const nativeDir = path.join(sherpaNodeDir, '..', spec.pkg);
+  if (
+    !fs.existsSync(path.join(sherpaNodeDir, 'sherpa-onnx.js')) ||
+    !fs.existsSync(path.join(nativeDir, 'sherpa-onnx.node'))
+  ) {
+    return false;
+  }
+  if (checkVersion) {
+    try {
+      const meta = JSON.parse(fs.readFileSync(path.join(nativeDir, 'package.json'), 'utf8'));
+      if (meta && typeof meta.version === 'string' && meta.version !== spec.version) return false;
+    } catch {
+      /* accept mocks or minimal layouts without package.json */
+    }
+  }
+  return true;
+}
+
+/** Installed sherpa-onnx-node dir whose sibling native addon is already on disk. */
+function resolveInstalledSherpaDir(): string {
+  const spec = sherpaRuntimeSpec();
+  if (!spec) return '';
+  const res = process.resourcesPath || '';
+  const root = devRoot();
+  const candidates: Array<{ dir: string; checkVersion: boolean }> = [
+    // On-demand downloaded runtime in userData/speech/runtime/
+    { dir: path.join(runtimeRoot(), 'sherpa-onnx-node'), checkVersion: true },
+    // Bundled runtime (older installers / custom builds)
+    { dir: path.join(res, 'speech', 'sherpa-onnx-node'), checkVersion: false },
+    // Local dev node_modules/
+    { dir: path.join(root, 'node_modules', 'sherpa-onnx-node'), checkVersion: false },
+  ];
+  for (const { dir, checkVersion } of candidates) {
+    if (hasMatchingNative(dir, spec, checkVersion)) return dir;
+  }
+  return '';
+}
+
 function engineDirs(): { worker: string; espeak: string; sherpa: string; ort: string } {
   const res = process.resourcesPath || '';
   const root = devRoot();
@@ -126,10 +259,7 @@ function engineDirs(): { worker: string; espeak: string; sherpa: string; ort: st
     // Packaged: bundled with its unpack libraries by scripts/stage-speech.js.
     worker: firstExisting([path.join(res, 'speech', 'speech-worker.js'), path.join(root, 'scripts', 'speech-worker.js')]),
     espeak: firstExisting([path.join(res, 'speech', 'espeak-ng'), path.join(root, 'node_modules', 'espeak-ng', 'dist')]),
-    sherpa: firstExisting([
-      path.join(res, 'speech', 'sherpa-onnx-node'),
-      path.join(root, 'node_modules', 'sherpa-onnx-node'),
-    ]),
+    sherpa: resolveInstalledSherpaDir(),
     // Shipped unpacked for OCR (forge.config.js); the IPA chip engine reuses it.
     ort: firstExisting([
       path.join(res, 'app.asar.unpacked', 'node_modules', 'onnxruntime-node'),
@@ -138,12 +268,18 @@ function engineDirs(): { worker: string; espeak: string; sherpa: string; ort: st
   };
 }
 
-/** Neural voices need the sherpa-onnx binary for this OS and CPU (none for Windows on ARM). */
+/** True once the sherpa-onnx native runtime for this OS/CPU is present on disk. */
+export function hasSherpaRuntime(): boolean {
+  return !!resolveInstalledSherpaDir();
+}
+
+/**
+ * Neural voices need a sherpa-onnx native build for this OS and CPU (none for Windows on ARM).
+ * Returns true if the runtime is already installed OR can be downloaded on demand.
+ */
 export function neuralSupported(): boolean {
-  const { sherpa } = engineDirs();
-  if (!sherpa) return false;
-  const plat = process.platform === 'win32' ? 'win' : process.platform;
-  return fs.existsSync(path.join(sherpa, '..', `sherpa-onnx-${plat}-${process.arch}`, 'sherpa-onnx.node'));
+  if (resolveInstalledSherpaDir()) return true;
+  return !!sherpaRuntimeSpec() && !!sherpaJsTemplateDir();
 }
 
 // ---------- worker ----------
@@ -164,7 +300,7 @@ function ensureWorker(kind: WorkerKind): UtilityProcess {
   if (kind === 'ipa') {
     if (!dirs.ort) throw new Error('Neural IPA voice is not available on this system');
     args.push('--ort', dirs.ort);
-  } else if (dirs.sherpa && neuralSupported()) {
+  } else if (dirs.sherpa) {
     args.push('--sherpa', dirs.sherpa);
   }
   const w = utilityProcess.fork(dirs.worker, args, { serviceName: kind === 'ipa' ? 'Phevere IPA speech' : 'Phevere speech', stdio: 'pipe' });
@@ -346,7 +482,7 @@ export async function synthesize(req: SpeakRequest, signal?: AbortSignal): Promi
     // rest of the app instead of always falling back to the mechanical voice.
     const variant = VARIANTS.find((v) => v.id === prefs.voice);
     const kokoro = ipaToKokoroPhonemes(ipa, req.accent);
-    if (variant && kokoro && isInstalled(variant.id)) {
+    if (variant && kokoro && hasModel(variant)) {
       try {
         return await runWorker(
           { engine: 'kokoro-ipa', text: kokoro, speaker: gb ? 20 : 0, speed, model: { dir: installDir(variant), file: variant.model } },
@@ -389,10 +525,11 @@ function synthesizeText(
   const variant = VARIANTS.find((v) => v.id === prefs.voice);
   const kokoroLang = voice === 'cmn' || voice.startsWith('en');
   const espeak = () => runWorker({ engine: 'espeak', text, voice, speed }, 15000, 'main', signal);
-  if (!(allowNeural && variant && kokoroLang && isInstalled(variant.id) && neuralSupported())) return espeak();
+  const sherpa = resolveInstalledSherpaDir();
+  if (!(allowNeural && variant && kokoroLang && hasModel(variant) && sherpa)) return espeak();
   const speaker = voice === 'cmn' ? 45 : voice === 'en-gb' ? 20 : 0;
   return runWorker(
-    { engine: 'kokoro', text, speaker, speed, model: { dir: installDir(variant), file: variant.model } },
+    { engine: 'kokoro', text, speaker, speed, sherpa, model: { dir: installDir(variant), file: variant.model } },
     60000,
     'main',
     signal,
@@ -413,9 +550,11 @@ function synthesizeText(
 const warmedWorkers = new WeakMap<UtilityProcess, string>();
 export function warmSpeech(): void {
   let variant: Variant | undefined;
+  let sherpa = '';
   try {
     variant = VARIANTS.find((v) => v.id === getAudioPrefs().voice);
-    if (!variant || !isInstalled(variant.id) || !neuralSupported()) return;
+    sherpa = resolveInstalledSherpaDir();
+    if (!variant || !hasModel(variant) || !sherpa) return;
   } catch {
     return;
   }
@@ -428,7 +567,7 @@ export function warmSpeech(): void {
   if (warmedWorkers.get(w) === variant.id) return;
   warmedWorkers.set(w, variant.id);
   const voiceId = variant.id;
-  runWorker({ engine: 'kokoro-warm', model: { dir: installDir(variant), file: variant.model } }, 60000).catch((err) => {
+  runWorker({ engine: 'kokoro-warm', sherpa, model: { dir: installDir(variant), file: variant.model } }, 60000).catch((err) => {
     if (warmedWorkers.get(w) === voiceId) warmedWorkers.delete(w);
     log.warn('speech', 'neural voice warm-up failed', { err: String(err) });
   });
@@ -466,7 +605,7 @@ export function startSpeechStream(owner: number, req: { text?: string; lang?: st
   // plays. Measured with the full model on an i5-10500, this took a 23-character sentence
   // followed by a 97-character one from a 10.6 s silence to none.
   const variant = VARIANTS.find((v) => v.id === getAudioPrefs().voice);
-  const neural = !!variant && isInstalled(variant.id) && neuralSupported();
+  const neural = !!variant && hasModel(variant) && hasSherpaRuntime();
   const chunks = splitSpeechText(text.slice(0, MAX_STREAM_CHARS), neural ? { max: 300, growth: 1.5 } : { max: 1500 });
   if (!chunks.length) throw new Error('Nothing to speak');
   const id = ++streamSeq;
@@ -521,9 +660,221 @@ export function stopSpeech(owner: number): void {
 const speechRoot = () => path.join(app.getPath('userData'), 'speech');
 const installDir = (v: Variant) => path.join(speechRoot(), v.dir);
 
+function hasModel(v: Variant): boolean {
+  return fs.existsSync(path.join(installDir(v), '.ready'));
+}
+
 function isInstalled(id: VoiceId): boolean {
   const v = VARIANTS.find((x) => x.id === id);
-  return !!v && fs.existsSync(path.join(installDir(v), '.ready'));
+  return !!v && hasModel(v) && hasSherpaRuntime();
+}
+
+function copyDirRecursive(src: string, dest: string): void {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, entry.name);
+    const d = path.join(dest, entry.name);
+    if (entry.isDirectory()) copyDirRecursive(s, d);
+    else fs.copyFileSync(s, d);
+  }
+}
+
+/** Extract an npm .tgz (`package/...`) safely into `dest`, preserving POSIX executable bits and relative symlinks. */
+async function extractNpmTarball(archive: string, dest: string): Promise<void> {
+  // tar-stream is pure JavaScript and bundled by webpack.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const tar = require('tar-stream');
+  const root = path.resolve(dest);
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      input.destroy();
+      gunzip.destroy();
+      reject(err);
+    };
+    const extract = tar.extract();
+    extract.on(
+      'entry',
+      (
+        header: { name: string; type: string; mode?: number; linkname?: string },
+        stream: Readable,
+        next: (err?: Error) => void,
+      ) => {
+        const stripped = String(header.name || '').replace(/\\/g, '/').replace(/^package\/?/, '');
+        if (!stripped) {
+          stream.on('end', () => next());
+          stream.resume();
+          return;
+        }
+        const out = path.resolve(root, stripped);
+        if (!out.startsWith(root + path.sep) && out !== root) {
+          stream.on('end', () => next());
+          stream.resume();
+          return;
+        }
+        if (header.type === 'directory') {
+          fs.mkdirSync(out, { recursive: true });
+          stream.on('end', () => next());
+          stream.resume();
+          return;
+        }
+        if (header.type === 'symlink') {
+          const link = header.linkname || '';
+          const target = link ? path.resolve(path.dirname(out), link) : '';
+          if (link && !path.isAbsolute(link) && (target === root || target.startsWith(root + path.sep))) {
+            fs.mkdirSync(path.dirname(out), { recursive: true });
+            try {
+              fs.rmSync(out, { force: true });
+              fs.symlinkSync(link, out);
+            } catch {
+              /* ignore on filesystems without symlink permission */
+            }
+          }
+          stream.on('end', () => next());
+          stream.resume();
+          return;
+        }
+        if (header.type !== 'file') {
+          stream.on('end', () => next());
+          stream.resume();
+          return;
+        }
+        fs.mkdirSync(path.dirname(out), { recursive: true });
+        let mode: number | undefined;
+        if (process.platform !== 'win32') {
+          const base = typeof header.mode === 'number' && header.mode > 0 ? header.mode & 0o777 : 0o644;
+          mode = /\.(node|so|dylib)(\.|$)/i.test(path.basename(out)) ? base | 0o755 : base;
+        }
+        const w = fs.createWriteStream(out, mode !== undefined ? { mode } : undefined);
+        let done = false;
+        const finish = (err?: Error) => {
+          if (done) return;
+          done = true;
+          next(err);
+        };
+        w.on('error', finish);
+        w.on('finish', () => finish());
+        stream.pipe(w);
+      },
+    );
+    extract.on('finish', () => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    });
+    extract.on('error', fail);
+    const input = fs.createReadStream(archive);
+    input.on('error', fail);
+    const gunzip = createGunzip();
+    gunzip.on('error', fail);
+    input.pipe(gunzip).pipe(extract);
+  });
+}
+
+let runtimeJob: Promise<string> | null = null;
+
+/**
+ * Ensure the matching sherpa-onnx native runtime is installed on disk (reusing
+ * userData/speech/runtime, bundled resources, or local dev node_modules when present).
+ */
+export async function ensureSherpaRuntime(
+  signal?: AbortSignal,
+  onProgress?: (fraction: number) => void,
+): Promise<string> {
+  const existing = resolveInstalledSherpaDir();
+  if (existing) {
+    onProgress?.(1);
+    return existing;
+  }
+  const spec = sherpaRuntimeSpec();
+  if (!spec) throw new Error('Neural speech engine is unavailable on this computer');
+  const jsTemplate = sherpaJsTemplateDir();
+  if (!jsTemplate) throw new Error('Neural speech engine files are missing');
+  if (runtimeJob) return runtimeJob;
+
+  const job = (async (): Promise<string> => {
+    const rtRoot = runtimeRoot();
+    fs.mkdirSync(rtRoot, { recursive: true });
+    const archive = path.join(rtRoot, `${spec.pkg}-${spec.version}.tgz.part`);
+    const stagingNative = path.join(rtRoot, `${spec.pkg}.staging`);
+    const stagingJs = path.join(rtRoot, 'sherpa-onnx-node.staging');
+    const destNative = path.join(rtRoot, spec.pkg);
+    const destJs = path.join(rtRoot, 'sherpa-onnx-node');
+    let lastError: unknown = new Error('Could not download neural speech runtime');
+
+    try {
+      for (const url of sherpaRuntimeUrls(spec)) {
+        if (signal?.aborted) throw cancelledError();
+        fs.rmSync(archive, { force: true });
+        fs.rmSync(stagingNative, { recursive: true, force: true });
+        fs.rmSync(stagingJs, { recursive: true, force: true });
+        try {
+          const res = await net.fetch(url, { signal });
+          if (!res.ok || !res.body) throw new Error(t('main.speech.downloadFailed', { status: String(res.status) }));
+          const total = Number(res.headers.get('content-length')) || 12 * 1024 * 1024;
+          const hash = createHash('sha512');
+          const out = fs.createWriteStream(archive);
+          const reader = res.body.getReader();
+          let got = 0;
+          const chunks = async function* () {
+            try {
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                hash.update(value);
+                got += value.length;
+                onProgress?.(Math.min(0.9, (got / total) * 0.9));
+                yield value;
+              }
+            } finally {
+              await reader.cancel().catch(() => { /* network may already have stopped */ });
+              reader.releaseLock();
+            }
+          };
+          await pipeline(Readable.from(chunks()), out);
+          if (spec.sha512 && hash.digest('base64') !== spec.sha512) {
+            throw new Error(t('main.speech.verifyFailed'));
+          }
+          fs.mkdirSync(stagingNative, { recursive: true });
+          await extractNpmTarball(archive, stagingNative);
+          if (!fs.existsSync(path.join(stagingNative, 'sherpa-onnx.node'))) {
+            throw new Error(`Downloaded ${spec.pkg} archive is missing sherpa-onnx.node`);
+          }
+          copyDirRecursive(jsTemplate, stagingJs);
+          if (fs.existsSync(destNative) || fs.existsSync(destJs)) stopSpeechWorker();
+          fs.rmSync(destNative, { recursive: true, force: true });
+          fs.renameSync(stagingNative, destNative);
+          fs.rmSync(destJs, { recursive: true, force: true });
+          fs.renameSync(stagingJs, destJs);
+          onProgress?.(1);
+          log.info('speech', 'installed on-demand sherpa-onnx runtime', { pkg: spec.pkg, version: spec.version, url });
+          return destJs;
+        } catch (err) {
+          lastError = err;
+          if (signal?.aborted) throw err;
+          log.warn('speech', 'sherpa-onnx runtime source failed', {
+            url,
+            err: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      throw lastError instanceof Error ? lastError : new Error(String(lastError));
+    } finally {
+      fs.rmSync(archive, { force: true });
+      fs.rmSync(stagingNative, { recursive: true, force: true });
+      fs.rmSync(stagingJs, { recursive: true, force: true });
+    }
+  })();
+
+  runtimeJob = job;
+  try {
+    return await job;
+  } finally {
+    if (runtimeJob === job) runtimeJob = null;
+  }
 }
 
 interface DownloadState {
@@ -615,41 +966,51 @@ async function downloadVariant(v: Variant): Promise<void> {
   const staging = path.join(root, `${v.dir}.staging`);
   try {
     fs.mkdirSync(root, { recursive: true });
-    const res = await net.fetch(modelUrl(v), { signal: state.abort.signal });
-    if (!res.ok || !res.body) throw new Error(t('main.speech.downloadFailed', { status: String(res.status) }));
-    const total = Number(res.headers.get('content-length')) || v.downloadMb * 1024 * 1024;
-    const hash = createHash('sha256');
-    const out = fs.createWriteStream(archive);
-    const reader = res.body.getReader();
-    let got = 0;
-    const chunks = async function* () {
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          hash.update(value);
-          got += value.length;
-          // Unpacking takes the last few percent.
-          state.progress = Math.min(0.95, (got / total) * 0.95);
-          yield value;
+    const needRuntime = !hasSherpaRuntime();
+    const needModel = !hasModel(v);
+    const runtimeShare = needRuntime ? (needModel ? 0.1 : 0.95) : 0;
+    if (needRuntime) {
+      await ensureSherpaRuntime(state.abort.signal, (p) => {
+        state.progress = Math.min(runtimeShare, p * runtimeShare);
+      });
+    }
+    if (needModel) {
+      const res = await net.fetch(modelUrl(v), { signal: state.abort.signal });
+      if (!res.ok || !res.body) throw new Error(t('main.speech.downloadFailed', { status: String(res.status) }));
+      const total = Number(res.headers.get('content-length')) || v.downloadMb * 1024 * 1024;
+      const hash = createHash('sha256');
+      const out = fs.createWriteStream(archive);
+      const reader = res.body.getReader();
+      let got = 0;
+      const chunks = async function* () {
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            hash.update(value);
+            got += value.length;
+            // Unpacking takes the last few percent.
+            state.progress = Math.min(0.95, runtimeShare + (got / total) * (0.95 - runtimeShare));
+            yield value;
+          }
+        } finally {
+          await reader.cancel().catch(() => { /* network may already have stopped */ });
+          reader.releaseLock();
         }
-      } finally {
-        await reader.cancel().catch(() => { /* network may already have stopped */ });
-        reader.releaseLock();
-      }
-    };
-    // pipeline owns errors and closes the file before cleanup, including disk-full failures.
-    await pipeline(Readable.from(chunks()), out);
-    if (hash.digest('hex') !== v.sha) throw new Error(t('main.speech.verifyFailed'));
-    fs.rmSync(staging, { recursive: true, force: true });
-    fs.mkdirSync(staging, { recursive: true });
-    // Straight to the worker: unpacking must not hold up speech queued behind it.
-    await sendToWorker({ engine: 'unpack', archive, dest: staging }, 10 * 60 * 1000, 'main');
-    const unpacked = path.join(staging, v.archiveDir);
-    const dest = installDir(v);
-    fs.rmSync(dest, { recursive: true, force: true });
-    fs.renameSync(unpacked, dest);
-    fs.writeFileSync(path.join(dest, '.ready'), new Date().toISOString());
+      };
+      // pipeline owns errors and closes the file before cleanup, including disk-full failures.
+      await pipeline(Readable.from(chunks()), out);
+      if (hash.digest('hex') !== v.sha) throw new Error(t('main.speech.verifyFailed'));
+      fs.rmSync(staging, { recursive: true, force: true });
+      fs.mkdirSync(staging, { recursive: true });
+      // Straight to the worker: unpacking must not hold up speech queued behind it.
+      await sendToWorker({ engine: 'unpack', archive, dest: staging }, 10 * 60 * 1000, 'main');
+      const unpacked = path.join(staging, v.archiveDir);
+      const dest = installDir(v);
+      fs.rmSync(dest, { recursive: true, force: true });
+      fs.renameSync(unpacked, dest);
+      fs.writeFileSync(path.join(dest, '.ready'), new Date().toISOString());
+    }
     state.progress = 1;
     downloads.delete(v.id);
   } catch (err) {

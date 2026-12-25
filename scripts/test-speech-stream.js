@@ -103,7 +103,7 @@ const speech = load('src/services/speech.ts', (name) => {
   }
   if (name === '@phevere/core') return { splitSpeechText, ipaToEspeakPhonemes: (x) => x, ipaToKokoroPhonemes: () => '' };
   if (name === '../logger') return { log: { warn() {}, info() {} } };
-  if (name === 'fs' || name === 'path' || name === 'crypto' || name === 'stream' || name === 'stream/promises') return require(name);
+  if (name === 'fs' || name === 'path' || name === 'crypto' || name === 'stream' || name === 'stream/promises' || name === 'zlib' || name === 'tar-stream') return require(name);
   throw new Error(`unexpected require ${name}`);
 });
 
@@ -154,6 +154,79 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   await speech.synthesize({ text: 'library', lang: 'en' });
   assert.equal(sent.length, n + 1);
   assert.equal(sent[n].text, 'library');
+
+  // Packaged layout without bundled sherpa-onnx: mechanical TTS works out of the box,
+  // and once an on-demand runtime + model exist in userData, kokoro receives msg.sherpa.
+  const pkgWork = fs.mkdtempSync(path.join(os.tmpdir(), 'phevere-speech-pkg-'));
+  const pkgUser = path.join(pkgWork, 'userData');
+  const pkgRes = path.join(pkgWork, 'resources');
+  fs.mkdirSync(path.join(pkgRes, 'speech', 'espeak-ng'), { recursive: true });
+  fs.mkdirSync(path.join(pkgRes, 'speech', 'sherpa-onnx-node'), { recursive: true });
+  fs.writeFileSync(path.join(pkgRes, 'speech', 'speech-worker.js'), '');
+  fs.writeFileSync(path.join(pkgRes, 'speech', 'espeak-ng', 'espeak-ng.js'), '');
+  fs.writeFileSync(path.join(pkgRes, 'speech', 'sherpa-onnx-node', 'sherpa-onnx.js'), '');
+  const pkgSent = [];
+  const pkgForkArgs = [];
+  const pkgProc = Object.assign(Object.create(process), { resourcesPath: pkgRes });
+  const pkgCode = esbuild.transformSync(fs.readFileSync(path.join(root, 'src/services/speech.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code;
+  const pkgMod = { exports: {} };
+  vm.runInNewContext(pkgCode, {
+    module: pkgMod, exports: pkgMod.exports, console, process: pkgProc, Buffer, setTimeout, clearTimeout,
+    setImmediate, AbortController, Promise, Error, Intl, Uint8Array, Map, Set, WeakMap, Object, Number, String, Math, Array, JSON,
+    __dirname: path.join(pkgWork, '.webpack', 'main'),
+    require: (name) => {
+      if (name === '@phevere/core/i18n/runtime') return i18nRuntime;
+      if (name === 'electron') {
+        return {
+          app: { getPath: () => pkgUser },
+          net: {},
+          utilityProcess: {
+            fork: (_file, args) => {
+              pkgForkArgs.push(args);
+              const w = new EventEmitter();
+              w.stderr = new EventEmitter();
+              w.postMessage = (msg) => {
+                pkgSent.push(msg);
+                setImmediate(() => w.emit('message', { id: msg.id, ok: true, wav: new Uint8Array([1, 2]) }));
+              };
+              w.kill = () => w.emit('exit');
+              return w;
+            },
+          },
+        };
+      }
+      if (name === '@phevere/core') return { splitSpeechText, ipaToEspeakPhonemes: (x) => x, ipaToKokoroPhonemes: () => '' };
+      if (name === '../logger') return { log: { warn() {}, info() {} } };
+      return require(name);
+    },
+  });
+  const pkgSpeech = pkgMod.exports;
+  assert.equal(pkgSpeech.hasSherpaRuntime(), false, 'no bundled sherpa runtime');
+  await pkgSpeech.synthesize({ text: 'offline', lang: 'en' });
+  assert.equal(pkgSent.at(-1).engine, 'espeak', 'mechanical TTS works out of the box');
+  assert.ok(!pkgForkArgs[0].includes('--sherpa'), 'worker starts without --sherpa before runtime install');
+
+  // Install an on-demand runtime + model in userData while the worker is already running.
+  const plat = process.platform === 'win32' ? 'win' : process.platform;
+  const nativePkg = `sherpa-onnx-${plat}-${process.arch}`;
+  if (['win-x64', 'win-ia32', 'darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64'].includes(`${plat}-${process.arch}`)) {
+    const rtJs = path.join(pkgUser, 'speech', 'runtime', 'sherpa-onnx-node');
+    const rtNative = path.join(pkgUser, 'speech', 'runtime', nativePkg);
+    const modelDir = path.join(pkgUser, 'speech', 'kokoro-int8-v1');
+    fs.mkdirSync(rtJs, { recursive: true });
+    fs.mkdirSync(rtNative, { recursive: true });
+    fs.mkdirSync(modelDir, { recursive: true });
+    fs.writeFileSync(path.join(rtJs, 'sherpa-onnx.js'), '');
+    fs.writeFileSync(path.join(rtNative, 'sherpa-onnx.node'), '');
+    fs.writeFileSync(path.join(modelDir, '.ready'), 'now');
+    assert.equal(pkgSpeech.hasSherpaRuntime(), true);
+    pkgSpeech.setAudioPrefs({ voice: 'compact' });
+    await pkgSpeech.synthesize({ text: 'neural', lang: 'en' });
+    assert.equal(pkgSent.at(-1).engine, 'kokoro', 'uses Kokoro once runtime is installed');
+    assert.equal(pkgSent.at(-1).sherpa, rtJs, 'passes on-demand userData runtime path to running worker');
+  }
+  pkgSpeech.stopSpeechWorker();
+  fs.rmSync(pkgWork, { recursive: true, force: true });
 
   speech.stopSpeechWorker();
   fs.rmSync(userData, { recursive: true, force: true });

@@ -1,11 +1,13 @@
 /**
- * Copy the speech engines into build/speech for packaging (extraResource):
- *   build/speech/speech-worker.js      scripts/speech-worker.js bundled with its unpack libraries
- *   build/speech/espeak-ng/            eSpeak NG 1.52 WebAssembly (GPL-3.0-or-later) + LICENSE
- *   build/speech/sherpa-onnx-node/     sherpa-onnx JS binding (Apache-2.0)
- *   build/speech/sherpa-onnx-<os>-<cpu>/  native addon for this build's OS and CPU, when npm
- *                                      installed one (there is none for Windows on ARM)
- * The folders sit side by side because sherpa-onnx-node loads ../sherpa-onnx-<os>-<cpu>.
+ * Copy the speech runtime pieces into build/speech for packaging (extraResource):
+ *   build/speech/speech-worker.js   scripts/speech-worker.js bundled with its unpack libraries
+ *   build/speech/espeak-ng/         eSpeak NG 1.52 WebAssembly (GPL-3.0-or-later) + LICENSE
+ *   build/speech/sherpa-onnx-node/  tiny (~57 KiB) sherpa-onnx JS binding (Apache-2.0)
+ *
+ * The heavy native sherpa-onnx-<os>-<cpu> runtime (22–38 MiB, including a second
+ * onnxruntime library) is NOT bundled into installers: src/services/speech.ts
+ * downloads and verifies the matching tarball on demand into userData/speech/runtime
+ * when the user installs an optional Kokoro neural voice.
  */
 const fs = require('fs');
 const path = require('path');
@@ -50,56 +52,16 @@ function stage(platform = process.platform, arch = process.arch) {
     logLevel: 'error',
   });
 
+  // Ship only the ~57 KiB JS wrapper so on-demand native downloads match its version
+  // and can be paired cleanly in userData/speech/runtime without bundling 22-38 MiB binaries.
+  const sherpaJs = path.join(root, 'node_modules', 'sherpa-onnx-node');
+  if (fs.existsSync(path.join(sherpaJs, 'sherpa-onnx.js'))) {
+    copyDir(sherpaJs, path.join(out, 'sherpa-onnx-node'));
+  }
+
   const plat = platform === 'win32' ? 'win' : platform;
   const native = `sherpa-onnx-${plat}-${arch}`;
-  const nativeSrc = path.join(root, 'node_modules', native);
-  fetchCrossNative(native, platform, arch);
-  if (fs.existsSync(path.join(nativeSrc, 'sherpa-onnx.node'))) {
-    copyDir(path.join(root, 'node_modules', 'sherpa-onnx-node'), path.join(out, 'sherpa-onnx-node'));
-    copyDir(nativeSrc, path.join(out, native));
-    console.log(`[stage-speech] eSpeak NG + ${native}`);
-  } else {
-    console.log(`[stage-speech] eSpeak NG only (no ${native}; neural voices hidden on this build)`);
-  }
-}
-
-/**
- * npm only installs the host's sherpa-onnx-<os>-<cpu>. When packaging another
- * arch (x64 from an arm64 box), fetch the target's addon so neural voices ship too.
- */
-function fetchCrossNative(native, platform, arch) {
-  if (fs.existsSync(path.join(root, 'node_modules', native, 'sherpa-onnx.node'))) return;
-  if (platform === process.platform && arch === process.arch) return;
-  let wanted;
-  try {
-    wanted = require(path.join(root, 'node_modules', 'sherpa-onnx-node', 'package.json')).optionalDependencies[native];
-  } catch {
-    wanted = null;
-  }
-  if (!wanted) return;
-  // npm pack + untar, not `npm install --no-save`: a reify would prune the other
-  // cross-arch natives (sharp) that ensure-ocr-natives just fetched.
-  const os = require('os');
-  const { execFileSync } = require('child_process');
-  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'phevere-sherpa-'));
-  console.log(`[stage-speech] fetch ${native}@${wanted} for ${platform}/${arch}`);
-  try {
-    const tgz = execFileSync('npm', ['pack', `${native}@${wanted}`, '--pack-destination', cache], {
-      cwd: root,
-      encoding: 'utf8',
-      shell: process.platform === 'win32',
-    })
-      .trim()
-      .split('\n')
-      .pop();
-    const dest = path.join(root, 'node_modules', native);
-    fs.mkdirSync(dest, { recursive: true });
-    execFileSync('tar', ['-xzf', path.join(cache, tgz), '-C', dest, '--strip-components=1']);
-  } catch (err) {
-    console.warn(`[stage-speech] could not fetch ${native}: ${err.message}`);
-  } finally {
-    fs.rmSync(cache, { recursive: true, force: true });
-  }
+  console.log(`[stage-speech] eSpeak NG + sherpa-onnx-node JS (${native} downloads on demand)`);
 }
 
 module.exports = { stage };

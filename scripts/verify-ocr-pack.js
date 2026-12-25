@@ -142,6 +142,11 @@ function verifyDir(appRoot, platform, arch) {
     fail('Unused resources/sql-wasm.wasm must not ship in packaged desktop app');
   }
 
+  const bundledSherpa = walkFiles(path.join(res, 'speech')).filter((p) => path.basename(p) === 'sherpa-onnx.node');
+  if (bundledSherpa.length) {
+    fail(`sherpa-onnx native runtime must be downloaded on demand, not bundled:\n  ${bundledSherpa.join('\n  ')}`);
+  }
+
   if (platform === 'darwin') {
     const nodes = walkFiles(unpackedRoot).filter((p) => p.endsWith('.node'));
     if (!nodes.length) fail(`No .node files under ${unpackedRoot} (AX / OCR / koffi)`);

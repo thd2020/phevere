@@ -53,11 +53,18 @@ async function espeak(text, voice, speed) {
 }
 
 let sherpa = null;
+let sherpaLoadedFrom = '';
 let kokoro = null;
 let kokoroDir = '';
-function kokoroEngine(dir, modelFile) {
-  if (!sherpaDir) throw new Error('Neural voices are not available on this system');
-  if (!sherpa) sherpa = require(path.join(sherpaDir, 'sherpa-onnx.js'));
+function kokoroEngine(dir, modelFile, reqSherpaDir) {
+  const resolvedSherpa = reqSherpaDir || sherpaDir;
+  if (!resolvedSherpa) throw new Error('Neural voices are not available on this system');
+  if (!sherpa || sherpaLoadedFrom !== resolvedSherpa) {
+    sherpa = require(path.join(resolvedSherpa, 'sherpa-onnx.js'));
+    sherpaLoadedFrom = resolvedSherpa;
+    kokoro = null;
+    kokoroDir = '';
+  }
   if (kokoro && kokoroDir === dir) return kokoro;
   const f = (name) => path.join(dir, name);
   kokoro = new sherpa.OfflineTts({
@@ -199,11 +206,11 @@ async function handle(msg) {
   if (msg.engine === 'kokoro-warm') {
     // Loading the model and the first run take about 4 s; doing it before the first
     // press keeps that out of the wait for the first sentence.
-    kokoroEngine(msg.model.dir, msg.model.file).generate({ text: 'Hi.', sid: 0, speed: 1, enableExternalBuffer: false });
+    kokoroEngine(msg.model.dir, msg.model.file, msg.sherpa).generate({ text: 'Hi.', sid: 0, speed: 1, enableExternalBuffer: false });
     return new Uint8Array(0);
   }
   if (msg.engine === 'kokoro') {
-    const engine = kokoroEngine(msg.model.dir, msg.model.file);
+    const engine = kokoroEngine(msg.model.dir, msg.model.file, msg.sherpa);
     // Electron forbids external ArrayBuffers from native addons.
     const audio = engine.generate({ text: msg.text, sid: msg.speaker || 0, speed: msg.speed || 1, enableExternalBuffer: false });
     if (!audio.samples || !audio.samples.length) throw new Error('No speech generated for this text');
