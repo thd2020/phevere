@@ -342,7 +342,7 @@ function teiPackTitle(name: string, pair: string | undefined, text: string): str
   if (rawTitle) return rawTitle;
   if (pair) return `FreeDict ${pair}`;
   const stem = name.replace(/^.*[\\/]/, '').replace(/\.tei$/i, '').trim();
-  return stem || 'Imported TEI';
+  return stem || 'FreeDict TEI';
 }
 
 /** Which catalog pack a picked file belongs to, by its name and first bytes. */

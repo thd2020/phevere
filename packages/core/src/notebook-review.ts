@@ -297,7 +297,7 @@ function planHtml(entries: NotebookEntry[], goal: number, now: number, opts: Rev
 
 /* -------------------------------------------------------------------- quiz */
 
-function playButton(lemma: string, big = false, sourceLang?: string): string {
+function playButton(lemma: string, big = false, sourceLang?: string | null): string {
   const lang = vocabLookupLang({ lemma: clean(lemma), sourceLang: clean(sourceLang) });
   return `<button type="button" class="vocab-play${big ? ' nbv-play-big' : ''}" data-act="nb-play" data-lemma="${esc(lemma)}"${lang ? ` data-lang="${esc(lang)}"` : ''} aria-label="${big ? tHtml('notebook.review.playWord') : tHtml('notebook.review.play', { word: lemma })}">${PLAY_ICON}</button>`;
 }
@@ -314,7 +314,7 @@ function buildLangMap(entries: NotebookEntry[]): LangMap {
   return map;
 }
 
-function lookupLang(word: string, sourceLang?: string, langs?: LangMap): string {
+function lookupLang(word: string, sourceLang?: string | null, langs?: LangMap): string {
   const cleaned = clean(word);
   if (!cleaned) return '';
   const key = cleaned.toLowerCase();
@@ -322,7 +322,7 @@ function lookupLang(word: string, sourceLang?: string, langs?: LangMap): string 
   return vocabLookupLang({ lemma: cleaned, sourceLang: clean(sourceLang) }) || '';
 }
 
-function lookupButton(word: string, sourceLang?: string, langs?: LangMap): string {
+function lookupButton(word: string, sourceLang?: string | null, langs?: LangMap): string {
   const cleaned = clean(word);
   if (!cleaned) return '';
   const lang = lookupLang(cleaned, sourceLang, langs);

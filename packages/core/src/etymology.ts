@@ -472,7 +472,7 @@ function inlineTemplateText(t: RawTemplate): string {
       return p[0] ? `(“${p[0]}”)` : '';
     case 'lit':
     case 'literally':
-      return p[0] ? `literally “${p[0]}”` : '';
+      return p[0] ? `literally “${p[0]}”` : ''; // i18n-ignore: Wiktionary English etymology template text
     case 'q':
     case 'qual':
     case 'qualifier':
@@ -496,7 +496,7 @@ function inlineTemplateText(t: RawTemplate): string {
       return t.named.alt || p[0] || '';
     case 'unk':
     case 'unknown':
-      return t.named.title || 'unknown origin';
+      return t.named.title || 'unknown origin'; // i18n-ignore: Wiktionary English etymology template text
     case 'onomatopoeic':
     case 'onom':
       return 'onomatopoeic';
