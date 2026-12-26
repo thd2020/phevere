@@ -212,12 +212,47 @@ function samePos(a: string, b: string): boolean {
   return false;
 }
 
-function preferMeaning(a: string, b: string): string {
-  // Prefer the longer, more informative gloss (usually has the parentheticals we stripped for matching).
-  const ta = (a || '').trim();
-  const tb = (b || '').trim();
-  if (ta.length === tb.length) return ta.length >= tb.length ? ta : tb;
-  return ta.length >= tb.length ? ta : tb;
+function plainLength(raw: string): number {
+  return String(raw || '')
+    .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim().length;
+}
+
+function meaningSourceRank(def: MergeableDefinition): number {
+  const blob = `${def.source || ''} ${(def.sources || []).join(' ')}`.toLowerCase();
+  if (blob.includes('oxford')) return 0;
+  if (blob.includes('collins')) return 1;
+  if (blob.includes('wordsapi')) return 2;
+  if (blob.includes('wiktionary')) return 3;
+  if (blob.includes('wordnet')) return 4;
+  if (blob.includes('free dictionary')) return 5;
+  if (blob.includes('datamuse')) return 6;
+  if (blob.includes('webster') || blob.includes('gcide')) return 7;
+  return 8;
+}
+
+/**
+ * Pick the display wording when two sources merge: prefer the fresher modern dictionary
+ * (e.g. live Wiktionary over Free Dictionary API's older snapshot or Webster 1913) unless the
+ * fresher wording is drastically shorter, and compare plain-text length rather than HTML tags.
+ */
+function preferMeaning(base: MergeableDefinition, incoming: MergeableDefinition): string {
+  const ta = (base.meaning || '').trim();
+  const tb = (incoming.meaning || '').trim();
+  if (!ta) return tb;
+  if (!tb) return ta;
+  const la = plainLength(ta);
+  const lb = plainLength(tb);
+  const ra = meaningSourceRank(base);
+  const rb = meaningSourceRank(incoming);
+  if (ra !== rb) {
+    const [hi, lo, hiLen, loLen] = ra < rb ? [ta, tb, la, lb] : [tb, ta, lb, la];
+    if (hiLen >= loLen * 0.6) return hi;
+    return lo;
+  }
+  return la >= lb ? ta : tb;
 }
 
 function unionUnique(a?: string[], b?: string[]): string[] | undefined {
@@ -264,6 +299,97 @@ const STOPWORDS = new Set(
 
 const NEGATIONS = new Set(['not', 'no', 'non', 'never', 'without', 'nor', 'neither', 'lacking']);
 
+/** Exact UK/US orthographic pairs that cannot be expressed as a single suffix rule. */
+const SPELLING_PAIRS: Record<string, string> = {
+  grey: 'gray',
+  judgement: 'judgment',
+  acknowledgement: 'acknowledgment',
+  programme: 'program',
+  plough: 'plow',
+  cheque: 'check',
+  gaol: 'jail',
+  tyre: 'tire',
+  mould: 'mold',
+  sceptic: 'skeptic',
+  sceptical: 'skeptical',
+  artefact: 'artifact',
+  storey: 'story',
+  defence: 'defense',
+  offence: 'offense',
+  pretence: 'pretense',
+  licence: 'license',
+  practise: 'practice',
+  analyse: 'analyze',
+  paralyse: 'paralyze',
+  catalyse: 'catalyze',
+  centre: 'center',
+  theatre: 'theater',
+  metre: 'meter',
+  litre: 'liter',
+  fibre: 'fiber',
+  sombre: 'somber',
+  spectre: 'specter',
+  manoeuvre: 'maneuver',
+};
+
+/** Narrow curated lexicographic synonyms used across Wiktionary/FreeDict/WordNet/Webster revisions. */
+const SYNONYM_CANON: Record<string, string> = {
+  permitted: 'allowed',
+  permit: 'allow',
+  pertaining: 'relating',
+  pertain: 'relate',
+  employed: 'used',
+  utilize: 'use',
+  utilized: 'used',
+  utilizing: 'using',
+  commence: 'begin',
+  commencing: 'beginning',
+  cease: 'stop',
+  construct: 'build',
+  constructed: 'built',
+  possess: 'have',
+  obtain: 'get',
+  obtained: 'got',
+  acquire: 'get',
+  acquired: 'got',
+  assist: 'help',
+  reside: 'live',
+  residing: 'living',
+  dwelling: 'house',
+  automobile: 'car',
+  beverage: 'drink',
+  physician: 'doctor',
+  attorney: 'lawyer',
+  infant: 'baby',
+  rapidly: 'quickly',
+  frequently: 'often',
+  occasionally: 'sometimes',
+  approximately: 'about',
+  chiefly: 'mainly',
+  primarily: 'mainly',
+  formerly: 'previously',
+  actually: 'really',
+  individual: 'person',
+  someone: 'person',
+  somebody: 'person',
+  component: 'part',
+  portion: 'part',
+  region: 'area',
+  location: 'place',
+  alter: 'change',
+  modify: 'change',
+  modified: 'changed',
+  comprehend: 'understand',
+  perceive: 'see',
+  demonstrate: 'show',
+  exhibit: 'show',
+  indicate: 'show',
+  terminate: 'end',
+  conclude: 'end',
+  purchase: 'buy',
+  consume: 'eat',
+};
+
 /** Harman's S-stemmer (1991): plurals and third-person -s only, so "shortened" never meets "short". */
 function sStem(w: string): string {
   if (w.length > 3 && /ies$/.test(w) && !/[ae]ies$/.test(w)) return w.slice(0, -3) + 'y';
@@ -272,47 +398,167 @@ function sStem(w: string): string {
   return w;
 }
 
+/** Normalize genuine British/American orthographic variants without false-merging unrelated words like house/horse. */
+function spellingKey(word: string): string {
+  let w = SPELLING_PAIRS[word] || word;
+  if (w.length >= 5) {
+    w = w
+      .replace(/our$/, 'or')
+      .replace(/ising$/, 'izing')
+      .replace(/ised$/, 'ized')
+      .replace(/isation$/, 'ization')
+      .replace(/ise$/, 'ize')
+      .replace(/ogue$/, 'og')
+      .replace(/lling$/, 'ling')
+      .replace(/lled$/, 'led')
+      .replace(/ller$/, 'ler')
+      .replace(/ae(?=[a-z]{2,})/, 'e')
+      .replace(/oe(?=[a-z]{2,})/, 'e');
+  }
+  return SPELLING_PAIRS[w] || w;
+}
+
+function canonicalContentToken(raw: string): string {
+  const s = spellingKey(sStem(raw));
+  return SYNONYM_CANON[s] || s;
+}
+
 function contentWords(normalized: string): Set<string> {
   const out = new Set<string>();
   for (const t of tokenize(normalized)) {
     const w = t.replace(/'s$/, '').replace(/^['-]+|['-]+$/g, '');
-    if (w && !STOPWORDS.has(w)) out.add(sStem(w));
+    if (w && !STOPWORDS.has(w)) out.add(canonicalContentToken(w));
   }
   return out;
 }
 
-/** One letter apart in a word of five or more, same first letter: "colour" and "color", "-ise" and "-ize". */
-function spellingVariant(a: string, b: string): boolean {
-  if (a[0] !== b[0] || Math.min(a.length, b.length) < 5 || Math.abs(a.length - b.length) > 1) return false;
-  return levenshteinRatio(a, b) >= 1 - 1 / Math.max(a.length, b.length) - 1e-9;
+/** Narrow subject-domain taxonomy so disjoint domains like (heraldry) vs (mathematics) never merge. */
+const DOMAIN_CANON: Record<string, string> = {
+  heraldry: 'heraldry', heraldic: 'heraldry',
+  mathematics: 'math', math: 'math', mathematical: 'math', algebra: 'math', geometry: 'math', calculus: 'math',
+  law: 'law', legal: 'law', jurisprudence: 'law',
+  anatomy: 'anatomy', anatomical: 'anatomy',
+  architecture: 'architecture', architectural: 'architecture',
+  botany: 'botany', botanical: 'botany',
+  zoology: 'zoology', zoological: 'zoology', ornithology: 'zoology', ichthyology: 'zoology', entomology: 'zoology',
+  chemistry: 'chemistry', chemical: 'chemistry', biochemistry: 'chemistry',
+  physics: 'physics', physical: 'physics', optics: 'physics', thermodynamics: 'physics',
+  medicine: 'medicine', medical: 'medicine', pathology: 'medicine', pharmacology: 'medicine', surgery: 'medicine',
+  computing: 'computing', 'computer science': 'computing', programming: 'computing', software: 'computing',
+  nautical: 'nautical', maritime: 'nautical', sailing: 'nautical',
+  military: 'military', warfare: 'military',
+  music: 'music', musical: 'music',
+  grammar: 'grammar', linguistics: 'linguistics', phonetics: 'linguistics',
+  geology: 'geology', mineralogy: 'geology',
+  astronomy: 'astronomy', astrology: 'astrology',
+  finance: 'finance', accounting: 'finance', economics: 'finance', banking: 'finance',
+  religion: 'religion', theology: 'religion', ecclesiastical: 'religion', christianity: 'religion', islam: 'religion', judaism: 'religion',
+  printing: 'printing', typography: 'printing',
+  sports: 'sports', sport: 'sports', cricket: 'sports', baseball: 'sports', chess: 'games', gaming: 'games',
+};
+
+function domainSet(def: MergeableDefinition): Set<string> {
+  const out = new Set<string>();
+  const addFrom = (raw: string) => {
+    for (const part of raw.toLowerCase().split(/[,;/]/)) {
+      const key = part.trim();
+      if (DOMAIN_CANON[key]) out.add(DOMAIN_CANON[key]);
+    }
+  };
+  for (const l of def.labels || []) addFrom(l);
+  const lead = /^\s*(?:\(([^)]*)\)\s*)+/.exec(String(def.meaning || '').replace(/<[^>]+>/g, ' '));
+  if (lead) {
+    for (const m of lead[0].matchAll(/\(([^)]+)\)/g)) addFrom(m[1]);
+  }
+  return out;
+}
+
+function incompatibleDomains(a: MergeableDefinition, b: MergeableDefinition): boolean {
+  const da = domainSet(a);
+  const db = domainSet(b);
+  if (!da.size || !db.size) return false;
+  for (const d of da) if (db.has(d)) return false;
+  return true;
+}
+
+/** Wiktionary and its downstream mirrors (Free Dictionary API snapshot, Datamuse Wiktionary glosses, Kaikki). */
+function isWiktionaryLineage(def: MergeableDefinition): boolean {
+  const blob = `${def.source || ''} ${(def.sources || []).join(' ')}`.toLowerCase();
+  return /wiktionary|free dictionary|datamuse|kaikki/.test(blob);
+}
+
+function hasNegationMismatch(small: Set<string>, big: Set<string>): boolean {
+  for (const w of big) if (NEGATIONS.has(w) && !small.has(w)) return true;
+  for (const w of small) if (NEGATIONS.has(w) && !big.has(w)) return true;
+  return false;
 }
 
 /**
- * Two dictionaries' wording of one sense: every content word of the shorter sense is in the longer
- * one, which adds at most a fifth more (a qualifier, a domain label). This is the "exact" relation
- * of monolingual word sense alignment; a sense that differs in even one content word ("measuring
- * temperature" and "measuring pressure") or narrows the other a lot stays apart.
+ * ELEXIS-inspired sense alignment:
+ * 1. Exact/containment match on normalized content tokens (with UK/US spelling + curated synonyms).
+ * 2. Same-lineage Wiktionary revision drift (e.g. Wiktionary 2026 vs FreeDict 2021 snapshot):
+ *    - Long verbatim leading prefix (≥ 8 words, ≥ 5 content words, ≥ 50% of shorter gloss), as in
+ *      probation ("A period of time when a person occupies a position only conditionally and may...").
+ *    - Elaborated revision where 100% of shorter's ≥ 6 content words stay in longer (ratio ≥ 0.65),
+ *      as in monogram's appended clause.
+ * 3. Cross-source high-overlap Dice match (≥ 6 content words, Dice ≥ 0.80, ≥ 5 shared stems, same
+ *    negation polarity), keeping genuinely distinct nuances and short contrasting glosses apart.
  */
-function sameSenseWords(a: string, b: string): boolean {
+function sameSenseWords(a: string, b: string, sameLineage = false): boolean {
   const wa = contentWords(a);
   const wb = contentWords(b);
   const [small, big] = wa.size <= wb.size ? [wa, wb] : [wb, wa];
-  if (!small.size || (small.size < 3 && small.size < big.size) || small.size / big.size < 0.8) return false;
-  for (const w of small) if (!big.has(w) && ![...big].some((v) => spellingVariant(w, v))) return false;
-  // A negation only one sense has turns it into the opposite sense.
-  for (const w of big) if (NEGATIONS.has(w) && !small.has(w)) return false;
-  return true;
+  if (!small.size) return false;
+
+  let shared = 0;
+  for (const w of small) if (big.has(w)) shared += 1;
+
+  // 1. Exact / subset match (all content words of shorter present in longer, no polarity flip).
+  const minRatio = sameLineage && small.size >= 6 ? 0.65 : 0.8;
+  if (shared === small.size && !(small.size < 3 && small.size < big.size) && small.size / big.size >= minRatio) {
+    if (!hasNegationMismatch(small, big)) return true;
+  }
+
+  // 2. Same-lineage Wiktionary <-> FreeDict revision edit sharing a long verbatim opening.
+  if (sameLineage) {
+    const ta = tokenize(a);
+    const tb = tokenize(b);
+    const minToks = Math.min(ta.length, tb.length);
+    let prefixToks = 0;
+    let prefixContent = 0;
+    while (prefixToks < minToks) {
+      const ca = ta[prefixToks].replace(/'s$/, '');
+      const cb = tb[prefixToks].replace(/'s$/, '');
+      if (ca !== cb && canonicalContentToken(ca) !== canonicalContentToken(cb)) break;
+      if (!STOPWORDS.has(ca)) prefixContent += 1;
+      prefixToks += 1;
+    }
+    if (prefixToks >= 8 && prefixContent >= 5 && prefixToks / minToks >= 0.5) return true;
+  }
+
+  // 3. Cross-source / cross-era high-overlap match on longer glosses (Dice >= 0.80, same polarity).
+  if (small.size >= 6 && shared >= 5 && !hasNegationMismatch(small, big)) {
+    const dice = (2 * shared) / (small.size + big.size);
+    if (dice >= 0.8) return true;
+  }
+
+  return false;
 }
 
 function areSimilar(a: MergeableDefinition, b: MergeableDefinition): boolean {
   if (!samePos(a.partOfSpeech, b.partOfSpeech)) return false;
+  if (incompatibleDomains(a, b)) return false;
   const na = normalizeMeaningForMerge(a.meaning);
   const nb = normalizeMeaningForMerge(b.meaning);
   if (!na || !nb) return false;
   if (na === nb) return true;
+  const sameLineage = isWiktionaryLineage(a) && isWiktionaryLineage(b);
   // Compared on words, not characters: "not abridged" holds "abridged", and one letter apart can
   // be another word ("temperature", "pressure" share most of a sentence).
-  return sameSenseWords(na, nb) || sameSenseWords(normalizeMeaningForMerge(a.meaning, true), normalizeMeaningForMerge(b.meaning, true));
+  return (
+    sameSenseWords(na, nb, sameLineage) ||
+    sameSenseWords(normalizeMeaningForMerge(a.meaning, true), normalizeMeaningForMerge(b.meaning, true), sameLineage)
+  );
 }
 
 /** Two senses that say the same thing (`areSimilar`), for saved lines that carry no part of speech. */
@@ -406,7 +652,7 @@ export function mergeSimilarDefinitions(defs: MergeableDefinition[]): MergeableD
       : posA;
     clusters[mergedInto] = {
       partOfSpeech: mergedPos,
-      meaning: preferMeaning(base.meaning, incoming.meaning),
+      meaning: preferMeaning(base, incoming),
       examples: unionUnique(base.examples, incoming.examples),
       synonyms: unionUnique(base.synonyms, incoming.synonyms),
       antonyms: unionUnique(base.antonyms, incoming.antonyms),

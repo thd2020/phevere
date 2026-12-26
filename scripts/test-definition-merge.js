@@ -101,4 +101,70 @@ assert.equal(merge([sense('A complete and unabridged edition of a book.', 'A', '
   assert.equal(merged[0].labels, undefined);
 }
 
-console.log('Definition merge passed: bracketed qualifiers, plurals, domain labels, preserved inline notes, grammar cleanup; apart on a different word, a narrower sense, transitivity, negation, part of speech.');
+// Shot 5 ("probation"): Wiktionary vs stale Free Dictionary API snapshot revisions collapse cleanly,
+// keeping the fresher Wiktionary wording for both senses.
+{
+  const prob = merge([
+    sense(
+      'A period of time when a person occupies a position only conditionally and may be removed if certain conditions are not met.',
+      'Wiktionary',
+      'noun',
+    ),
+    sense(
+      'A period of time when a person occupies a position only conditionally and may easily be removed for poor performance.',
+      'Free Dictionary API',
+      'noun',
+    ),
+    sense(
+      'A type of sentence where convicted criminals are permitted to continue living in a community but will automatically be sent to jail if they violate certain conditions.',
+      'Wiktionary',
+      'noun',
+    ),
+    sense(
+      'A type of sentence where convicted criminals are allowed to continue living in the community but will automatically be sent to jail if they violate certain conditions.',
+      'Free Dictionary API',
+      'noun',
+    ),
+  ]);
+  assert.equal(prob.length, 2, 'probation Wiktionary + FreeDict snapshot duplicates merge cleanly');
+  assert.match(prob[0].meaning, /certain conditions are not met/, 'fresher Wiktionary wording wins over FreeDict snapshot');
+  assert.match(prob[1].meaning, /permitted to continue/, 'fresher Wiktionary wording wins on sense 2');
+  assert.deepEqual(prob[0].sources, ['Wiktionary', 'Free Dictionary API']);
+}
+
+// "monogram": Wiktionary expanded revision merges with older FreeDict snapshot.
+{
+  const mono = merge([
+    sense(
+      'A design or motif composed of one or more letters, often intertwined, used as an identifying mark of an individual or institution; the letters are usually the initials of their names.',
+      'Wiktionary',
+      'noun',
+    ),
+    sense(
+      'A design composed of one or more letters, often intertwined, used as an identifying mark of an individual or institution.',
+      'Free Dictionary API',
+      'noun',
+    ),
+  ]);
+  assert.equal(mono.length, 1, 'elaborated Wiktionary revision merges with older FreeDict snapshot');
+}
+
+// False-positive guards: unrelated 1-letter-apart words and disjoint subject domains never merge.
+assert.equal(
+  merge([
+    sense('A wooden house built beside the river.', 'A', 'noun'),
+    sense('A wooden horse built beside the river.', 'B', 'noun'),
+  ]).length,
+  2,
+  'house and horse must never merge as spelling variants',
+);
+assert.equal(
+  merge([
+    sense('(heraldry) A field.', 'Wiktionary', 'noun'),
+    sense('(mathematics) A field.', 'Wiktionary', 'noun'),
+  ]).length,
+  2,
+  'disjoint domains (heraldry vs mathematics) must stay separate',
+);
+
+console.log('Definition merge passed: bracketed qualifiers, plurals, domain labels, preserved inline notes, grammar cleanup, revision drift; apart on a different word, a narrower sense, transitivity, negation, disjoint domains, part of speech.');
