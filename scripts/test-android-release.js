@@ -39,6 +39,7 @@ const expected = {
   'windows-x64': ['release'],
   'windows-arm64': ['release-win-arm64'],
   linux: ['release-linux'],
+  macos: ['release-mac'],
   invalid: [],
 };
 let selections = 0;
@@ -93,4 +94,14 @@ assert.match(gradle, /includeX86/);
 assert.match(gradle, /exclude '\*\*\/\*\.map'/);
 assert.match(gradle, /name == 'preReleaseBuild' \|\| name == 'validateSigningRelease'/);
 assert.match(gradle, /dependsOn validateReleaseCredentials/);
-console.log(`Android release configuration passed: ${rejected} invalid signing-input cases, ${selections} dispatch selections, tag selection and static release guards. Gradle/native signing not executed.`);
+
+// CI hygiene: keep lockfile on registry.npmjs.org and keep US runners off China mirrors and starved macos-latest pools.
+const lockfile = fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8');
+assert.doesNotMatch(lockfile, /"resolved":\s*"https?:\/\/[^"]*(?:npmmirror|mirrors\.cloud\.tencent|taobao)/i, 'package-lock.json must not pin China npm mirror tarballs');
+for (const wfName of ['ci.yml', 'release.yml']) {
+  const wfText = fs.readFileSync(path.join(root, '.github/workflows', wfName), 'utf8');
+  assert.doesNotMatch(wfText, /npmmirror\.com|mirrors\.cloud\.tencent/i, `${wfName} must not force China mirrors on GitHub runners`);
+  assert.doesNotMatch(wfText, /^\s*(?:runs-on|os):\s*macos-latest\b/m, `${wfName} must not target starved macos-latest ARM64 runners`);
+}
+
+console.log(`Android release configuration passed: ${rejected} invalid signing-input cases, ${selections} dispatch selections, tag selection, CI hygiene and static release guards. Gradle/native signing not executed.`);

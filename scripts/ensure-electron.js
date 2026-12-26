@@ -3,9 +3,10 @@
  * Electron's own postinstall uses `got`, which can sit on a spinner for tens of
  * minutes against github.com, or hang with no cache file on some mirrors.
  *
- * First-time `npm install`: `.npmrc` `electron_mirror` steers Electron's
- * `got` postinstall at npmmirror. If that still hangs, set
- * ELECTRON_SKIP_BINARY_DOWNLOAD=1 and this script curls the zip.
+ * First-time `npm install`: Electron's `got` postinstall fetches from GitHub
+ * (or ELECTRON_MIRROR if set). If that hangs on a slow network, set
+ * ELECTRON_SKIP_BINARY_DOWNLOAD=1 and this script curls the zip (trying
+ * npmmirror first locally, and GitHub Releases first in CI).
  * `npm start` prestart also runs here so a Ctrl+C'd install self-heals.
  *
  * No-op when node_modules/electron/dist already matches package.json version.
@@ -87,8 +88,13 @@ function mirrorUrls() {
   if (/^https?:\/\//i.test(raw)) {
     urls.push(`${raw.replace(/\/?$/, '/')}v${version}/${asset}`);
   }
-  urls.push(`https://cdn.npmmirror.com/binaries/electron/v${version}/${asset}`);
-  urls.push(`https://github.com/electron/electron/releases/download/v${version}/${asset}`);
+  const githubUrl = `https://github.com/electron/electron/releases/download/v${version}/${asset}`;
+  const mirrorUrl = `https://cdn.npmmirror.com/binaries/electron/v${version}/${asset}`;
+  if (process.env.CI) {
+    urls.push(githubUrl, mirrorUrl);
+  } else {
+    urls.push(mirrorUrl, githubUrl);
+  }
   return [...new Set(urls)];
 }
 

@@ -11,7 +11,7 @@ const { argvFlag } = require('./ocr-pack-layout');
 
 const root = path.join(__dirname, '..');
 
-if (!process.env.ELECTRON_MIRROR) {
+if (!process.env.CI && !process.env.ELECTRON_MIRROR) {
   process.env.ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/';
 }
 

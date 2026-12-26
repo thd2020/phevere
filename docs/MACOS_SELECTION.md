@@ -36,7 +36,7 @@ npm install
 npm start
 ```
 
-`npm install` uses `.npmrc` `electron_mirror` (npmmirror) and `scripts/ensure-electron.js` (curl) so a cancelled install that wiped `path.txt` still self-heals on `npm start`. If Electron’s `got` postinstall hangs: `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install`.
+`npm install` uses `scripts/ensure-electron.js` (curl, preferring npmmirror locally and GitHub Releases in CI) so a cancelled install that wiped `path.txt` still self-heals on `npm start`. If Electron’s `got` postinstall hangs: `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install`.
 
 If you already Ctrl+C'd a hung `npm install`, `node_modules` is probably there without `electron/dist`. Finish with:
 

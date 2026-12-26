@@ -250,12 +250,17 @@ module.exports = {
       // Linux: window / notification icon (nativeImage cannot read .ico there).
       ...(process.platform === 'linux' ? ['packaging/icon.png'] : []),
     ],
-    // Avoid github.com timeouts when re-fetching Electron (npmmirror). Override via ELECTRON_MIRROR.
-    download: {
-      mirrorOptions: {
-        mirror: process.env.ELECTRON_MIRROR || 'https://npmmirror.com/mirrors/electron/',
-      },
-    },
+    // In CI (US runners), fetch Electron directly from GitHub Releases. Locally prefer npmmirror
+    // to avoid slow/blocked github.com edges unless ELECTRON_MIRROR overrides.
+    ...(process.env.ELECTRON_MIRROR || !process.env.CI
+      ? {
+          download: {
+            mirrorOptions: {
+              mirror: process.env.ELECTRON_MIRROR || 'https://npmmirror.com/mirrors/electron/',
+            },
+          },
+        }
+      : {}),
   },
   rebuildConfig: {},
   makers: [

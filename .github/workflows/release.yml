@@ -29,6 +29,7 @@ on:
           - android
           - windows-arm64
           - linux
+          - macos
 
 permissions:
   contents: read
@@ -51,8 +52,6 @@ jobs:
           node-version: '22'
           cache: npm
       - name: Install (includes native addon)
-        env:
-          ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
         run: npm ci
       - name: Make NSIS Setup
         env:
@@ -184,8 +183,6 @@ jobs:
           node-version: '22'
           cache: npm
       - name: Install (includes native addon)
-        env:
-          ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
         run: npm ci
       - name: Make NSIS Setup (arm64)
         env:
@@ -265,18 +262,16 @@ jobs:
         with:
           subject-path: ${{ steps.pkg.outputs.exe }}
 
+  # macos-15-intel cross-compiles both x64 and arm64 (forge.config.js rebuildDarwinAx +
+  # prebuilt darwin/arm64 ONNX/koffi), avoiding macos-latest ARM64 runner capacity timeouts.
   release-mac:
-    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.targets == 'all' || github.event.inputs.targets == 'desktop'))
-    runs-on: ${{ matrix.os }}
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.targets == 'all' || github.event.inputs.targets == 'desktop' || github.event.inputs.targets == 'macos'))
+    runs-on: macos-15-intel
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest
-            electron_arch: arm64
-          - os: macos-15-intel
-            electron_arch: x64
+        electron_arch: [arm64, x64]
     permissions:
       contents: write
       id-token: write
@@ -288,14 +283,8 @@ jobs:
           node-version: '22'
           cache: npm
       - name: Install (includes AX native addon)
-        env:
-          ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
-          ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
         run: npm ci
       - name: Make unsigned DMG (${{ matrix.electron_arch }})
-        env:
-          ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
-          ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
         run: "npm run make:mac:${{ matrix.electron_arch }}"
       - name: Locate DMG
         id: pkg
@@ -360,12 +349,9 @@ jobs:
             libatspi2.0-dev libglib2.0-dev libwayland-dev fakeroot dpkg rpm squashfs-tools
       - name: Install (includes Linux selection addon)
         env:
-          ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
           ONNXRUNTIME_NODE_INSTALL: skip
         run: npm ci
       - name: Make deb, rpm and AppImage (${{ matrix.electron_arch }})
-        env:
-          ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
         run: "npm run make:linux:${{ matrix.electron_arch }}"
       - name: Locate packages
         id: pkg
@@ -414,7 +400,7 @@ jobs:
             ASSET="$(basename "$f").sha256" pwsh ./scripts/gh-delete-release-asset.ps1
           done <<< "$FILES"
       - name: Upload GitHub Release
-        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.attach_tag || github.ref_name }}
           files: |
@@ -639,9 +625,11 @@ jobs:
         with:
           subject-path: ${{ steps.pkg.outputs.file }}
 
+  # Xcode on macos-15-intel natively cross-compiles iphoneos (arm64) without hitting
+  # GitHub's macos-latest ARM64 runner-acquisition timeouts.
   release-ios:
     if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.targets == 'all' || github.event.inputs.targets == 'phone'))
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 40
     permissions:
       contents: write

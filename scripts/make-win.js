@@ -9,22 +9,21 @@ const path = require('path');
 
 const root = path.join(__dirname, '..');
 
-// Prefer npmmirror when GitHub is unreachable; override with env if already set.
-if (!process.env.ELECTRON_MIRROR) {
-  process.env.ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/';
-}
-if (!process.env.ELECTRON_CUSTOM_DIR) {
-  // Keep default cache layout under Electron's cache
-}
-if (!process.env.ELECTRON_BUILDER_BINARIES_MIRROR) {
-  process.env.ELECTRON_BUILDER_BINARIES_MIRROR =
-    'https://npmmirror.com/mirrors/electron-builder-binaries/';
+// Locally prefer npmmirror when GitHub is slow/blocked; in CI (US runners) use official GitHub Releases.
+if (!process.env.CI) {
+  if (!process.env.ELECTRON_MIRROR) {
+    process.env.ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/';
+  }
+  if (!process.env.ELECTRON_BUILDER_BINARIES_MIRROR) {
+    process.env.ELECTRON_BUILDER_BINARIES_MIRROR =
+      'https://npmmirror.com/mirrors/electron-builder-binaries/';
+  }
 }
 
-console.log('[make-win] ELECTRON_MIRROR=', process.env.ELECTRON_MIRROR);
+console.log('[make-win] ELECTRON_MIRROR=', process.env.ELECTRON_MIRROR || '(default)');
 console.log(
   '[make-win] ELECTRON_BUILDER_BINARIES_MIRROR=',
-  process.env.ELECTRON_BUILDER_BINARIES_MIRROR,
+  process.env.ELECTRON_BUILDER_BINARIES_MIRROR || '(default)',
 );
 
 // GitHub Actions injects secrets as "" when unset. electron-builder then treats

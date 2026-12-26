@@ -91,7 +91,7 @@ The APK is `app/build/outputs/apk/debug/`. It does not include Electron or the d
 
 ### iOS
 
-Xcode only runs on a Mac. GitHub’s `macos-latest` runner (job **ios-ipa**) builds a device IPA and uploads it next to the APK. It is not attached to a GitHub Release.
+Xcode only runs on a Mac. GitHub’s `macos-15-intel` runner (job **ios-ipa**) builds a device IPA and uploads it next to the APK. It is not attached to a GitHub Release.
 
 Locally on a Mac: run `bash apps/mobile/scripts/prepare-ios-speech.sh` once, then open `apps/mobile/ios/App/App.xcodeproj` (no CocoaPods). URL scheme `phevere`. Share extension `com.phevere.app.share`.
 

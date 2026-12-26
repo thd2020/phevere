@@ -1,5 +1,7 @@
 # Publishing a GitHub release
 
+2026-12-26: CI and release workflows now run both macOS DMGs (x64 and arm64) and the iOS IPA on `macos-15-intel` (avoiding `macos-latest` ARM64 runner-acquisition timeouts), and GitHub Actions fetches npm and Electron from official endpoints instead of China mirrors. You can also retry only macOS DMGs onto an existing tag with `targets=macos`.
+
 2026-12-26: Starting with `4.4.0`, every release must include written release notes at `docs/release-notes/vx.y.z.md`. `.github/workflows/tag-release.yml` checks that the file exists alongside the `CHANGELOG.md` section before tagging, and `.github/workflows/release.yml` publishes it directly as the GitHub Release body.
 
 2026-11-05: The Android job also uploads `Phevere-x.y.z-android.apk.sha256` beside the APK, in the same sha256sum format. The phone's updater uses it the same way when the API is rate-limited, and a `targets=android` retry replaces it with the APK.
@@ -42,7 +44,7 @@ git tag -a v1.2.3 -m "Release v1.2.3"
 git push origin v1.2.3
 ```
 
-Watch **Actions → release**. That workflow makes **four** desktop artifacts onto one tag: Windows **x64** (`windows-latest`) and **ARM64** (`windows-11-arm`) Setup.exe, plus macOS **Intel** (`macos-15-intel`) and **Apple Silicon** (`macos-latest`) DMGs, and the OCR pack from the x64 job. Each file is uploaded and attested. No Environment approval gate. Windows Setup is unsigned unless repo secrets `CSC_LINK` + `CSC_KEY_PASSWORD` are set (OV/EV PFX). Mac DMGs are unsigned (Gatekeeper). Blank Windows secrets are stripped in `scripts/make-win.js` so electron-builder does not treat `""` as a cert path. Verify:
+Watch **Actions → release**. That workflow makes **four** desktop artifacts onto one tag: Windows **x64** (`windows-2022`) and **ARM64** (`windows-11-arm`) Setup.exe, plus macOS **Intel** and **Apple Silicon** DMGs (both built on `macos-15-intel`), and the OCR pack from the x64 job. Each file is uploaded and attested. No Environment approval gate. Windows Setup is unsigned unless repo secrets `CSC_LINK` + `CSC_KEY_PASSWORD` are set (OV/EV PFX). Mac DMGs are unsigned (Gatekeeper). Blank Windows secrets are stripped in `scripts/make-win.js` so electron-builder does not treat `""` as a cert path. Verify:
 
 ```powershell
 gh attestation verify out/make/nsis/x64/Phevere-Setup-1.2.3-x64.exe -R thd2020/phevere
@@ -68,7 +70,7 @@ If `github.com` times out while packaging, `make:win` already uses npmmirror. Gh
 Get-FileHash -Algorithm SHA256 "out\make\nsis\x64\Phevere-Setup-*-x64.exe"
 ```
 
-The workflow owns the Windows Setup and macOS DMG assets. The same tag also gets the Android APK and unsigned iOS IPA; the phone version comes from `apps/mobile/package.json`. To replace files on an existing tag from current `main`, run Actions → release with `attach_tag` and `targets` set to all, desktop, or phone. Use `windows-x64` or `windows-arm64` to retry only that installer, or `linux` for only the Linux packages. The workflow replaces same-named files after their checks pass and keeps the git tag in place. Windows and macOS jobs share `scripts/gh-delete-release-asset.ps1`. If the tag exists without a GitHub Release, dispatch creates the Release.
+The workflow owns the Windows Setup and macOS DMG assets. The same tag also gets the Android APK and unsigned iOS IPA; the phone version comes from `apps/mobile/package.json`. To replace files on an existing tag from current `main`, run Actions → release with `attach_tag` and `targets` set to all, desktop, or phone. Use `windows-x64`, `windows-arm64`, `macos`, or `linux` to retry only that platform. The workflow replaces same-named files after their checks pass and keeps the git tag in place. Windows and macOS jobs share `scripts/gh-delete-release-asset.ps1`. If the tag exists without a GitHub Release, dispatch creates the Release.
 
 ## Notes template (if you write notes by hand)
 

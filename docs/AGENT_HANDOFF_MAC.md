@@ -124,7 +124,7 @@ Windows `node-gyp rebuild` was verified after the gyp split (UIA `.node` still b
 6. Hover lookup / Read this window need Screen Recording; Now playing needs Music or Spotify.
 7. Fix compile errors, coordinate bugs, and apps that never fire `AXSelectedText` (mouse-up path should still read focused element). Keep debounce/input-gate behavior aligned with Windows unless the user wants a Mac-specific cancel-on-click-away.
 
-Intel vs Apple Silicon: CI packages both (`macos-15-intel` + `macos-latest`). Prefer the Electron arch matching the machine.
+Intel vs Apple Silicon: CI packages both on `macos-15-intel` (cross-compiling `arm64`). Prefer the Electron arch matching the machine.
 
 ---
 
