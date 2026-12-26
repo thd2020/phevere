@@ -727,6 +727,54 @@ configureCore({ ...coreConfig, lookupCache: { get: () => null, set: () => {} } }
     assert.ok(!(maisonRes.languages || []).some((l) => l.code === 'en'), 'maison does not add spurious English badge');
   }
 
+  // A misspelled word must return "Did you mean …" promptly with pendingDefinitions=false even when
+  // Kaikki and Wiktionary opensearch stall for seconds (never freeze behind a loading spinner).
+  {
+    const slowMissRoutes = {
+      json: [
+        [(u) => u.hostname === 'api.datamuse.com' && u.pathname === '/sug', () => [{ word: 'bipartisan' }, { word: 'bipartizan' }]],
+        [
+          (u) => u.hostname === 'en.wiktionary.org' && u.pathname === '/w/api.php' && u.searchParams.get('action') === 'opensearch',
+          async () => {
+            await sleep(2500);
+            return ['bipartizann', ['bipartisan'], [''], ['']];
+          },
+        ],
+        [(u) => u.hostname === 'translate.googleapis.com', () => [[['bipartizann', 'bipartizann', null, null, 1]], null, 'en']],
+      ],
+      text: [
+        [
+          (u) => u.hostname === 'kaikki.org',
+          async () => {
+            await sleep(4000);
+            throw notFound();
+          },
+        ],
+      ],
+    };
+    configureCore({
+      ...coreConfig,
+      http: {
+        requestJson: async (url) => {
+          for (const [test, answer] of slowMissRoutes.json) if (test(new URL(url))) return answer(new URL(url));
+          throw notFound();
+        },
+        requestText: async (url) => {
+          for (const [test, answer] of slowMissRoutes.text) if (test(new URL(url))) return { ok: true, status: 200, text: await answer(new URL(url)) };
+          return { ok: false, status: 404, text: '' };
+        },
+        requestBytes: async () => ({ ok: false, status: 404, bytes: new Uint8Array(), contentType: '' }),
+      },
+      lookupCache: { get: () => null, set: () => {} },
+    });
+    const t0 = Date.now();
+    const missRes = await new DictionaryService().lookup('bipartizann', 'zh');
+    const elapsed = Date.now() - t0;
+    assert.equal(missRes.metadata.pendingDefinitions, false, 'not-found result clears pendingDefinitions immediately');
+    assert.equal(missRes.metadata.suggestions[0], 'bipartisan', 'returns closest spelling suggestion');
+    assert.ok(elapsed < 1500, `misspelled word must not block on slow Kaikki/opensearch (${elapsed}ms)`);
+  }
+
   // Built-in offline Easter egg for "phevere" regardless of letter case.
   configureCore({
     ...coreConfig,

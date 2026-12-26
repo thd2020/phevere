@@ -1300,13 +1300,21 @@ export class DictionaryService extends BaseService {
         return null;
       }
       // The last result waits for the page only when Wiktionary has not ruled the word out.
+      // When no dictionary found any definitions at all, do not block "Did you mean …" on an
+      // unsettled Kaikki check (keep instant redirects if Kaikki already answered or is very fast).
       const unruled = !wiktionarySenses(r).length;
+      const hasDefs = this.hasRealDefinitions(r);
       const datamuseForm =
         unruled &&
         !!r.metadata?.datamuseHeadword &&
         isRegularInflection(r.word, r.metadata.datamuseHeadword) &&
         !(r.definitions || []).some((d) => d?.ownSense);
-      if (!mayBeFormOf(r) && !earlyAnswer?.lemma && !datamuseForm && !(final && early && unruled)) return null;
+      if (
+        !mayBeFormOf(r) &&
+        !earlyAnswer?.lemma &&
+        !datamuseForm &&
+        !(final && early && unruled && (hasDefs || (!earlyFailed && Date.now() - started < 300)))
+      ) return null;
       const decision = this.decideForm(r, hasLocal(r) ? earlyForLocal : early);
       if (!early) this.noteFormDecision(decisionKey, decision.then((d) => d.lemma));
       const promise = decision.then(({ lemma, sure }) => {
@@ -1490,6 +1498,12 @@ export class DictionaryService extends BaseService {
       return surfaceHit;
     }
 
+    // Start spelling suggestions in parallel as soon as the surface form misses so lemma/diacritic
+    // fallbacks do not serialize on top of Datamuse/Wiktionary opensearch.
+    const suggestionsPromise = connectionSilent()
+      ? Promise.resolve([] as string[])
+      : this.fetchSpellingSuggestions(query.trimmed).catch((): string[] => []);
+
     const lemmaHit = await this.lookupCandidateList(
       lemma,
       query,
@@ -1540,7 +1554,7 @@ export class DictionaryService extends BaseService {
     };
 
     // Nothing answers while the connection is silent (net.ts), so suggestions are not waited for.
-    const found = connectionSilent() ? [] : await this.fetchSpellingSuggestions(query.trimmed).catch((): string[] => []);
+    const found = await suggestionsPromise;
     // A word with no entry is not swapped for a guess ("coverness" for governess): the page
     // says "Did you mean …?" with the closest spelling first, as Oxford and Merriam-Webster do.
     // Misspellings Wiktionary records ("idiosyncracy") still open their word (misspellingTarget).
@@ -1551,6 +1565,9 @@ export class DictionaryService extends BaseService {
       queryKind: query.kind,
       originalSelection: query.raw,
       matchedQuery: null,
+      // Clear pendingDefinitions so the popup renders "Did you mean …" immediately instead of
+      // holding a loading spinner while slow post-miss fallbacks (e.g. Kaikki) time out.
+      pendingDefinitions: false,
       suggestions: suggestions.length > 0 ? suggestions : undefined
     };
     fallback.metadata = { ...(fallback.metadata || {}), ...noEntry };
@@ -2577,12 +2594,15 @@ export class DictionaryService extends BaseService {
     // What the dictionaries the first paint waits for have brought so far (anySenses below).
     const primaryResults: any[] = [];
     let remainingPrimary = primaryPromises.length;
+    let remainingRealPrimary = primaryPromises.filter((p) => this.primaryHosts.get(p) !== '').length;
     let onAllPrimariesSettled: (() => void) | null = null;
     for (const p of primaryPromises) {
+      const isReal = this.primaryHosts.get(p) !== '';
       void p
         .then((v) => primaryResults.push(v))
         .finally(() => {
           remainingPrimary -= 1;
+          if (isReal) remainingRealPrimary -= 1;
           if (remainingPrimary === 0) onAllPrimariesSettled?.();
         });
     }
@@ -2605,11 +2625,13 @@ export class DictionaryService extends BaseService {
     const anySenses = () =>
       definitions.length > 0 ||
       primaryResults.some((v: any) => v && !v.error && ((v.data?.definitions?.length || 0) > 0 || (v.type === 'offlineFallback' && v.data?.length > 0)));
-    if (!hasLocal && primaryPromises.length && !anySenses() && !connectionSilent()) {
+    if (!hasLocal && remainingRealPrimary > 0 && !anySenses() && !connectionSilent()) {
       // It ends at once when the connection turns out to be silent: nothing it waits for is coming.
       await this.waitForFirstPaint(primaryPromises, primaryPromises, 0, () => (connectionSilent() ? 0 : budgetMs(CORE_WAIT_WITHOUT_LOCAL_MS, [FREE_DICTIONARY, WIKTIONARY], 2)));
     }
-    if (frequencyReady) await withTimeout(frequencyReady, 1200, 'sense-frequency').catch((): undefined => undefined);
+    if (frequencyReady && anySenses()) {
+      await withTimeout(frequencyReady, 1200, 'sense-frequency').catch((): undefined => undefined);
+    }
 
     const absorbed = new Set<unknown>();
 
@@ -4677,21 +4699,48 @@ export class DictionaryService extends BaseService {
     if (!term || term.length > 40) return [];
     const encoded = encodeURIComponent(term);
 
-    const [datamuse, wiktionary] = await Promise.all([
-      this.withTimeout(
-        this.request<any[]>(`https://api.datamuse.com/sug?s=${encoded}&max=6`).catch((): any[] => []),
-        2000,
-        [] as any[]
-      ),
-      this.withTimeout(
-        this.request<any[]>(
-          `https://en.wiktionary.org/w/api.php?action=opensearch&format=json&limit=6&search=${encoded}`,
-          { headers: { 'User-Agent': DictionaryService.WIKIMEDIA_USER_AGENT } }
-        ).catch((): any[] => []),
-        2000,
-        [] as any[]
-      )
-    ]);
+    const dmP = this.withTimeout(
+      this.request<any[]>(`https://api.datamuse.com/sug?s=${encoded}&max=6`).catch((): any[] => []),
+      2000,
+      [] as any[],
+    );
+    const wkP = this.withTimeout(
+      this.request<any[]>(
+        `https://en.wiktionary.org/w/api.php?action=opensearch&format=json&limit=6&search=${encoded}`,
+        { headers: { 'User-Agent': DictionaryService.WIKIMEDIA_USER_AGENT } },
+      ).catch((): any[] => []),
+      2000,
+      [] as any[],
+    );
+
+    // Once either endpoint returns suggestions, give the other a short 250ms grace window
+    // instead of holding "Did you mean …" for the full 2s timeout of a slow straggler.
+    let datamuse: any[] = [];
+    let wiktionary: any[] = [];
+    await new Promise<void>((resolve) => {
+      let remaining = 2;
+      let grace: ReturnType<typeof setTimeout> | null = null;
+      const done = () => {
+        if (grace) {
+          clearTimeout(grace);
+          grace = null;
+        }
+        resolve();
+      };
+      const onHit = (nonEmpty: boolean) => {
+        remaining -= 1;
+        if (remaining <= 0) return done();
+        if (nonEmpty && !grace) grace = setTimeout(done, 250);
+      };
+      void dmP.then((r) => {
+        datamuse = Array.isArray(r) ? r : [];
+        onHit(datamuse.length > 0);
+      });
+      void wkP.then((r) => {
+        wiktionary = Array.isArray(r) ? r : [];
+        onHit(Array.isArray(wiktionary[1]) && wiktionary[1].length > 0);
+      });
+    });
 
     const out: string[] = [];
     const seen = new Set<string>([term.toLocaleLowerCase()]);
