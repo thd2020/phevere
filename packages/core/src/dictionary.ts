@@ -3907,8 +3907,8 @@ export class DictionaryService extends BaseService {
           const ety = etymology || (wikitext ? this.extractEtymologyFromWikitext(wikitext, shownKey) : undefined);
           const wtIpa = wikitext ? extractIpaFromWikitext(wikitext, shownKey, shownLangName) : [];
           const pronunciations = mergePronunciations(
-            wtIpa,
             extraProns,
+            wtIpa,
             pronunciation && !/US\s|UK\s/.test(pronunciation)
               ? [{ ipa: pronunciation, accent: 'other', source: 'Wiktionary' }]
               : undefined,
@@ -3964,12 +3964,12 @@ export class DictionaryService extends BaseService {
         const fetchExtraNonEnglishPron = async (wtRes: { text: string; timedOut: boolean }): Promise<Pronunciation[]> => {
           if (shownKey === 'en' || !wtRes.text) return [];
           const direct = extractIpaFromWikitext(wtRes.text, shownKey, shownLangName);
-          if (direct.some((p) => p.ipa)) return [];
           const tpl = extractPronTemplateFromWikitext(wtRes.text, shownKey, shownLangName);
           if (tpl) {
             const expanded = await this.expandWiktionaryPronTemplate(wikiPageTitle, shownKey, tpl).catch(() => [] as Pronunciation[]);
             if (expanded.some((p) => p.ipa)) return expanded;
           }
+          if (direct.some((p) => p.ipa)) return [];
           return this.fetchNativeWiktionaryPron(wikiPageTitle, shownKey).catch(() => [] as Pronunciation[]);
         };
 
@@ -3990,7 +3990,8 @@ export class DictionaryService extends BaseService {
         ]);
         if (settledWt) {
           const direct = settledWt.text ? extractIpaFromWikitext(settledWt.text, shownKey, shownLangName) : [];
-          const needsNonEnExtra = shownKey !== 'en' && !direct.some((p) => p.ipa) && !!settledWt.text;
+          const hasPronTpl = shownKey !== 'en' && !!settledWt.text && !!extractPronTemplateFromWikitext(settledWt.text, shownKey, shownLangName);
+          const needsNonEnExtra = shownKey !== 'en' && !!settledWt.text && (hasPronTpl || !direct.some((p) => p.ipa));
           if (needsNonEnExtra) {
             // Give fast template expansion / native Wiktionary check a short budget; if slower, paint now & enrich in background.
             const extraPromise = fetchExtraNonEnglishPron(settledWt);
