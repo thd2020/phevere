@@ -94,9 +94,13 @@ export function isCorruptedVocabDefinition(entry: {
  */
 export function lookupSettled(result: DictionaryResult | null | undefined): boolean {
   const usable = (result?.definitions || []).some((d) => d.source !== 'Fallback' && d.source !== 'Timeout' && String(d.meaning || '').trim());
-  const meta = (result?.metadata || {}) as { sourceStatus?: Record<string, string>; expectedSources?: string[] };
+  const meta = (result?.metadata || {}) as {
+    sourceStatus?: Record<string, string>;
+    expectedSources?: string[];
+    pendingSenseNotes?: boolean;
+  };
   const status = meta.sourceStatus;
-  if (!usable || !status || typeof status !== 'object') return false;
+  if (!usable || !status || typeof status !== 'object' || meta.pendingSenseNotes) return false;
   const expected = (meta.expectedSources || []).filter((k) => k && !AUXILIARY_STATUS_KEYS.test(k));
   if (expected.length) {
     return expected.every((k) => !!status[k] && status[k] !== 'fail');

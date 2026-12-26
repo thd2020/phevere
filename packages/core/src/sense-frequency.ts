@@ -279,9 +279,81 @@ export function senseStatusTier(def: MergeableDefinition, headword = ''): number
   return tier;
 }
 
+/** Generic filler words stripped when checking whether a sense circularly defines the word via itself. */
+const CIRCULAR_FILLERS = new Set(
+  ('a an the of or and to in on at by for with from as into onto that this those these one ones ' +
+    'some something someone person thing be is are was were being been have has had having ' +
+    'do does did make made making mark marked marking form forming cause causing apply applying ' +
+    'furnish furnishing provide providing equip equipping give giving add adding put putting use using ' +
+    'relating pertaining belonging characterized consisting like such about through over under').split(' '),
+);
+
+/**
+ * Whether a sense circularly defines the word purely in terms of itself — e.g.
+ * "(transitive) To mark something with a monogram.", "To form or cause to form a helix.",
+ * "Of or relating to ascetics." Such a sense cannot introduce the word ahead of its main meaning.
+ */
+function isCircularSense(def: MergeableDefinition, headword: string): boolean {
+  const hw = String(headword || '').trim().toLowerCase();
+  if (!hw || hw.length < 3 || !/^[a-z'-]+$/.test(hw)) return false;
+  const plain = plainGloss(def?.meaning || '').replace(/^\s*(?:\([^()]*\)\s*)+/, '').trim();
+  if (!plain) return false;
+  const stem = hw.length > 4 && hw.endsWith('e') ? hw.slice(0, -1) : hw;
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hwRe = new RegExp(`\\b(?:${esc(hw)}(?:s|es|ed|ing|'s)?|${esc(stem)}(?:s|es|ed|ing|ic|ics)?)\\b`, 'gi');
+  if (!hwRe.test(plain)) return false;
+  const rest = plain
+    .replace(hwRe, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z\s]/gi, ' ')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !CIRCULAR_FILLERS.has(w));
+  return rest.length <= 1;
+}
+
 function isDanglingSense(def: MergeableDefinition): boolean {
   const plain = plainGloss(def?.meaning || '');
   return !!plain && DANGLING_SENSE_RE.test(plain);
+}
+
+/**
+ * Compute per-sense dangling flags for a POS group, keeping colon-heading parents
+ * ("One of the symbols used in either the I Ching divination...:") bundled with their
+ * immediate semicolon/lowercase child sub-senses ("the unbroken line ⚊ for Heaven;") so
+ * child fragments never detach and jump to position #2 right under the main sense.
+ */
+function computeDanglingFlags<T extends MergeableDefinition>(members: T[]): boolean[] {
+  const flags = members.map((m) => isDanglingSense(m));
+  let inColonChildren = false;
+  let seenSemicolonChild = false;
+  for (let i = 0; i < members.length; i++) {
+    const plain = plainGloss(members[i]?.meaning || '');
+    if (/:\s*$/.test(plain)) {
+      flags[i] = true;
+      inColonChildren = true;
+      seenSemicolonChild = false;
+      continue;
+    }
+    if (inColonChildren) {
+      const endsSemi = /;\s*$/.test(plain);
+      const startsLower = /^[a-z]/.test(plain);
+      if (endsSemi) {
+        flags[i] = true;
+        seenSemicolonChild = true;
+      } else if (startsLower || seenSemicolonChild) {
+        // Either a lowercase continuation or the final period-terminated item closing a `;` list
+        // (Wiktionary often capitalizes "The twice-broken line..." after ";"-ended siblings).
+        flags[i] = true;
+        inColonChildren = false;
+        seenSemicolonChild = false;
+      } else {
+        inColonChildren = false;
+        seenSemicolonChild = false;
+      }
+    }
+  }
+  return flags;
 }
 
 function isModalVerbSense(def: MergeableDefinition): boolean {
@@ -607,10 +679,17 @@ function alignGroup(defs: MergeableDefinition[], senses: WordNetSense[], skip: S
     }
     if (top < MIN_COVERAGE) return -1;
     let best = -1;
+    let tiedTopZero = 0;
     for (let i = 0; i < senses.length; i += 1) {
       if (blocked?.has(i) || !validAt(row, i)) continue;
       if (row.coverage[i] < top * NEAR_TIE) continue;
+      if (senses[i].count === 0 && row.coverage[i] >= top * 0.99) tiedTopZero += 1;
       if (best < 0 || senses[i].count > senses[best].count) best = i;
+    }
+    // A single-token match that ties identically across multiple zero-count synsets
+    // cannot distinguish which synset it belongs to; do not falsely assign it rank #1.
+    if (best >= 0 && senses[best].count === 0 && row.matches[best] === 1 && tiedTopZero >= 2) {
+      return -1;
     }
     return best;
   };
@@ -698,37 +777,57 @@ export function alignToWordNet(
 
 /* ------------------------------------------- Layer 4: Cross-Source Consensus */
 
+/** Collapse Wiktionary and its mirrors (Free Dictionary API, Datamuse, Kaikki) into one source family. */
+function sourceFamily(name: string): string {
+  const s = String(name || '').trim().toLowerCase();
+  if (!s) return '';
+  if (/wiktionary|free dictionary|datamuse|kaikki/.test(s)) return 'wiktionary-family';
+  if (/webster|gcide/.test(s)) return 'webster-1913';
+  if (/wordnet/.test(s)) return 'wordnet';
+  if (/oxford/.test(s)) return 'oxford';
+  if (/collins/.test(s)) return 'collins';
+  if (/wordsapi/.test(s)) return 'wordsapi';
+  return s;
+}
+
 function sourceConsensusScore(def: MergeableDefinition): number {
   const list = def.sources && def.sources.length ? def.sources : def.source ? [def.source] : [];
-  const distinct = new Set(list.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean));
+  const distinct = new Set(list.map(sourceFamily).filter(Boolean));
   if (distinct.size >= 2) return 2;
   const sole = [...distinct][0] || '';
-  if (sole.includes('webster') || sole.includes('gcide')) return 0;
+  if (sole === 'webster-1913') return 0;
   return 1;
 }
 
 function hasTierInversion<T extends MergeableDefinition>(defs: T[], headword = '', checkDangling = true): boolean {
-  const posKeys = new Map<string, Array<{ tier: number; dangling: boolean }>>();
+  const posGroups = new Map<string, T[]>();
   for (const d of defs) {
     const pos = canonicalPos(d.partOfSpeech);
-    const tier = senseStatusTier(d, headword);
-    const dangling = checkDangling && isDanglingSense(d);
-    let arr = posKeys.get(pos);
-    if (!arr) posKeys.set(pos, (arr = []));
-    // Within a POS, a higher-tier sense or (for English) a dangling sub-heading/back-reference preceding a better sense.
-    if (arr.length) {
-      const prev = arr[arr.length - 1];
-      if (prev.tier > tier) return true;
-      if (checkDangling && prev.tier === tier && prev.dangling && !dangling) return true;
-    }
-    arr.push({ tier, dangling });
+    let arr = posGroups.get(pos);
+    if (!arr) posGroups.set(pos, (arr = []));
+    arr.push(d);
   }
-  // Across POSes, a demoted POS preceding a live POS with lower best tier.
   let maxBest = 0;
-  for (const arr of posKeys.values()) {
-    const best = Math.min(...arr.map((x) => x.tier));
+  let seenAllCircular = false;
+  for (const members of posGroups.values()) {
+    const tiers = members.map((m) => senseStatusTier(m, headword));
+    const dangling = checkDangling ? computeDanglingFlags(members) : members.map(() => false);
+    const circular = checkDangling ? members.map((m) => isCircularSense(m, headword)) : members.map(() => false);
+    for (let i = 1; i < members.length; i++) {
+      if (tiers[i - 1] > tiers[i]) return true;
+      if (checkDangling && tiers[i - 1] === tiers[i]) {
+        if (dangling[i - 1] && !dangling[i]) return true;
+        if (!dangling[i - 1] && !dangling[i] && circular[i - 1] && !circular[i]) return true;
+      }
+    }
+    const best = Math.min(...tiers);
     if (best < maxBest) return true;
     if (best > maxBest) maxBest = best;
+    if (checkDangling) {
+      const allCirc = members.every((_m, i) => tiers[i] > 0 || circular[i]);
+      if (best === 0 && !allCirc && seenAllCircular) return true;
+      if (best === 0 && allCirc) seenAllCircular = true;
+    }
   }
   return false;
 }
@@ -797,6 +896,7 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
     members: T[];
     deadTier: number;
     bestTier: number;
+    allCircular: boolean;
     modalLead: boolean;
     closedClass: boolean;
     interjection: boolean;
@@ -815,9 +915,11 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
   for (const [pos, rawMembers] of groups) {
     const members = rawMembers.slice();
     const tiers = members.map((m) => senseStatusTier(m, headword));
-    const danglingFlags = statusOnly ? members.map(() => false) : members.map((m) => isDanglingSense(m));
+    const danglingFlags = statusOnly ? members.map(() => false) : computeDanglingFlags(members);
+    const circularFlags = statusOnly ? members.map(() => false) : members.map((m) => isCircularSense(m, headword));
     const bestTier = Math.min(...tiers);
     const deadTier = bestTier >= 2 ? bestTier : 0;
+    const allCircular = !statusOnly && bestTier === 0 && members.every((_m, i) => tiers[i] > 0 || circularFlags[i]);
     const wn = statusOnly ? undefined : WN_POS[pos];
     const wnSenses = wn && wnHit ? wnHit.entry[wn] || [] : [];
 
@@ -845,6 +947,7 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
         i,
         tier: tiers[i],
         dangling: danglingFlags[i],
+        circular: circularFlags[i],
         sBand,
         wnRank,
         hintRank,
@@ -852,33 +955,38 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
       };
     });
 
-    // Only use zero-SemCor WordNet lexicographer sense numbers offline (no Datamuse hints)
-    // AND when every standalone Tier-0 sense in this POS aligned to WordNet, so an unaligned
-    // modern sense is never buried behind an arbitrary 0-count WordNet sense.
-    const tier0Standalone = scored.filter((s) => s.tier === 0 && !s.dangling);
+    // Offline WordNet sense-number ordering (when Datamuse hints are absent): activate whenever at
+    // least 2 Tier-0 standalone senses aligned to WordNet AND Wiktionary's own first non-circular
+    // Tier-0 sense is also WordNet-aligned (so a modern #1 neologism WordNet 3.1 lacks is never demoted,
+    // while niche appended Wiktionary senses like playboating on "helix" do not disable WordNet rank).
+    const tier0Standalone = scored.filter((s) => s.tier === 0 && !s.dangling && !s.circular);
     const anyHintMatched = scored.some((s) => s.hintRank < Number.POSITIVE_INFINITY);
+    const wnAlignedTier0 = tier0Standalone.filter((s) => s.wnRank < Number.POSITIVE_INFINITY);
     const useOfflineWnRank =
       !statusOnly &&
       !anyHintMatched &&
       tier0Standalone.length >= 2 &&
-      tier0Standalone.every((s) => s.wnRank < Number.POSITIVE_INFINITY);
+      wnAlignedTier0.length >= 2 &&
+      tier0Standalone[0].wnRank < Number.POSITIVE_INFINITY;
 
     scored.sort((a, b) => {
       // 1. Status/register/proper-noun tier (0 < 1 < 2 < 3) ALWAYS comes first.
       if (a.tier !== b.tier) return a.tier - b.tier;
-      // 2. Standalone senses precede dangling sub-headings / back-references within the same tier.
+      // 2. Standalone senses precede dangling sub-headings / bundled child fragments within the same tier.
       if (a.dangling !== b.dangling) return a.dangling ? 1 : -1;
+      // 3. Non-circular substantive senses introduce the POS ahead of circular self-referential glosses.
+      if (!statusOnly && a.circular !== b.circular) return a.circular ? 1 : -1;
       if (!statusOnly) {
-        // 3. Modern frequency-ranked hints (Datamuse) take precedence over 1961 SemCor when present.
+        // 4. Modern frequency-ranked hints (Datamuse) take precedence over 1961 SemCor when present.
         if (a.hintRank !== b.hintRank) return a.hintRank - b.hintRank;
-        // 4. Strong WordNet SemCor doubling band (count >= 4; noise counts 0–3 stay at 0).
+        // 5. Strong WordNet SemCor doubling band (count >= 4; noise counts 0–3 stay at 0).
         if (a.sBand !== b.sBand) return b.sBand - a.sBand;
-        // 5. Offline zero-SemCor WordNet sense-number tie-break only when every Tier-0 sense aligned.
+        // 6. Offline zero-SemCor WordNet curated sense-number order.
         if (useOfflineWnRank && a.sBand === 0 && a.wnRank !== b.wnRank) return a.wnRank - b.wnRank;
       }
-      // 6. Cross-source consensus within same tier and rank.
+      // 7. True independent cross-source consensus (Wiktionary/FreeDict/Datamuse count as one family).
       if (a.consensus !== b.consensus) return b.consensus - a.consensus;
-      // 7. Stable tie-break by original order.
+      // 8. Stable tie-break by original order.
       return a.i - b.i;
     });
 
@@ -913,6 +1021,7 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
       members: scored.map((s) => s.item),
       deadTier,
       bestTier,
+      allCircular,
       modalLead,
       closedClass: CLOSED_CLASS.has(pos),
       interjection: pos === 'interjection',
@@ -946,6 +1055,22 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
     // 2. Live Tier 0 POS beats Tier 1 slang/dated/dialect-only POS (e.g. "vice" noun > dated prep).
     if (a.bestTier !== b.bestTier) return a.bestTier - b.bestTier;
     if (!statusOnly) {
+      // 2b. A POS whose only live senses circularly depend on another POS (e.g. denominative verb
+      //     "To mark with a monogram" or "To form a helix") yields to a substantive non-circular POS
+      //     (open-class, or a leading closed-class/interjection) unless strong SemCor corpus evidence
+      //     proves the circular POS dominates.
+      if (a.allCircular !== b.allCircular) {
+        const circ = a.allCircular ? a : b;
+        const subst = a.allCircular ? b : a;
+        const substQualifies =
+          (!subst.interjection || interjLead(subst)) && (!subst.closedClass || closedLead(subst));
+        if (
+          substQualifies &&
+          (circ.wnStrongTotal < MIN_STRONG_SEMCOR || circ.wnStrongTotal <= subst.wnStrongTotal)
+        ) {
+          return a.allCircular ? 1 : -1;
+        }
+      }
       // 3. Modal auxiliary verbs ("can", "may", "might", "will", "must") lead noun homographs.
       if (a.modalLead !== b.modalLead) return a.modalLead ? -1 : 1;
       // 4. Primary closed-class function words and primary interjections stay first.
@@ -964,7 +1089,7 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
       // 8. Raw SemCor count tie-breaker when sense counts also tie (e.g. ephemeral adj 1 vs noun 0).
       if (a.wnStrongTotal !== b.wnStrongTotal) return b.wnStrongTotal - a.wnStrongTotal;
     }
-    // 8. Stable original POS order.
+    // 9. Stable original POS order.
     return a.origIndex - b.origIndex;
   });
 

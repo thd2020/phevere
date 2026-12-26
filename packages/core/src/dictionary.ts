@@ -1618,8 +1618,9 @@ export class DictionaryService extends BaseService {
     const sorted = sortDefinitionsByReadingOrder(
       mergeSimilarDefinitions(stripped) as Definition[],
     ) as Definition[];
+    const orderOpts = (extra.metadata as any)?.orderOpts || (base.metadata as any)?.orderOpts;
     const definitions = formOfSensesLast(
-      (extra.detectedLanguage || base.detectedLanguage) === 'en' ? orderSensesByFrequency(targetWord, sorted) : sorted,
+      (extra.detectedLanguage || base.detectedLanguage) === 'en' ? orderSensesByFrequency(targetWord, sorted, orderOpts) : sorted,
       isFormOfSense,
     );
     const pronunciations = tidyPronunciations(
@@ -2165,6 +2166,7 @@ export class DictionaryService extends BaseService {
     let pendingTranslation = true;
     // Only Free Dictionary and Wiktionary carry recordings; pendingPronunciation clears as soon as they settle.
     let pendingPronunciation = true;
+    let pendingSenseNotes = false;
     const pronPromises: Promise<any>[] = [];
 
     // For Chinese/Japanese/Korean or mixed CJK+ASCII, prioritize translation over dictionary lookup
@@ -2597,7 +2599,7 @@ export class DictionaryService extends BaseService {
       // It ends at once when the connection turns out to be silent: nothing it waits for is coming.
       await this.waitForFirstPaint(primaryPromises, primaryPromises, 0, () => (connectionSilent() ? 0 : budgetMs(CORE_WAIT_WITHOUT_LOCAL_MS, [FREE_DICTIONARY, WIKTIONARY], 2)));
     }
-    if (frequencyReady) await withTimeout(frequencyReady, 250, 'sense-frequency').catch((): undefined => undefined);
+    if (frequencyReady) await withTimeout(frequencyReady, 1200, 'sense-frequency').catch((): undefined => undefined);
 
     const absorbed = new Set<unknown>();
 
@@ -2632,6 +2634,7 @@ export class DictionaryService extends BaseService {
           pronunciation = formatPronunciationLine(pronunciations) || pronunciation || data?.pronunciation;
           break;
         case 'wiktionary':
+          pendingSenseNotes = Boolean(data?._wikitextPending);
           if (data?.pronunciations?.length) {
             pronunciations = mergePronunciations(pronunciations, data.pronunciations);
           }
@@ -2660,28 +2663,37 @@ export class DictionaryService extends BaseService {
           }
           pronunciation = formatPronunciationLine(pronunciations) || pronunciation || data?.pronunciation;
           break;
-        case 'datamuse':
+        case 'datamuse': {
           if (typeof data?.ipa === 'string') datamuseIpa = data.ipa;
-          if (typeof data?.defHeadword === 'string' && !datamuseHeadword) datamuseHeadword = data.defHeadword;
-          if (Array.isArray(data?.posOrder) && data.posOrder.length) datamusePos = data.posOrder;
-          if (Array.isArray(data?.rankedHints) && data.rankedHints.length) {
-            datamuseHints = data.rankedHints;
-          } else if (Array.isArray(data?.definitions) && data.definitions.length) {
-            // Backfill rankedHints from older cached Datamuse entries that predate the field.
-            datamuseHints = data.definitions
-              .filter((d: Definition) => !d.properNoun && d.meaning)
-              .map((d: Definition) => ({ partOfSpeech: d.partOfSpeech, meaning: d.meaning }));
-          }
-          if (data && (data.definitions.length > 0 || data.synonyms.length > 0)) {
-            if (data.definitions.length > 0) {
+          const dmDiffLemma =
+            typeof data?.defHeadword === 'string' &&
+            !!data.defHeadword.trim() &&
+            data.defHeadword.trim().toLocaleLowerCase() !== text.toLocaleLowerCase();
+          if (dmDiffLemma && !datamuseHeadword) datamuseHeadword = data.defHeadword;
+          if (!dmDiffLemma) {
+            if (Array.isArray(data?.posOrder) && data.posOrder.length) datamusePos = data.posOrder;
+            if (Array.isArray(data?.rankedHints) && data.rankedHints.length) {
+              datamuseHints = data.rankedHints;
+            } else if (Array.isArray(data?.definitions) && data.definitions.length) {
+              // Backfill rankedHints from older cached Datamuse entries that predate the field.
+              datamuseHints = data.definitions
+                .filter((d: Definition) => !d.properNoun && d.meaning)
+                .map((d: Definition) => ({ partOfSpeech: d.partOfSpeech, meaning: d.meaning }));
+            }
+            if (data && data.definitions?.length > 0) {
               definitions.push(
                 ...data.definitions.map((d: Definition, i: number) => ({ ...d, senseOrder: 6000 + i })),
               );
             }
-            if (data.synonyms.length > 0) synonyms.push(...data.synonyms);
+          }
+          if (data && data.synonyms?.length > 0) {
+            synonyms.push(...data.synonyms);
+          }
+          if (data && ((!dmDiffLemma && data.definitions?.length > 0) || data.synonyms?.length > 0)) {
             sources.push('Datamuse');
           }
           break;
+        }
         case 'cmu':
           if (typeof data === 'string') cmuIpa = data;
           break;
@@ -3013,6 +3025,10 @@ export class DictionaryService extends BaseService {
           sourceStatus: { ...sourceStatus },
           expectedSources: [...expectedSources],
           pendingDefinitions: remainingPrimary > 0 && mergedDefinitions.length === 0,
+          ...(pendingSenseNotes ? { pendingSenseNotes: true } : {}),
+          ...(englishEntry && (datamusePos.length || datamuseHints.length)
+            ? { orderOpts: { preferredPosOrder: datamusePos, rankedHints: datamuseHints } }
+            : {}),
           pendingEtymology,
           etymologyUnavailable: etymologyUnavailableSources,
           pendingTranslation,
@@ -3611,6 +3627,7 @@ export class DictionaryService extends BaseService {
       headGrammar?: Record<string, string[]>;
       languages?: EntryLanguage[];
       actualLanguage?: string;
+      capChecked?: boolean;
       _noCache?: boolean;
     }) => void,
   ): Promise<{
@@ -3624,6 +3641,7 @@ export class DictionaryService extends BaseService {
     actualLanguage?: string;
     capChecked?: boolean;
     _noCache?: boolean;
+    _wikitextPending?: boolean;
   }> {
     const term = language === 'en' ? foldLatinHeadword(text) : text.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     const fetchWikitext = (title: string): Promise<{ text: string; timedOut: boolean }> =>
@@ -3941,18 +3959,26 @@ export class DictionaryService extends BaseService {
         if (settledWt) {
           return buildWithWikitext(settledWt, false);
         }
-        if (onWikitextEnriched) {
-          void targetWtPromise
-            .then((lateWt) => {
-              if (!lateWt.text) return;
-              onWikitextEnriched(buildWithWikitext(lateWt, true));
-            })
-            .catch((): undefined => undefined);
-        }
         const restProns: Pronunciation[] | undefined =
           pronunciation && !/US\s|UK\s/.test(pronunciation)
             ? [{ ipa: pronunciation, accent: 'other', source: 'Wiktionary' }]
             : undefined;
+        if (onWikitextEnriched) {
+          void targetWtPromise
+            .then((lateWt) => {
+              onWikitextEnriched(lateWt.text ? buildWithWikitext(lateWt, true) : {
+                definitions,
+                pronunciation: formatPronunciationLine(restProns) || pronunciation,
+                pronunciations: restProns,
+                etymology,
+                languages,
+                actualLanguage: shownKey,
+                capChecked: true,
+                _noCache: true,
+              });
+            })
+            .catch((): undefined => undefined);
+        }
         return {
           definitions,
           pronunciation: formatPronunciationLine(restProns) || pronunciation,
@@ -3962,6 +3988,7 @@ export class DictionaryService extends BaseService {
           actualLanguage: shownKey,
           capChecked: true,
           _noCache: true,
+          ...(onWikitextEnriched ? { _wikitextPending: true } : {}),
         };
       } else {
         const pronunciations = await ipaPromise;

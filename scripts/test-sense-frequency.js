@@ -738,6 +738,41 @@ assert.strictEqual(sf.frequencyBand(106), 6);
     { statusOnly: true },
   );
   assert.match(deOut[0].meaning, /^Example/, 'statusOnly demotes obsolete senses on non-English entries');
+
+  // 7. Universal Lexicographic Dependency Rule: circular/denominative senses yield to substantive
+  //    senses both within a POS ("ascetic" adj) and across POSes ("monogram", "helix").
+  const monogramOut = sf.orderSensesByFrequency('monogram', [
+    { partOfSpeech: 'verb', meaning: '(transitive) To mark something with a monogram.', source: 'Wiktionary' },
+    { partOfSpeech: 'noun', meaning: 'One of the symbols used in either the I Ching divination or the Taixuanjing divination:', source: 'Wiktionary' },
+    { partOfSpeech: 'noun', meaning: 'The unbroken line ⚊ for Heaven;', source: 'Wiktionary' },
+    { partOfSpeech: 'noun', meaning: 'The once-broken line ⚋ for Earth;', source: 'Wiktionary' },
+    { partOfSpeech: 'noun', meaning: 'The twice-broken line 𝌀 for Man (only used in Taixuanjing divination).', source: 'Wiktionary' },
+    { partOfSpeech: 'noun', meaning: 'A design or motif composed of one or more letters, often intertwined, used as an identifying mark.', source: 'Wiktionary' },
+  ]);
+  assert.deepStrictEqual(posOrder(monogramOut), ['noun', 'verb'], 'monogram: substantive noun beats circular denominative verb');
+  assert.match(monogramOut[0].meaning, /^A design or motif/, 'monogram: primary noun sense leads ahead of colon parent and semicolon children');
+  assert.match(monogramOut[1].meaning, /^One of the symbols/, 'monogram: colon parent stays bundled ahead of its semicolon child fragments (including capitalized closing item)');
+
+  const asceticOut = sf.orderSensesByFrequency('ascetic', [
+    { partOfSpeech: 'adjective', meaning: 'Of or relating to ascetics.', source: 'Wiktionary' },
+    { partOfSpeech: 'adjective', meaning: 'Characterized by rigorous self-denial or self-discipline; austere.', source: 'Wiktionary' },
+  ]);
+  assert.match(asceticOut[0].meaning, /^Characterized by rigorous/, 'ascetic: substantive definition introduces POS ahead of circular "Of or relating to ascetics."');
+
+  // 8. Stale FreeDict+Wiktionary verbatim echo must NOT outrank refined modern Wiktionary primary sense.
+  const probationOut = sf.orderSensesByFrequency('probation', [
+    { partOfSpeech: 'noun', meaning: 'A period of time when a person occupies a position only conditionally and may be removed if certain conditions are not met.', source: 'Wiktionary', sources: ['Wiktionary'] },
+    { partOfSpeech: 'noun', meaning: 'The act of testing; proof.', source: 'Wiktionary · Free Dictionary API', sources: ['Wiktionary', 'Free Dictionary API'] },
+  ]);
+  assert.match(probationOut[0].meaning, /^A period of time/, 'Wiktionary-family mirror consensus must not promote stale minor sense above modern primary sense');
+
+  // 9. Offline partial WordNet sense-number ranking activates for helix even with unaligned niche senses.
+  const helixOffline = sf.orderSensesByFrequency('helix', [
+    { partOfSpeech: 'noun', meaning: 'A spiral or coiled structure; a continuous whorl.', source: 'Wiktionary' },
+    { partOfSpeech: 'noun', meaning: 'A curve on the surface of a cylinder or cone; the three-dimensional spiral curve seen in a screw.', source: 'Wiktionary' },
+    { partOfSpeech: 'noun', meaning: 'An upside down midair 360° spin in playboating.', source: 'Wiktionary' },
+  ]);
+  assert.match(helixOffline[0].meaning, /^A curve on the surface/, 'helix: WordNet synset #1 (3D curve) beats synset #2 (spiral whorl) even offline with unaligned playboating sense');
 }
 
 console.log('sense-frequency ok');
