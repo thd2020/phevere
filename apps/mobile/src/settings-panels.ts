@@ -256,13 +256,18 @@ function capturePanel(prefs: MobilePrefs, capture: CaptureInfo): string {
     capture.platform === 'android' && prefs.floatingStrip && !capture.canDrawOverlays
       ? navRowHtml({ label: t('mobile.capture.displayOverApps'), value: t('common.off'), attrs: 'data-act="overlay-perm"' })
       : '';
+  const remember = switchRowHtml({
+    label: t('desktop.settings.capture.rememberSources'),
+    on: prefs.rememberSources !== false,
+    attrs: 'data-act="remember-sources"',
+  });
   const scan = `<div class="sv-ledger">${navRowHtml({ icon: ICON.camera, label: t('mobile.capture.cameraOrPhoto'), attrs: 'data-act="ocr"' })}</div>`;
   const scanHead = `<header class="sv-head"><h3 class="sv-head__title">${tHtml('mobile.capture.scan')}</h3></header>`;
   const language = languageRowHtml(prefs.uiLanguage);
   if (capture.platform === 'android') {
     return `<div class="sv sv-page">
       ${language}
-      <div class="sv-ledger">${floating}${overlay}</div>
+      <div class="sv-ledger">${floating}${overlay}${remember}</div>
       ${selectionBarSection(capture)}
       ${scanHead}
       ${scan}

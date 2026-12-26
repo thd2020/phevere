@@ -15,7 +15,7 @@
  * and the Web Animations API plays the Invert with a spring. Only the cards near the screen
  * exist in the DOM, so a word book of thousands of words opens as fast as a list of ten.
  */
-import { entryReadings, vocabSenses } from './vocab-view';
+import { entryReadings, sourceFactHtml, sourceSentenceHtml, vocabSenses } from './vocab-view';
 import { clean, dayStart, DAY, esc, revealBelow, scrollerOf, visibleBand, type NotebookAnalysis, type NotebookEntry } from './notebook-shared';
 import { onDoubleShake } from './shake';
 import { vocabLookupLang } from './vocab-lang';
@@ -248,6 +248,8 @@ function cardHtml(e: NotebookEntry, a: NotebookAnalysis, open: boolean, pile: st
       <div class="nbv-card__face nbv-card__back"${flip}>
         <h3 class="nbv-card__word">${esc(lemma)}</h3>
         ${senses.length ? `<ol>${senses.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : `<p>${tHtml('notebook.list.noDefinition')}</p>`}
+        ${sourceSentenceHtml(e.context, lemma)}
+        ${sourceFactHtml(e.context) ? `<p class="nbv-card__src">${sourceFactHtml(e.context)}</p>` : ''}
         <button type="button" class="nbv-card__look" ${look} tabindex="${open ? 0 : -1}">${LOOK_ICON}<span>${tHtml('common.lookup')}</span></button>
       </div>
     </div>

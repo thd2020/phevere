@@ -19,7 +19,7 @@ public class ProcessTextActivity extends Activity {
       LsposedPrefs.offerScope(this, launchingPackage());
     }
     if (!text.isEmpty()) {
-      SourceHint.set(text, source());
+      SourceHint.set(text, source(text));
       // The LSPosed module passes where the selection is; otherwise use what is known.
       openPopup(this, text, SelectionAnchor.from(getIntent()));
       overridePendingTransition(0, 0);
@@ -28,30 +28,45 @@ public class ProcessTextActivity extends Activity {
   }
 
   /**
-   * Where the selection was: the launching app's name and package always, and the page title or URL the
-   * LSPosed module read in that app. Null for a lookup from inside Phevere.
+   * Where the selection was: the launching app's name and package (falling back to LSPosed extras
+   * when getReferrer() is null), plus page title, URL, and surrounding sentence when available.
+   * Null for a lookup from inside Phevere.
    */
-  private org.json.JSONObject source() {
+  private org.json.JSONObject source(String lookupText) {
     android.content.Intent in = getIntent();
     String pkg = launchingPackage();
-    if (pkg == null || getPackageName().equals(pkg)) return null;
+    if ((pkg == null || pkg.isEmpty()) && in != null) {
+      pkg = in.getStringExtra(SelectionBar.EXTRA_SOURCE_PKG);
+    }
+    if (getPackageName().equals(pkg)) return null;
     String app = in != null ? in.getStringExtra(SelectionBar.EXTRA_SOURCE_APP) : null;
-    if (app == null || app.trim().isEmpty()) {
+    if ((app == null || app.trim().isEmpty()) && pkg != null && !pkg.isEmpty()) {
       try {
-        // An app that starts one of our activities is visible to us without a <queries> entry.
         android.content.pm.PackageManager pm = getPackageManager();
         app = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
       } catch (Exception e) {
         app = pkg;
       }
     }
+    if (app == null || app.trim().isEmpty()) return null;
     try {
-      // The package name finds the app's icon for Words, Sources.
-      org.json.JSONObject out = new org.json.JSONObject().put("app", app.trim()).put("appId", pkg);
+      org.json.JSONObject out = new org.json.JSONObject().put("app", app.trim());
+      if (pkg != null && !pkg.isEmpty()) out.put("appId", pkg);
       String title = in != null ? in.getStringExtra(SelectionBar.EXTRA_SOURCE_TITLE) : null;
       String url = in != null ? in.getStringExtra(SelectionBar.EXTRA_SOURCE_URL) : null;
+      String sentence = in != null ? in.getStringExtra(SelectionBar.EXTRA_SOURCE_SENTENCE) : null;
+      if (sentence == null || sentence.trim().isEmpty()) {
+        sentence = SelectionAccessibilityService.recentParagraphFor(lookupText);
+      }
       if (title != null && !title.trim().isEmpty() && !title.trim().equals(app.trim())) out.put("title", title.trim());
       if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) out.put("url", url);
+      if (sentence != null && !sentence.trim().isEmpty()) {
+        String clean = sentence.replaceAll("\\s+", " ").trim();
+        if (clean.length() > lookupText.length()) {
+          if (clean.length() > 360) clean = clean.substring(0, 359).trim() + "…";
+          out.put("sentence", clean);
+        }
+      }
       return out;
     } catch (Exception e) {
       return null;

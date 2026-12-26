@@ -2418,23 +2418,27 @@ function wireContextCaptureHubOnce(): void {
 }
 
 /**
- * Notes the window a selection or hover lookup came from, before the pop-up takes the
+ * Notes the window (or media/OCR context) a lookup came from, before the pop-up takes the
  * foreground, so a save from that pop-up can say where the word was met (source-capture.ts).
  */
 function rememberLookupSource(event: ContextEvent): void {
   if (!monitorSettings.rememberSources) return;
+  if (event.origin === 'media') {
+    noteLookupSource(event.text, { origin: 'media', context: { app: 'Now playing', title: event.text } });
+    return;
+  }
   if (event.origin !== 'selection' && event.origin !== 'hover') return;
   try {
-    noteLookupSource(event.text);
+    noteLookupSource(event.text, { origin: event.origin });
   } catch (error) {
     log.warn('main', 'source capture failed', { err: String(error) });
   }
 }
 
 /** Attaches where the word was met once capture finishes; the save itself never waits. */
-async function attachLookupSource(entry: vocabStore.VocabEntry): Promise<void> {
+async function attachLookupSource(entry: vocabStore.VocabEntry, rawQuery?: string): Promise<void> {
   if (!monitorSettings.rememberSources || entry.context) return;
-  const context = await sourceForSavedWord(entry.lemma);
+  const context = await sourceForSavedWord(entry.lemma, rawQuery);
   if (!context) return;
   const updated = await vocabStore.setVocabContextIfEmpty(entry.id, context);
   if (updated) broadcastToWindows('vocab-updated', { id: updated.id, lemma: updated.lemma });
@@ -3417,7 +3421,10 @@ ipcMain.on('remember-selection', (_event, { x, y, text }) => {
   rememberSelection(x, y, text);
 });
 
-ipcMain.on('show-popup', (_event, { x, y, text }) => {
+ipcMain.on('show-popup', (_event, { x, y, text, sentence }) => {
+  if (monitorSettings.rememberSources && typeof sentence === 'string' && sentence.trim()) {
+    noteLookupSource(String(text || ''), { origin: 'ocr', context: { app: 'Screen scan', sentence: sentence.trim() } });
+  }
   rememberAndMaybeOpenPopup(x, y, text);
 });
 
@@ -4093,14 +4100,15 @@ ipcMain.handle('vocab-find', async (_e, lemma: string, lang?: string) => {
     throw error;
   }
 });
-ipcMain.handle('vocab-add', async (_e, payload: vocabStore.VocabAddInput) => {
+ipcMain.handle('vocab-add', async (_e, payload: vocabStore.VocabAddInput & { rawQuery?: string }) => {
   try {
     // resolveForm: the heart saves the word the lookup opens, even when tapped before the page turned to it.
+    const rawQuery = typeof payload?.rawQuery === 'string' ? payload.rawQuery : undefined;
     const entry = await vocabStore.addVocab({ ...payload, resolveForm: true });
     if (!entry.definition || !String(entry.definition).trim()) {
       enqueueVocabEnrich(entry.lemma);
     }
-    void attachLookupSource(entry).catch((err) => log.warn('main', 'source attach failed', { err: String(err) }));
+    void attachLookupSource(entry, rawQuery).catch((err) => log.warn('main', 'source attach failed', { err: String(err) }));
     return entry;
   } catch (error) {
     log.error('main', 'vocab-add failed', { err: String(error) });

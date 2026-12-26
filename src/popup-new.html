@@ -4958,6 +4958,7 @@ function startAutoCloseTimeout() {
            }
 
            const payload = vocabPayloadFromResult(currentResult, lemma);
+           if (currentText && currentText.trim()) payload.rawQuery = currentText.trim();
            const entry = await window.vocabAPI.add(payload);
            // The main process may have saved the word the lookup opens (goose for "geese").
            setVocabHeartSaved(true, entry && entry.id, (entry && entry.lemma) || lemma);

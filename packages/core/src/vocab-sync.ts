@@ -27,7 +27,7 @@ import { formOfGlossLemma, formOfLemmaFromGlosses, isRegularInflection, resolveF
 import { foldLookupKey, latinLemmasByPos } from './text-normalize';
 import { recordLemmaAliases } from './answer-history';
 import { vocabHeadwordLang, vocabLangKey } from './vocab-lang';
-import { normalizeSourceContext, sourceContextFromJson, sourceContextToJson } from './source-context';
+import { mergeSourceContext, normalizeSourceContext, sourceContextFromJson, sourceContextToJson } from './source-context';
 
 export const VOCAB_SYNC_NAMESPACE = 'phevere/vocab';
 const PAGE = 500;
@@ -203,8 +203,11 @@ async function applyRemote(
   // Progress stays local: a stripped record never resets this device's schedule. A row first seen
   // here takes whatever progress the record carries (only stored records from before stripping do).
   const progress = local ? progressOf(rowToEntry(local)) : progressOf(e);
-  // The same for where the word was saved, which older apps neither know nor send.
-  const context = normalizeSourceContext((e as VocabEntry).context) || sourceContextFromJson(local?.context) || undefined;
+  // Field-merge where the word was saved so sparse captures never discard richer metadata.
+  const context = mergeSourceContext(
+    normalizeSourceContext((e as VocabEntry).context),
+    sourceContextFromJson(local?.context),
+  );
   // A device on an older app sends definitions in its old style; they are kept in today's here.
   const definition = englishRow(e.sourceLang) && typeof e.definition === 'string' ? tidyDefinition(e.definition) : e.definition;
   await writeRow({ ...(withoutProgress(e) as VocabEntry), definition, ...progress, device, context, id: change.id, updatedAt: change.updatedAt });
@@ -379,8 +382,13 @@ export async function mergeDuplicateLemmas(at: number): Promise<number> {
         lastReview: studied.lastReview,
         learningSteps: studied.learningSteps,
         device: [...entries].sort((a, b) => a.createdAt - b.createdAt).find((x) => x.device)?.device,
-        // Where the word was first met: the earliest save that recorded one.
-        context: [...entries].sort((a, b) => a.createdAt - b.createdAt).find((x) => x.context)?.context,
+        // Where the word was first met: earliest save first, enriched with any fields from later saves.
+        context: [...entries]
+          .sort((a, b) => a.createdAt - b.createdAt)
+          .reduce<import('./source-context').SourceContext | undefined>(
+            (acc, x) => mergeSourceContext(acc, x.context),
+            undefined,
+          ),
       });
       for (const e of entries.slice(1)) {
         await db.runWrite(`UPDATE answer_history SET word_id = ? WHERE word_id = ?`, [keep.id, e.id]);
@@ -704,7 +712,10 @@ async function foldStoredForm(formId: string, expected: string, target: string, 
         lastReview: studied.lastReview ?? other.lastReview,
         learningSteps: studied.learningSteps,
         device: byAge.find((e) => e.device)?.device,
-        context: byAge.find((e) => e.context)?.context,
+        context: byAge.reduce<import('./source-context').SourceContext | undefined>(
+          (acc, x) => mergeSourceContext(acc, x.context),
+          undefined,
+        ),
       });
       await db.runWrite(`UPDATE answer_history SET word_id = ? WHERE word_id = ?`, [host.id, formId]);
       await db.runWrite(`DELETE FROM vocab WHERE id = ?`, [formId]);

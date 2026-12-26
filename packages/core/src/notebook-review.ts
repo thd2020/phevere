@@ -4,7 +4,7 @@
  * `settings-learn.ts`), the reviews due over the next two weeks and the words saved over twelve weeks. The two charts take a pointer or a tap
  * (`learn-charts.ts`).
  */
-import { entryReadings, vocabSenses } from './vocab-view';
+import { entryReadings, sourceFactHtml, sourceSentenceHtml, vocabSenses } from './vocab-view';
 import { DAY, clean, dayStart, esc, type NotebookEntry } from './notebook-shared';
 import {
   bestSense,
@@ -571,6 +571,8 @@ function answerCardHtml(e: NotebookEntry): string {
   const senses = shownSenses(e);
   const readings = entryReadings(e).slice(0, 2);
   const note = clean(e.note);
+  const quote = sourceSentenceHtml(e.context, lemma);
+  const src = sourceFactHtml(e.context);
   return `<div class="nbv-answer">
     ${picHtml(e, senses[0] || '')}
     <div class="nbv-answer__text">
@@ -578,6 +580,8 @@ function answerCardHtml(e: NotebookEntry): string {
       ${readings.length ? `<p class="nbv-card__ipa">${readings.map((r) => `${r.label ? `<span>${esc(r.label)}</span> ` : ''}${esc(r.ipa)}`).join('  ')}</p>` : ''}
       ${senses.length ? `<ol>${senses.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
       ${note ? `<p class="nbv-card__note">${esc(note)}</p>` : ''}
+      ${quote}
+      ${src ? `<p class="nbv-answer__src">${src}</p>` : ''}
     </div>
   </div>`;
 }

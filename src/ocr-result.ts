@@ -7,6 +7,7 @@ import './fonts';
 import '@phevere/core/ocr-view.css';
 import './ocr-result.css';
 import { OcrView, ocrBarHtml } from '@phevere/core/ocr-view';
+import { extractSentence } from '@phevere/core';
 import type { OcrPage } from '@phevere/core/ocr-layout';
 import type { UnitResult } from '@phevere/core/ocr-translate';
 import { t } from '@phevere/core/i18n/runtime';
@@ -17,7 +18,7 @@ const api = (window as any).ocrResultAPI as {
   copyText: (text: string) => Promise<void>;
   copyImage: (png: ArrayBuffer) => Promise<void>;
   saveImage: (png: ArrayBuffer) => Promise<{ saved: boolean }>;
-  lookup: (x: number, y: number, text: string) => void;
+  lookup: (x: number, y: number, text: string, sentence?: string) => void;
   translateInfo: () => Promise<{ languages: { code: string; name: string }[] }>;
   translateTarget: (sample: string) => Promise<string>;
   setTranslateTarget: (code: string) => Promise<void>;
@@ -173,7 +174,16 @@ async function start(): Promise<void> {
     window.clearTimeout(timer);
     timer = window.setTimeout(() => {
       if (view.selectionText().trim() !== text) return;
-      api.lookup(e.screenX || 0, e.screenY || 0, text);
+      const paragraphs = page.blocks
+        .flatMap((b) => b.paragraphs || [])
+        .map((p) => (p.lines || []).map((l) => l.text).join(' '))
+        .filter(Boolean);
+      let sentence: string | undefined;
+      for (const para of paragraphs) {
+        sentence = extractSentence(para, text);
+        if (sentence) break;
+      }
+      api.lookup(e.screenX || 0, e.screenY || 0, text, sentence);
     }, 280);
   });
 }

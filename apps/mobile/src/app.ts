@@ -539,7 +539,7 @@ async function refreshWords(): Promise<void> {
 
 /** The entries the current scope reviews: My words, or the scope's book words. */
 function scopePool(): Array<VocabEntry | ReturnType<typeof bookEntry>> {
-  if (wordsState.scope === 'mine' || !wordsState.ctx) return reviewPool;
+  if (wordsState.scope === 'mine' || wordsState.scope === 'sources' || !wordsState.ctx) return reviewPool;
   return scopeEntries(wordsState.scope, wordsState.ctx);
 }
 
@@ -1324,7 +1324,7 @@ function paintPage(): void {
     tab === 'notebook'
       ? notebookBody(notebook, notebookSort, notebookFilter, expandedVocab, { ...nbState, pool: reviewPool }, wordsState)
       : tab === 'learn'
-        ? learnBody(learnViewState(), wordsState)
+        ? learnBody(learnViewState(), wordsState.scope === 'sources' ? { ...wordsState, scope: 'mine' } : wordsState)
         : tab === 'settings'
         ? settingsBody(
             prefs,
@@ -1999,7 +1999,7 @@ let incomingSource: { text: string; context: SourceContext; at: number } | null 
 const INCOMING_SOURCE_MS = 30 * 60 * 1000;
 
 async function takeIncomingSource(): Promise<void> {
-  if (capture.platform !== 'android' || !hasNativeBridge()) return;
+  if (capture.platform !== 'android' || !hasNativeBridge() || prefs.rememberSources === false) return;
   try {
     const hint = await nativeCall<{ text?: string | null; source?: unknown }>('takeSourceHint', {}, 3000);
     const context = normalizeSourceContext(hint?.source);
@@ -2009,9 +2009,16 @@ async function takeIncomingSource(): Promise<void> {
   }
 }
 
-function sourceForSave(lemma: string): SourceContext | undefined {
+function sourceForSave(lemma: string, rawQuery?: string): SourceContext | undefined {
+  if (prefs.rememberSources === false) return undefined;
   const src = incomingSource;
-  if (!src || Date.now() - src.at > INCOMING_SOURCE_MS || !lookupTextMatches(src.text, lemma)) return undefined;
+  if (
+    !src ||
+    Date.now() - src.at > INCOMING_SOURCE_MS ||
+    (!lookupTextMatches(src.text, lemma) && !(rawQuery && lookupTextMatches(src.text, rawQuery)))
+  ) {
+    return undefined;
+  }
   return src.context;
 }
 
@@ -2026,7 +2033,7 @@ async function saveCurrent(): Promise<void> {
       toast(t('mobile.toast.removedFromMyWords'));
     } else {
       // resolveForm: a tap before the page turns from "geese" to goose still saves goose.
-      const payload = { ...vocabPayloadFromResult(result, lemma), context: sourceForSave(lemma), resolveForm: true };
+      const payload = { ...vocabPayloadFromResult(result, lemma), context: sourceForSave(lemma, query), resolveForm: true };
       saved = await addVocab(payload);
       toast(t('mobile.toast.savedToMyWords'));
       postOsNotify('saved', t('mobile.notify.saved'), lemma, lemma);
@@ -3663,10 +3670,13 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       // Progress belongs to the word: it stays, and the confirmation says so.
       const ask = bookRemovalPrompt(id);
       if ((await askChoice(ask.title, ask.detail, [ask.confirm, t('common.cancel')], 1)) !== 0) return;
+      const fromSource = isUserBookId(id) && !!wordbookMeta(id)?.sourceKey;
       if (isUserBookId(id)) await deleteUserBook(id);
       else await unsubscribeWordbook(id);
-      if (wordsState.scope === id) setWordsScope(isUserBookId(id) ? 'sources' : 'mine');
       await refreshWords();
+      if (wordsState.scope === id) {
+        setWordsScope(fromSource && wordsState.ctx && sourceGroups(wordsState.ctx).length ? 'sources' : 'mine');
+      }
       toast(isUserBookId(id) ? t('mobile.books.deleted', { title }) : t('mobile.books.removed', { title }));
       paint();
       return;
@@ -4070,6 +4080,11 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       return;
     case 'audio-speed':
     case 'audio-volume':
+      return;
+    case 'remember-sources':
+      prefs.rememberSources = (target as HTMLInputElement).checked;
+      if (!prefs.rememberSources) incomingSource = null;
+      persistPrefs();
       return;
     case 'strip-on':
       prefs.floatingStrip = (target as HTMLInputElement).checked;

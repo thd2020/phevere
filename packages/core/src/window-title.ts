@@ -2,17 +2,6 @@
  * Reading a desktop window's title at the moment of a selection lookup: which app it is, the web
  * page or document it shows, the page number when the title carries one, and whether it is a
  * private or incognito browser window (which is never recorded).
- *
- * Title formats, as the apps write them on Windows (macOS titles have no app suffix):
- *   Chrome    "Page - Google Chrome", accessible name "Page - Google Chrome (Incognito)"
- *   Edge      "Page and 3 more pages - Personal - Microsoft​ Edge" (a zero-width space in the
- *             name), "[InPrivate]" or "InPrivate" in a private window
- *   Firefox   "Page — Mozilla Firefox", "Page — Mozilla Firefox Private Browsing"
- *   Acrobat   "GEB.pdf - Adobe Acrobat Reader (64-bit)", "GEB.pdf - Adobe Acrobat Pro DC"
- *   Foxit     "GEB.pdf - Foxit PDF Reader", "GEB.pdf - Foxit PDF Editor"
- *   SumatraPDF "GEB.pdf - SumatraPDF", "GEB.pdf - [Page 12 of 777] - SumatraPDF" in some builds
- *   WPS       "GEB.pdf - WPS Office", "GEB.pdf - WPS PDF"
- * A PDF opened in a browser shows its file name (or its title metadata) as the page title.
  */
 
 import { cleanSourceUrl, extractSentence, normalizeSourceContext, type SourceContext } from './source-context';
@@ -46,24 +35,67 @@ const DASH = '[-–—]';
 const EDGE_PROFILE = '(?:Personal|Work|School|Family|Guest|Default|Profile\\s*\\d+|\\[?InPrivate\\]?|个人|工作|学校|家庭|来宾)';
 
 const APPS: AppRule[] = [
+  // Browsers
   { app: 'Chrome', kind: 'browser', match: /^(chrome|google chrome)$/i, suffix: new RegExp(`\\s+${DASH}\\s+Google Chrome\\b.*$`, 'i') },
-  // Edge puts the profile between the page and its name. Only the usual profile names are cut,
-  // since a page title can hold " - " too.
   { app: 'Edge', kind: 'browser', match: /^(msedge|microsoft edge)$/i, suffix: new RegExp(`(?:\\s+${DASH}\\s+${EDGE_PROFILE})?\\s+${DASH}\\s+Microsoft\\s*Edge\\b.*$`, 'i') },
   { app: 'Firefox', kind: 'browser', match: /^(firefox|mozilla firefox)$/i, suffix: new RegExp(`\\s+${DASH}\\s+(?:Mozilla\\s+)?Firefox\\b.*$`, 'i') },
   { app: 'Brave', kind: 'browser', match: /^(brave|brave browser)$/i, suffix: new RegExp(`\\s+${DASH}\\s+Brave\\b.*$`, 'i') },
   { app: 'Opera', kind: 'browser', match: /^(opera|opera_gx)$/i, suffix: new RegExp(`\\s+${DASH}\\s+Opera\\b.*$`, 'i') },
   { app: 'Vivaldi', kind: 'browser', match: /^vivaldi$/i, suffix: new RegExp(`\\s+${DASH}\\s+Vivaldi\\b.*$`, 'i') },
   { app: 'Safari', kind: 'browser', match: /^safari$/i, suffix: /$^/ },
-  { app: 'Arc', kind: 'browser', match: /^arc$/i, suffix: /$^/ },
+  { app: 'Arc', kind: 'browser', match: /^arc$/i, suffix: new RegExp(`\\s+${DASH}\\s+Arc\\b.*$`, 'i') },
+  { app: 'Zen', kind: 'browser', match: /^(zen|zen browser)$/i, suffix: new RegExp(`\\s+${DASH}\\s+Zen(?:\\s+Browser)?\\b.*$`, 'i') },
+  { app: 'Orion', kind: 'browser', match: /^orion$/i, suffix: /$^/ },
+  { app: 'Chromium', kind: 'browser', match: /^(chromium|thorium|ungoogled-chromium)$/i, suffix: new RegExp(`\\s+${DASH}\\s+(?:Chromium|Thorium)\\b.*$`, 'i') },
+  { app: 'Floorp', kind: 'browser', match: /^floorp$/i, suffix: new RegExp(`\\s+${DASH}\\s+Floorp\\b.*$`, 'i') },
+  { app: 'LibreWolf', kind: 'browser', match: /^librewolf$/i, suffix: new RegExp(`\\s+${DASH}\\s+LibreWolf\\b.*$`, 'i') },
+  { app: 'Waterfox', kind: 'browser', match: /^waterfox$/i, suffix: new RegExp(`\\s+${DASH}\\s+Waterfox\\b.*$`, 'i') },
+  { app: 'QQ Browser', kind: 'browser', match: /^qqbrowser$/i, suffix: new RegExp(`\\s+${DASH}\\s+QQ浏览器\\b.*$`, 'i') },
+  { app: 'Quark', kind: 'browser', match: /^quark$/i, suffix: new RegExp(`\\s+${DASH}\\s+(?:Quark|夸克).*$`, 'i') },
+  { app: '360 Browser', kind: 'browser', match: /^(360se|360chrome|360chromex)$/i, suffix: new RegExp(`\\s+${DASH}\\s+360.*$`, 'i') },
+
+  // PDF, ebook & academic readers
   { app: 'Acrobat', kind: 'pdf', match: /^(acrord32|acrobat|adobe acrobat.*)$/i, suffix: new RegExp(`\\s+${DASH}\\s+Adobe Acrobat\\b.*$`, 'i') },
   { app: 'Foxit', kind: 'pdf', match: /^(foxit.*)$/i, suffix: new RegExp(`\\s+${DASH}\\s+Foxit\\b.*$`, 'i') },
   { app: 'SumatraPDF', kind: 'pdf', match: /^sumatrapdf$/i, suffix: new RegExp(`\\s+${DASH}\\s+SumatraPDF\\b.*$`, 'i') },
   { app: 'WPS', kind: 'pdf', match: /^(wps|wpspdf|wpsoffice|wps office)$/i, suffix: new RegExp(`\\s+${DASH}\\s+WPS\\b.*$`, 'i') },
   { app: 'Preview', kind: 'pdf', match: /^preview$/i, suffix: /$^/ },
   { app: 'Skim', kind: 'pdf', match: /^skim$/i, suffix: /$^/ },
-  { app: 'Word', kind: 'other', match: /^(winword|microsoft word)$/i, suffix: new RegExp(`\\s+${DASH}\\s+(?:Microsoft\\s+)?Word\\b.*$`, 'i') },
+  { app: 'Drawboard PDF', kind: 'pdf', match: /^(drawboard.*|drawboardpdf)$/i, suffix: new RegExp(`\\s+${DASH}\\s+Drawboard\\b.*$`, 'i') },
+  { app: 'PDF-XChange', kind: 'pdf', match: /^(pdfxedit|pdfxcview)$/i, suffix: new RegExp(`\\s+${DASH}\\s+PDF-XChange\\b.*$`, 'i') },
+  { app: 'Okular', kind: 'pdf', match: /^okular$/i, suffix: new RegExp(`\\s+${DASH}\\s+Okular\\b.*$`, 'i') },
+  { app: 'Evince', kind: 'pdf', match: /^(evince|papers)$/i, suffix: new RegExp(`\\s+${DASH}\\s+(?:Document Viewer|Evince|Papers)\\b.*$`, 'i') },
+  { app: 'Zotero', kind: 'pdf', match: /^zotero$/i, suffix: new RegExp(`\\s+${DASH}\\s+Zotero\\b.*$`, 'i') },
+  { app: 'CAJViewer', kind: 'pdf', match: /^cajviewer.*$/i, suffix: new RegExp(`\\s+${DASH}\\s+CAJViewer\\b.*$`, 'i') },
+  { app: 'Calibre', kind: 'other', match: /^(calibre|ebook-viewer)$/i, suffix: new RegExp(`\\s+${DASH}\\s+(?:E-book viewer|calibre)\\b.*$`, 'i') },
   { app: 'Kindle', kind: 'other', match: /^kindle$/i, suffix: new RegExp(`^Kindle\\s+${DASH}\\s+|\\s+${DASH}\\s+Kindle$`, 'i') },
+  { app: 'Apple Books', kind: 'other', match: /^(books|ibooks)$/i, suffix: /$^/ },
+  { app: 'Readwise Reader', kind: 'other', match: /^(reader|readwise reader)$/i, suffix: new RegExp(`\\s+${DASH}\\s+(?:Readwise\\s+)?Reader\\b.*$`, 'i') },
+  { app: 'Koodo Reader', kind: 'other', match: /^(koodo[- ]?reader)$/i, suffix: new RegExp(`\\s+${DASH}\\s+Koodo Reader\\b.*$`, 'i') },
+  { app: 'Neat Reader', kind: 'other', match: /^(neat[- ]?reader)$/i, suffix: new RegExp(`\\s+${DASH}\\s+Neat Reader\\b.*$`, 'i') },
+
+  // Editors, notes, docs & IDEs
+  { app: 'Word', kind: 'other', match: /^(winword|microsoft word)$/i, suffix: new RegExp(`\\s+${DASH}\\s+(?:Microsoft\\s+)?Word\\b.*$`, 'i') },
+  { app: 'VS Code', kind: 'other', match: /^(code|visual studio code)$/i, suffix: new RegExp(`\\s+${DASH}\\s+Visual Studio Code\\b.*$`, 'i') },
+  { app: 'Cursor', kind: 'other', match: /^cursor$/i, suffix: new RegExp(`\\s+${DASH}\\s+Cursor\\b.*$`, 'i') },
+  { app: 'Obsidian', kind: 'other', match: /^obsidian$/i, suffix: new RegExp(`\\s+${DASH}\\s+Obsidian\\b.*$`, 'i') },
+  { app: 'Notion', kind: 'other', match: /^notion$/i, suffix: new RegExp(`\\s+${DASH}\\s+Notion\\b.*$`, 'i') },
+  { app: 'Typora', kind: 'other', match: /^typora$/i, suffix: new RegExp(`\\s+${DASH}\\s+Typora\\b.*$`, 'i') },
+  { app: 'Logseq', kind: 'other', match: /^logseq$/i, suffix: new RegExp(`\\s+${DASH}\\s+Logseq\\b.*$`, 'i') },
+  { app: 'OneNote', kind: 'other', match: /^(onenote|microsoft onenote)$/i, suffix: new RegExp(`\\s+${DASH}\\s+(?:Microsoft\\s+)?OneNote\\b.*$`, 'i') },
+  { app: 'Sublime Text', kind: 'other', match: /^sublime_text$/i, suffix: new RegExp(`\\s+${DASH}\\s+Sublime Text\\b.*$`, 'i') },
+  { app: 'IntelliJ IDEA', kind: 'other', match: /^idea(?:64)?$/i, suffix: new RegExp(`\\s+${DASH}\\s+IntelliJ IDEA\\b.*$`, 'i') },
+  { app: 'PyCharm', kind: 'other', match: /^pycharm(?:64)?$/i, suffix: new RegExp(`\\s+${DASH}\\s+PyCharm\\b.*$`, 'i') },
+  { app: 'WebStorm', kind: 'other', match: /^webstorm(?:64)?$/i, suffix: new RegExp(`\\s+${DASH}\\s+WebStorm\\b.*$`, 'i') },
+
+  // Communication & mail
+  { app: 'Slack', kind: 'other', match: /^slack$/i, suffix: new RegExp(`\\s+${DASH}\\s+Slack\\b.*$`, 'i') },
+  { app: 'Discord', kind: 'other', match: /^discord$/i, suffix: new RegExp(`\\s+${DASH}\\s+Discord\\b.*$`, 'i') },
+  { app: 'Telegram', kind: 'other', match: /^telegram$/i, suffix: new RegExp(`\\s+${DASH}\\s+Telegram\\b.*$`, 'i') },
+  { app: 'WeChat', kind: 'other', match: /^(wechat|weixin)$/i, suffix: /$^/ },
+  { app: 'Feishu', kind: 'other', match: /^(feishu|lark)$/i, suffix: new RegExp(`\\s+${DASH}\\s+(?:Feishu|Lark|飞书)\\b.*$`, 'i') },
+  { app: 'Teams', kind: 'other', match: /^(ms-teams|teams|microsoft teams)$/i, suffix: new RegExp(`\\s+${DASH}\\s+Microsoft Teams\\b.*$`, 'i') },
+  { app: 'Thunderbird', kind: 'other', match: /^thunderbird$/i, suffix: new RegExp(`\\s+${DASH}\\s+(?:Mozilla\\s+)?Thunderbird\\b.*$`, 'i') },
 ];
 
 /** Names of private windows: Chrome, Brave and Opera ("Incognito", "Private"), Edge, Firefox, Chinese builds. */
@@ -92,7 +124,7 @@ function tidyBrowserTitle(t: string): string {
 }
 
 const PAGE_RES = [/\[?\bpage\s+(\d{1,5})(?:\s*(?:of|\/)\s*\d{1,5})?\]?/i, /第\s*(\d{1,5})\s*页/];
-const DOC_RE = /([^\\/:*?"<>|]+\.(?:pdf|epub|djvu|mobi|azw3?|docx?|wps|txt))\b/i;
+const DOC_RE = /([^\\/:*?"<>|]+\.(?:pdf|epub|djvu|mobi|azw3?|docx?|wps|txt|md))\b/i;
 
 function pageFrom(t: string): { page?: number; rest: string } {
   for (const re of PAGE_RES) {
@@ -114,7 +146,7 @@ function friendlyName(process: string): string {
 /** Splits a window title into app, page or document title, document name and page number. */
 export function parseWindowTitle(process: string, title: string, name?: string): ParsedWindow {
   const rule = ruleFor(process);
-  const raw = String(title || '').replace(/[​-‍﻿]/g, '').replace(/\s+/g, ' ').trim();
+  const raw = String(title || '').replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();
   const out: ParsedWindow = {
     app: rule?.app || friendlyName(process),
     kind: rule?.kind || 'other',
@@ -136,13 +168,21 @@ export function parseWindowTitle(process: string, title: string, name?: string):
   return out;
 }
 
-/** The document name from a PDF address ("https://x.org/papers/GEB.pdf" gives "GEB.pdf"). */
+/**
+ * The document name from a PDF address — works on both `https://...` and local `file:///.../GEB.pdf`
+ * (before `cleanSourceUrl` drops local file paths), as well as arXiv `/pdf/<id>` URLs.
+ */
 export function docFromUrl(url: string | undefined): string | undefined {
   if (!url) return undefined;
   try {
     const u = new URL(url);
     const last = decodeURIComponent(u.pathname.split('/').pop() || '');
-    return /\.pdf$/i.test(last) ? last : undefined;
+    if (/\.pdf$/i.test(last)) return last;
+    if (/^(?:www\.)?arxiv\.org$/i.test(u.hostname)) {
+      const m = /^\/pdf\/([^/]+?)(?:\.pdf)?$/i.exec(u.pathname);
+      if (m?.[1]) return `arXiv ${decodeURIComponent(m[1])}.pdf`;
+    }
+    return undefined;
   } catch {
     return undefined;
   }
@@ -167,8 +207,9 @@ export interface WindowReading {
 export function sourceFromWindow(process: string, title: string, reading: WindowReading | null, text: string): SourceContext | null {
   const parsed = parseWindowTitle(process, title, reading?.name);
   if (parsed.private || isPrivateWindow(process, title, reading?.name)) return null;
+  // Extract PDF filename from the raw URL BEFORE cleanSourceUrl strips local `file://` URLs.
+  const doc = parsed.doc || docFromUrl(reading?.url);
   const url = cleanSourceUrl(reading?.url);
-  const doc = parsed.doc || docFromUrl(url);
   const page = Number(reading?.page) > 0 ? Number(reading?.page) : parsed.page;
   const sentence = reading?.paragraph
     ? extractSentence(reading.paragraph, reading.selected || text) || extractSentence(reading.paragraph, text)

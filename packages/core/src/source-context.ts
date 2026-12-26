@@ -1,12 +1,12 @@
 /**
  * Where a saved word was met: the app, the web page or document, the page number and the
  * sentence around the word. Desktop capture fills it at the moment of a selection lookup, the
- * phone fills the launching app (and a page title or URL when the LSPosed module can read one).
+ * phone fills the launching app (and a page title, URL, or sentence when available).
  *
  * It is stored as JSON in the nullable `vocab.context` column, written when the word is first
- * saved and never replaced by a later save of the same word. Titles, URLs and sentences are
- * personal data: they stay in the learner's own notebook and travel only through the learner's
- * own account sync.
+ * saved and field-merged when richer metadata arrives on sync or form folding. Titles, URLs and
+ * sentences are personal data: they stay in the learner's own notebook and travel only through
+ * the learner's own account sync.
  */
 
 export interface SourceContext {
@@ -30,7 +30,7 @@ const LIMITS = { app: 60, title: 300, url: 2000, doc: 300, sentence: 400 } as co
 
 function cleanText(v: unknown, max: number): string | undefined {
   if (typeof v !== 'string') return undefined;
-  const s = v.replace(/[\u0000-\u001f\u007f​-‍﻿]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const s = v.replace(/[\u0000-\u001f\u007f\u200b-\u200d\ufeff]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!s) return undefined;
   return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
 }
@@ -81,6 +81,32 @@ export function normalizeSourceContext(raw: unknown): SourceContext | null {
   return Object.keys(out).length ? out : null;
 }
 
+/**
+ * Field-by-field merge of two contexts, preferring `primary` for each field while filling any
+ * missing fields (such as `url`, `doc`, `page`, `title`, or `sentence`) from `fallback`.
+ * Prevents a sparse mobile capture (`{ app: 'Chrome' }`) from discarding rich desktop metadata.
+ */
+export function mergeSourceContext(
+  primary: SourceContext | null | undefined,
+  fallback: SourceContext | null | undefined,
+): SourceContext | undefined {
+  const a = normalizeSourceContext(primary);
+  const b = normalizeSourceContext(fallback);
+  if (!a) return b || undefined;
+  if (!b) return a;
+  return (
+    normalizeSourceContext({
+      app: a.app || b.app,
+      appId: a.appId || (a.app && b.app && a.app.toLowerCase() === b.app.toLowerCase() ? b.appId : !a.app ? b.appId : undefined),
+      title: a.title || b.title,
+      url: a.url || b.url,
+      doc: a.doc || b.doc,
+      page: a.page ?? b.page,
+      sentence: a.sentence || b.sentence,
+    }) || undefined
+  );
+}
+
 /** The `vocab.context` column value: JSON, or null when there is nothing to keep. */
 export function sourceContextToJson(ctx: unknown): string | null {
   const n = normalizeSourceContext(ctx);
@@ -101,9 +127,14 @@ export function sourceContextFromJson(v: unknown): SourceContext | undefined {
 
 const SENTENCE_CAP = 300;
 
+/** Abbreviations whose trailing period does not terminate a sentence. */
+const ABBREV_END_RE =
+  /(?:^|[\s(])(?:mr|mrs|ms|dr|prof|st|jr|sr|vs|etc|e\.g|i\.e|cf|c|ca|al|fig|figs|no|nos|vol|vols|ch|pp?|sec|eq|ed|eds|u\.s|u\.k|a\.m|p\.m|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?$/i;
+
 /**
  * The sentence of `text` (a paragraph or a line read from the page) that holds `word`, at most
- * `cap` characters. A longer sentence is cut to a window around the word, at word boundaries.
+ * `cap` characters. Skips abbreviation periods ("Dr.", "e.g.", "U.S.") and decimal points ("3.14")
+ * so sentences stay intact; longer sentences are windowed around the word at word boundaries.
  */
 export function extractSentence(text: string, word: string, cap = SENTENCE_CAP): string | undefined {
   const para = String(text || '').replace(/\s+/g, ' ').trim();
@@ -112,11 +143,21 @@ export function extractSentence(text: string, word: string, cap = SENTENCE_CAP):
   const lower = para.toLowerCase();
   const at = lower.indexOf(w.toLowerCase());
   if (at < 0) return undefined;
-  // Sentence ends: . ! ? and their CJK forms, followed by space or a closing quote. Initials and
-  // abbreviations such as "e.g." or "Mr." can cut a sentence short; the cap keeps that harmless.
+
   const ends: number[] = [];
   const re = /[.!?。！？]+["'”’)\]]*(?=\s|$)|[。！？]/g;
-  for (let m = re.exec(para); m; m = re.exec(para)) ends.push(m.index + m[0].length);
+  for (let m = re.exec(para); m; m = re.exec(para)) {
+    const endIdx = m.index + m[0].length;
+    if (m[0].startsWith('.')) {
+      const before = para.slice(Math.max(0, m.index - 12), m.index);
+      // Do not break on decimal numbers (3.14), single-letter initials (J. K.), or common abbreviations.
+      if (/\d$/.test(before) && /^\s*\d/.test(para.slice(endIdx))) continue;
+      if (/(?:^|[\s(])[A-Z]$/.test(before)) continue;
+      if (ABBREV_END_RE.test(before)) continue;
+    }
+    ends.push(endIdx);
+  }
+
   let start = 0;
   let end = para.length;
   for (const e of ends) {
@@ -145,23 +186,114 @@ export function extractSentence(text: string, word: string, cap = SENTENCE_CAP):
   return s;
 }
 
+/** Common irregular English inflections keyed by lemma so sentences highlight the exact form used. */
+const IRREGULAR_FORMS: Record<string, readonly string[]> = {
+  be: ['am', 'is', 'are', 'was', 'were', 'been', 'being'],
+  go: ['goes', 'went', 'gone', 'going'],
+  do: ['does', 'did', 'done', 'doing'],
+  have: ['has', 'had', 'having'],
+  buy: ['bought', 'buying', 'buys'],
+  bring: ['brought', 'bringing', 'brings'],
+  think: ['thought', 'thinking', 'thinks'],
+  teach: ['taught', 'teaching', 'teaches'],
+  catch: ['caught', 'catching', 'catches'],
+  seek: ['sought', 'seeking', 'seeks'],
+  fight: ['fought', 'fighting', 'fights'],
+  run: ['ran', 'running', 'runs'],
+  begin: ['began', 'begun', 'beginning', 'begins'],
+  write: ['wrote', 'written', 'writing', 'writes'],
+  take: ['took', 'taken', 'taking', 'takes'],
+  give: ['gave', 'given', 'giving', 'gives'],
+  see: ['saw', 'seen', 'seeing', 'sees'],
+  know: ['knew', 'known', 'knowing', 'knows'],
+  grow: ['grew', 'grown', 'growing', 'grows'],
+  draw: ['drew', 'drawn', 'drawing', 'draws'],
+  fall: ['fell', 'fallen', 'falling', 'falls'],
+  rise: ['rose', 'risen', 'rising', 'rises'],
+  speak: ['spoke', 'spoken', 'speaking', 'speaks'],
+  break: ['broke', 'broken', 'breaking', 'breaks'],
+  choose: ['chose', 'chosen', 'choosing', 'chooses'],
+  drive: ['drove', 'driven', 'driving', 'drives'],
+  wear: ['wore', 'worn', 'wearing', 'wears'],
+  bear: ['bore', 'borne', 'born', 'bearing', 'bears'],
+  tear: ['tore', 'torn', 'tearing', 'tears'],
+  eat: ['ate', 'eaten', 'eating', 'eats'],
+  fly: ['flew', 'flown', 'flying', 'flies'],
+  find: ['found', 'finding', 'finds'],
+  hold: ['held', 'holding', 'holds'],
+  keep: ['kept', 'keeping', 'keeps'],
+  leave: ['left', 'leaving', 'leaves'],
+  make: ['made', 'making', 'makes'],
+  say: ['said', 'saying', 'says'],
+  sing: ['sang', 'sung', 'singing', 'sings'],
+  sink: ['sank', 'sunk', 'sinking', 'sinks'],
+  sit: ['sat', 'sitting', 'sits'],
+  stand: ['stood', 'standing', 'stands'],
+  swim: ['swam', 'swum', 'swimming', 'swims'],
+  win: ['won', 'winning', 'wins'],
+  goose: ['geese'],
+  tooth: ['teeth'],
+  foot: ['feet'],
+  mouse: ['mice'],
+  child: ['children'],
+  ox: ['oxen'],
+  person: ['people'],
+  man: ['men'],
+  woman: ['women'],
+};
+
 /**
- * Where the saved word sits in the sentence: the first token that is the word or an inflected
- * form of it ("ran" is not found for "run", "braids" is found for "braid").
+ * Where the saved word sits in the sentence: matches exact multi-word phrases on word boundaries,
+ * regular inflections (including doubled consonants like `run` -> `running`, `stop` -> `stopped`,
+ * `-y` -> `-ied`, drop-`e` `-ing`), and common irregular forms (`go` -> `went`, `buy` -> `bought`,
+ * `goose` -> `geese`), without falsely highlighting substrings like "art" inside "cart".
  */
 export function findWordInSentence(sentence: string, lemma: string): { index: number; length: number } | null {
   const s = String(sentence || '');
   const w = String(lemma || '').trim().toLowerCase();
   if (!s || !w) return null;
-  const exact = s.toLowerCase().indexOf(w);
-  const tokenRe = /[\p{L}\p{M}'’-]+/gu;
-  const stem = w.length > 4 ? w.replace(/(e|y|ies|es|s)$/u, '') : w;
-  for (let m = tokenRe.exec(s); m; m = tokenRe.exec(s)) {
-    const t = m[0].toLowerCase();
-    if (t === w || (stem.length >= 3 && t.startsWith(stem) && t.length - stem.length <= 4)) return { index: m.index, length: m[0].length };
+
+  // Multi-word or CJK/non-Latin phrase: match directly with Latin word boundaries when Latin.
+  if (/\s/.test(w) || !/^[\p{L}\p{M}'’-]+$/u.test(w)) {
+    const escaped = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const latinEdge = /[a-z0-9]/i.test(w);
+    const re = latinEdge ? new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu') : new RegExp(escaped, 'iu');
+    const hit = re.exec(s);
+    return hit ? { index: hit.index, length: hit[0].length } : null;
   }
-  if (exact >= 0) return { index: exact, length: w.length };
-  return null;
+
+  const irregulars = IRREGULAR_FORMS[w];
+  const tokenRe = /[\p{L}\p{M}'’-]+/gu;
+  const stem = w.length > 4 ? w.replace(/(e|y|ies|es|s)$/u, '') : w.endsWith('e') && w.length >= 4 ? w.slice(0, -1) : w;
+  const doubled = w.length >= 3 && /[bcdfghjklmnpqrstvwxz]$/.test(w) ? `${w}${w[w.length - 1]}` : '';
+  const yStem = w.length >= 3 && /[bcdfghjklmnpqrstvwxz]y$/.test(w) ? w.slice(0, -1) : '';
+
+  let inflected: { index: number; length: number } | null = null;
+  for (let m = tokenRe.exec(s); m; m = tokenRe.exec(s)) {
+    const t = m[0].toLowerCase().replace(/’/g, "'");
+    const bare = t.replace(/'s$/, '');
+    if (bare === w) return { index: m.index, length: m[0].length };
+    if (inflected) continue;
+    if (irregulars && irregulars.includes(bare)) {
+      inflected = { index: m.index, length: m[0].length };
+      continue;
+    }
+    if (doubled && (bare === `${doubled}ed` || bare === `${doubled}ing` || bare === `${doubled}er`)) {
+      inflected = { index: m.index, length: m[0].length };
+      continue;
+    }
+    if (yStem && (bare === `${yStem}ies` || bare === `${yStem}ied` || bare === `${yStem}ier` || bare === `${yStem}iest`)) {
+      inflected = { index: m.index, length: m[0].length };
+      continue;
+    }
+    if (stem.length >= 3 && bare.startsWith(stem) && bare.length - stem.length <= 4) {
+      const tail = bare.slice(stem.length);
+      if (/^(?:s|es|ed|d|ing|er|ers|est|ly|n|en)$/.test(tail)) {
+        inflected = { index: m.index, length: m[0].length };
+      }
+    }
+  }
+  return inflected;
 }
 
 /* ------------------------------------------------------------------ sources */
@@ -174,11 +306,20 @@ export interface SourceGroupKey {
   appId?: string;
 }
 
-/** Host without "www.", or '' for an unreadable address. */
+/** Normalized site host (strips `www.`, mobile `m.`/`mobile.`, `old.reddit.com`, maps `twitter.com` -> `x.com`). */
 export function siteOf(url: string | undefined): string {
   if (!url) return '';
   try {
-    return new URL(url).hostname.replace(/^www\./i, '').toLowerCase();
+    let h = new URL(url).hostname.toLowerCase();
+    h = h.replace(/^www\./, '');
+    // en.m.wikipedia.org -> en.wikipedia.org
+    h = h.replace(/^([a-z]{2,3})\.m\.(wikipedia|wiktionary|wikisource|wikibooks)\.org$/, '$1.$2.org');
+    // m.youtube.com, mobile.twitter.com, old.reddit.com -> canonical host
+    h = h.replace(/^(?:m|mobile|amp)\.(?=[a-z0-9-]+\.[a-z]{2,}$)/, '');
+    if (h === 'old.reddit.com' || h === 'np.reddit.com' || h === 'new.reddit.com') h = 'reddit.com';
+    if (h === 'twitter.com') h = 'x.com';
+    if (h === 'youtu.be') h = 'youtube.com';
+    return h;
   } catch {
     return '';
   }
@@ -235,12 +376,13 @@ export function sourceBookTitle(label: string): string {
   return (bare || t).slice(0, 80);
 }
 
-/** Whether a word saved from the pop-up is the text that was selected (or a form of it). */
+/** Whether a word saved from the pop-up is the text that was selected (or an inflected form of it). */
 export function lookupTextMatches(selected: string, lemma: string): boolean {
   const s = String(selected || '').trim().toLowerCase();
   const l = String(lemma || '').trim().toLowerCase();
   if (!s || !l) return false;
   if (s === l || s.includes(l) || l.includes(s)) return true;
+  if (IRREGULAR_FORMS[l]?.includes(s) || IRREGULAR_FORMS[s]?.includes(l)) return true;
   let i = 0;
   while (i < s.length && i < l.length && s[i] === l[i]) i += 1;
   return i >= Math.min(4, Math.min(s.length, l.length) - 1) && i >= 3;

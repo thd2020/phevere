@@ -242,7 +242,18 @@ export function ankiTextFromBook(payload: BookPayload): string {
   };
   const head = ['#separator:tab', '#html:true', '#notetype:Basic', `#deck:${payload.book.title.replace(/[\r\n]/g, ' ')}`, '#columns:Front\tBack'];
   const body = payload.words.map((w) => {
-    const back = [w.reading ? `<i>${escapeText(w.reading)}</i>` : '', w.definition ? escapeText(w.definition) : ''].filter(Boolean).join('<br>');
+    const ctx = w.context && typeof w.context === 'object' ? (w.context as { sentence?: string; doc?: string; title?: string; app?: string }) : null;
+    const sentence = ctx?.sentence ? `<blockquote>${escapeText(ctx.sentence)}</blockquote>` : '';
+    const srcLabel = ctx?.doc || ctx?.title || ctx?.app || '';
+    const src = srcLabel ? `<small>${escapeText(srcLabel)}</small>` : '';
+    const back = [
+      w.reading ? `<i>${escapeText(w.reading)}</i>` : '',
+      w.definition ? escapeText(w.definition) : '',
+      sentence,
+      src,
+    ]
+      .filter(Boolean)
+      .join('<br>');
     return `${cell(escapeText(w.lemma))}\t${cell(back)}`;
   });
   return `${[...head, ...body].join('\n')}\n`;

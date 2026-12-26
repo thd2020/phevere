@@ -17,8 +17,23 @@ import java.util.List;
 public class SelectionAccessibilityService extends AccessibilityService {
   private static final String ITEM_TEXT_ID = "android:id/floating_toolbar_menu_item_text";
   private static final long COOLDOWN_MS = 1500;
+  private static final long PARA_MAX_AGE_MS = 15_000;
+  private static String recentPara;
+  private static long recentParaAt;
   private long pressedAt;
   private long overflowAt;
+
+  static synchronized String recentParagraphFor(String selected) {
+    if (recentPara == null || selected == null || selected.isEmpty()) return null;
+    if (SystemClock.uptimeMillis() - recentParaAt > PARA_MAX_AGE_MS) {
+      recentPara = null;
+      return null;
+    }
+    if (recentPara.toLowerCase(java.util.Locale.ROOT).contains(selected.toLowerCase(java.util.Locale.ROOT))) {
+      return recentPara;
+    }
+    return null;
+  }
 
   @Override
   public void onAccessibilityEvent(AccessibilityEvent event) {
@@ -87,13 +102,33 @@ public class SelectionAccessibilityService extends AccessibilityService {
     return null;
   }
 
-  /** Where the selected characters are, so the pop-up can open beside them. */
+  /** Where the selected characters are, and the surrounding paragraph when exposed. */
   private void rememberSelection(AccessibilityEvent event) {
     int from = Math.min(event.getFromIndex(), event.getToIndex());
     int to = Math.max(event.getFromIndex(), event.getToIndex());
     if (from < 0 || from == to || event.isPassword()) return;
-    Rect r = bounds(event.getSource(), from, to);
+    AccessibilityNodeInfo src = event.getSource();
+    Rect r = bounds(src, from, to);
     if (r != null) SelectionAnchor.remember(r);
+    if (src != null) {
+      CharSequence full = src.getText();
+      if (full != null && to <= full.length() && full.length() > to - from) {
+        int a = Math.max(0, from - 260);
+        int b = Math.min(full.length(), to + 260);
+        String slice = full.subSequence(a, b).toString();
+        int relStart = from - a;
+        int relEnd = to - a;
+        int prevNl = slice.lastIndexOf('\n', Math.max(0, relStart - 1));
+        int nextNl = slice.indexOf('\n', relEnd);
+        String para = slice.substring(prevNl >= 0 ? prevNl + 1 : 0, nextNl >= 0 ? nextNl : slice.length()).trim();
+        if (para.length() > to - from) {
+          synchronized (SelectionAccessibilityService.class) {
+            recentPara = para;
+            recentParaAt = SystemClock.uptimeMillis();
+          }
+        }
+      }
+    }
   }
 
   /** Screen bounds of the selected characters; the whole view when the app gives none. */

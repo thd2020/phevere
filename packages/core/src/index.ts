@@ -81,6 +81,7 @@ export {
 export { inferVocabGlossLang, formatVocabLangPair, vocabHeadwordLang, vocabLookupLang, vocabLangKey, savedForSpelling, vocabLanguages, filterVocabByLang, vocabLangChipsHtml, type VocabLanguages } from './vocab-lang';
 export {
   normalizeSourceContext,
+  mergeSourceContext,
   sourceContextFromJson,
   sourceContextToJson,
   cleanSourceUrl,

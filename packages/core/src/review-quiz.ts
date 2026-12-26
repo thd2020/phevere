@@ -925,7 +925,7 @@ export function clozeFromSentences(lemma: string, sentences: string[], pos?: unk
   for (const block of sentences) {
     for (const raw of clean(block).split(/(?<=[.!?。！？])\s*|\n+/)) {
       const sentence = raw.trim().replace(/^[“"‘']|[”"’']$/g, '');
-      if (!sentence || sentence.length > 220) continue;
+      if (!sentence || sentence.length > 320) continue;
       const re = clozePattern(lemma, pos);
       const m = re.exec(sentence);
       if (!m) continue;

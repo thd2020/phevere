@@ -110,6 +110,11 @@ function privateWindows() {
 function sentences() {
   const para = 'Mr. Tortoise smiled. In this braid of ideas, Bach, Escher and Gödel turn out to be the same strand! The end.';
   assert.equal(core.extractSentence(para, 'braid'), 'In this braid of ideas, Bach, Escher and Gödel turn out to be the same strand!');
+  assert.equal(
+    core.extractSentence('Dr. Smith read this braid e.g. at 3.14 p.m. carefully. Next sentence.', 'braid'),
+    'Dr. Smith read this braid e.g. at 3.14 p.m. carefully.',
+    'abbreviations and decimals do not split sentences',
+  );
   assert.equal(core.extractSentence('一条金色的辫子。哥德尔、埃舍尔和巴赫。完', '埃舍尔'), '哥德尔、埃舍尔和巴赫。');
   assert.equal(core.extractSentence(para, 'missing'), undefined);
   const long = `${'word '.repeat(120)}the strange loop ${'more '.repeat(120)}.`;
@@ -118,6 +123,10 @@ function sentences() {
   assert.ok(cut.startsWith('…') && cut.endsWith('…') && cut.includes('strange loop'));
   assert.deepEqual(core.findWordInSentence('Three braids of hair.', 'braid'), { index: 6, length: 6 });
   assert.deepEqual(core.findWordInSentence('An Eternal Golden Braid', 'braid'), { index: 18, length: 5 });
+  assert.equal(core.findWordInSentence('A wooden cart rolled by.', 'art'), null, 'substring inside another word must not match');
+  assert.deepEqual(core.findWordInSentence('She was running fast.', 'run'), { index: 8, length: 7 }, 'doubled-consonant inflection matches');
+  assert.deepEqual(core.findWordInSentence('They bought three geese.', 'goose'), { index: 18, length: 5 }, 'irregular plural matches');
+  assert.deepEqual(core.findWordInSentence('They bought three geese.', 'buy'), { index: 5, length: 6 }, 'irregular past tense matches');
   assert.equal(core.findWordInSentence('Nothing here', 'braid'), null);
   // The UIA reading becomes a context: URL from the document, sentence from the paragraph.
   const ctx = core.sourceFromWindow(
@@ -135,9 +144,15 @@ function sentences() {
   const pdf = core.sourceFromWindow('chrome', 'Gödel, Escher, Bach - Google Chrome', { url: 'https://example.org/books/GEB.pdf', page: 33 }, 'x');
   assert.equal(pdf.doc, 'GEB.pdf', 'a PDF tab is named from its address');
   assert.equal(pdf.page, 33);
+  const localPdf = core.sourceFromWindow('chrome', 'Gödel, Escher, Bach - Google Chrome', { url: 'file:///C:/Books/GEB.pdf', page: 14 }, 'x');
+  assert.equal(localPdf.doc, 'GEB.pdf', 'local file:// PDF keeps doc name while dropping local file URL');
+  assert.equal(localPdf.url, undefined);
+  assert.equal(localPdf.page, 14);
+  const arxiv = core.sourceFromWindow('chrome', 'Attention Is All You Need - Google Chrome', { url: 'https://arxiv.org/pdf/1706.03762' }, 'x');
+  assert.equal(arxiv.doc, 'arXiv 1706.03762.pdf', 'arXiv PDF URL derives document name');
   const reader = core.sourceFromWindow('AcroRd32', 'GEB.pdf - Adobe Acrobat Reader (64-bit)', { page: 12 }, 'braid');
   assert.deepEqual(reader, { app: 'Acrobat', doc: 'GEB.pdf', page: 12 });
-  return 12;
+  return 18;
 }
 
 function normalizing() {
@@ -149,6 +164,16 @@ function normalizing() {
   assert.equal(core.sourceContextFromJson('not json'), undefined);
   assert.deepEqual(core.sourceGroupOf({ doc: 'GEB.pdf', url: 'https://x.org/GEB.pdf' }), { key: 'doc:geb.pdf', kind: 'doc', label: 'GEB.pdf' });
   assert.deepEqual(core.sourceGroupOf({ url: 'https://www.en.wikipedia.org/wiki/Braid' }), { key: 'site:en.wikipedia.org', kind: 'site', label: 'en.wikipedia.org' });
+  assert.equal(core.siteOf('https://en.m.wikipedia.org/wiki/Braid'), 'en.wikipedia.org', 'mobile Wikipedia collapses to canonical host');
+  assert.equal(core.siteOf('https://old.reddit.com/r/books'), 'reddit.com', 'old.reddit collapses to reddit.com');
+  assert.equal(core.siteOf('https://twitter.com/example'), 'x.com', 'twitter.com collapses to x.com');
+  assert.deepEqual(
+    core.mergeSourceContext({ app: 'Chrome' }, { app: 'Chrome', url: 'https://en.wikipedia.org/wiki/Braid', sentence: 'A braid of ideas.' }),
+    { app: 'Chrome', url: 'https://en.wikipedia.org/wiki/Braid', sentence: 'A braid of ideas.' },
+    'field-level context merge keeps richer metadata',
+  );
+  assert.equal(core.lookupTextMatches('geese', 'goose'), true, 'irregular forms match source context');
+  assert.equal(core.lookupTextMatches('bought', 'buy'), true, 'irregular past tense matches source context');
   // A chat or reading app that shows no address groups by the app.
   assert.deepEqual(core.sourceGroupOf({ app: 'Kindle' }), { key: 'app:Kindle', kind: 'app', label: 'Kindle' });
   assert.deepEqual(core.sourceGroupOf({ app: 'Grok', appId: 'ai.x.grok' }), { key: 'app:Grok', kind: 'app', label: 'Grok', appId: 'ai.x.grok' });
@@ -259,7 +284,8 @@ async function sets(SQL) {
   assert.match(html, /Open word book/);
   assert.doesNotMatch(html, /data-source="doc:geb\.pdf">Make a word book/);
   assert.match(a.wordbookHeaderHtml(book.bookId, ctx), /value="GEB"/);
-  assert.match(a.wordbookHeaderHtml(book.bookId, ctx), /From geb\.pdf/);
+  assert.match(a.wordbookHeaderHtml(book.bookId, ctx), /From GEB\.pdf/, 'made book header preserves source casing');
+  assert.ok(a.scopeEntries('sources', ctx).length > 0, 'sources scope falls back cleanly to My words instead of empty list');
   // Progress belongs to the word: reviewing a saved word counts in the book.
   const fugue = (await a.listVocab(1000)).find((e) => e.lemma === 'fugue');
   await a.reviewVocab(fugue.id, 3);

@@ -14,7 +14,7 @@ contextBridge.exposeInMainWorld('ocrResultAPI', {
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('ocr-result-copy-text', text),
   copyImage: (png: ArrayBuffer): Promise<void> => ipcRenderer.invoke('ocr-result-copy-image', png),
   saveImage: (png: ArrayBuffer): Promise<{ saved: boolean }> => ipcRenderer.invoke('ocr-result-save-image', png),
-  lookup: (x: number, y: number, text: string) => ipcRenderer.send('show-popup', { x, y, text }),
+  lookup: (x: number, y: number, text: string, sentence?: string) => ipcRenderer.send('show-popup', { x, y, text, sentence }),
   translateInfo: (): Promise<{ languages: { code: string; name: string }[] }> => ipcRenderer.invoke('ocr-result-tr-info'),
   translateTarget: (sample: string): Promise<string> => ipcRenderer.invoke('ocr-result-tr-target', sample),
   setTranslateTarget: (code: string): Promise<void> => ipcRenderer.invoke('ocr-result-tr-set', code),

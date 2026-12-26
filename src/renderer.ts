@@ -2198,7 +2198,7 @@ function filterVocabEntries(entries: any[]): any[] {
     .toLowerCase();
   if (!q) return entries;
   return entries.filter((e) => {
-    const blob = [e.lemma, e.reading, e.definition, e.partOfSpeech, e.note, ...(e.sources || []), e.context?.doc, e.context?.title, e.context?.sentence]
+    const blob = [e.lemma, e.reading, e.definition, e.partOfSpeech, e.note, ...(e.sources || []), e.context?.doc, e.context?.title, e.context?.url, e.context?.app, e.context?.sentence]
       .filter(Boolean)
       .join(' ')
       .toLowerCase();
@@ -2422,7 +2422,7 @@ function prefetchReviewRecordings(): void {
 function renderLearn(): void {
   const pane = document.getElementById('paneLearn');
   if (!pane || pane.hidden) return;
-  const scope = wbCtx ? wbScope : 'mine';
+  const scope = wbCtx && wbScope !== 'sources' ? wbScope : 'mine';
   const pace = learner?.pace ?? null;
   const mineStarted = answerHistory ? mineStartedTodayFromHistory(answerHistory, vocabNotebookCache) : startedToday().length;
   if (!nbReview && (scope !== 'mine' || vocabNotebookCache.length)) {
@@ -2882,10 +2882,11 @@ function wireNotebookActions(root: HTMLElement): void {
         const ask = bookRemovalPrompt(id);
         const ok = await (window as any).vocabAPI?.confirm?.({ message: ask.title, detail: ask.detail, confirm: ask.confirm });
         if (!ok) return;
+        const fromSource = isUserBookId(id) && !!wordbookMeta(id)?.sourceKey;
         if (isUserBookId(id)) await wordbookApi()?.deleteBook(id);
         else await wordbookApi()?.unsubscribe(id);
-        if (wbScope === id) setWordsScope(isUserBookId(id) ? 'sources' : 'mine');
         await refreshWords();
+        if (wbScope === id) setWordsScope(fromSource && wbCtx && sourceGroups(wbCtx).length ? 'sources' : 'mine');
         rerenderActive();
         return;
       }

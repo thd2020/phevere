@@ -31,6 +31,8 @@ export interface MobilePrefs {
   /** 2 once audioVolume uses the doubled-gain scale above. */
   volumeScale?: number;
   floatingStrip: boolean;
+  /** Remember which app, site or sentence a saved word came from. */
+  rememberSources: boolean;
   /** Pictures beside the senses they illustrate in the Lexicon. */
   senseImages: boolean;
   notifyIncoming: boolean;
@@ -62,6 +64,7 @@ export const defaultPrefs = (): MobilePrefs => ({
   audioVolume: 0.5,
   volumeScale: 2,
   floatingStrip: true,
+  rememberSources: true,
   senseImages: true,
   notifyIncoming: true,
   notifySaved: true,

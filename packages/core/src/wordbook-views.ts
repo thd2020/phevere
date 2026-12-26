@@ -36,7 +36,7 @@ import {
 import { bookWordKey, type UserBook } from './wordbook-store';
 import { siteIconUrl, siteMonogram } from './source-context';
 import { vocabLookupLang } from './vocab-lang';
-import { addToBookButtonHtml, compareAz, copyButtonHtml, entryReadings, vocabSenses } from './vocab-view';
+import { addToBookButtonHtml, compareAz, copyButtonHtml, entryReadings, sourceFactHtml, sourceSentenceHtml, vocabSenses } from './vocab-view';
 import type { MenuItem } from './popover-menu';
 import { formatDate, formatNumber, formatPercent, t, tHtml, type MessageKey } from './i18n/runtime';
 
@@ -147,7 +147,10 @@ export function wordbookHeaderHtml(scope: WordsScope, ctx: WordsContext, now = D
   const meta = wordbookMeta(scope);
   if (!meta) return '';
   const p = bookProgress(scope, ctx, now);
-  if (meta.user) return madeBookHeaderHtml(scope, meta.title, meta.sourceKey, p);
+  if (meta.user) {
+    const matchedGroup = meta.sourceKey ? sourceGroups(ctx).find((g) => g.key === meta.sourceKey) : undefined;
+    return madeBookHeaderHtml(scope, meta.title, matchedGroup?.label || meta.sourceKey, p);
+  }
   return `<section class="wb-head">
     ${progressRingSvg(p.known, p.learning, p.total, 64)}
     <div class="wb-head__text">
@@ -159,8 +162,8 @@ export function wordbookHeaderHtml(scope: WordsScope, ctx: WordsContext, now = D
 }
 
 /** A made book: its title can be edited in place and words added by name. */
-function madeBookHeaderHtml(bookId: string, title: string, sourceKey: string | undefined, p: BookProgress): string {
-  const from = sourceKey ? sourceKey.replace(/^(doc|site|app):/, '') : '';
+function madeBookHeaderHtml(bookId: string, title: string, sourceLabelOrKey: string | undefined, p: BookProgress): string {
+  const from = sourceLabelOrKey ? sourceLabelOrKey.replace(/^(doc|site|app):/, '') : '';
   const id = esc(bookId);
   return `<section class="wb-head wb-head--made">
     ${progressRingSvg(p.known, p.learning, p.total, 64)}
@@ -191,7 +194,7 @@ export function wordBookBadgesHtml(e: { books?: string[] | null }, except = ''):
   return badgesHtml(e.books || undefined, except);
 }
 
-/** An opened row: pronunciation, part of speech and the first senses, as My words shows them. */
+/** An opened row: pronunciation, part of speech, first senses, and captured original sentence/source. */
 function briefHtml(e: WordsEntry, loading: boolean): string {
   const senses = vocabSenses(e.definition).slice(0, BRIEF_SENSES);
   const ipa = entryReadings(e)[0]?.ipa || '';
@@ -201,7 +204,9 @@ function briefHtml(e: WordsEntry, loading: boolean): string {
     : loading
       ? `<span class="wb-brief__wait" aria-label="${tHtml('common.loading')}"><i></i><i></i></span>`
       : `<p class="wb-brief__none">${tHtml('notebook.books.noDefinition')}</p>`;
-  return `<div class="wb-brief">${ipa || pos ? `<p class="wb-brief__head">${ipa ? `<span class="wb-brief__ipa">${esc(ipa)}</span>` : ''}${pos ? `<span class="wb-brief__pos">${esc(pos)}</span>` : ''}</p>` : ''}${body}</div>`;
+  const quote = sourceSentenceHtml(e.context, e.lemma);
+  const src = sourceFactHtml(e.context);
+  return `<div class="wb-brief">${ipa || pos ? `<p class="wb-brief__head">${ipa ? `<span class="wb-brief__ipa">${esc(ipa)}</span>` : ''}${pos ? `<span class="wb-brief__pos">${esc(pos)}</span>` : ''}</p>` : ''}${body}${quote}${src ? `<p class="wb-brief__src">${src}</p>` : ''}</div>`;
 }
 
 /**
@@ -378,12 +383,47 @@ function sourceRowHtml(g: SourceGroup, ctx: WordsContext, now: number): string {
     }`;
   } else action = `<button type="button" class="nbv-primary" data-act="src-book" data-source="${key}">${tHtml('notebook.books.makeBook')}</button>`;
   const last = g.latest ? formatDate(g.latest, { day: 'numeric', month: 'short' }) : '';
+  const withSentence = g.entries.filter((e) => !!e.context?.sentence).length;
+  const pages = [...new Set(g.entries.map((e) => e.context?.page).filter((p): p is number => typeof p === 'number' && p > 0))].sort((a, b) => a - b);
+  const pageSpan = pages.length === 1
+    ? t('notebook.list.page', { page: String(pages[0]) })
+    : pages.length > 1
+      ? t('notebook.list.page', { page: `${pages[0]}–${pages[pages.length - 1]}` })
+      : '';
+  // Expandable context list: every word saved from this source with its original sentence, page, and link.
+  const detailRows = g.entries
+    .slice()
+    .reverse()
+    .map((e) => {
+      const lang = vocabLookupLang({ lemma: e.lemma, sourceLang: e.sourceLang || undefined });
+      const quote = sourceSentenceHtml(e.context, e.lemma);
+      const pg = e.context?.page ? `<span class="wb-src__pg">${esc(t('notebook.list.page', { page: String(e.context.page) }))}</span>` : '';
+      const titleLink = e.context?.title && e.context.title !== g.label
+        ? e.context.url
+          ? `<a class="wb-src__link" href="${esc(e.context.url)}" target="_blank" rel="noopener noreferrer">${esc(e.context.title)}</a>`
+          : `<span class="wb-src__title">${esc(e.context.title)}</span>`
+        : e.context?.url
+          ? `<a class="wb-src__link" href="${esc(e.context.url)}" target="_blank" rel="noopener noreferrer">${esc(e.context.url.replace(/^https?:\/\//i, '').slice(0, 60))}</a>`
+          : '';
+      return `<li class="wb-src__entry">
+        <div class="wb-src__entry-head">
+          <button type="button" class="wb-src__entry-word" data-act="lookup" data-q="${esc(e.lemma)}"${lang ? ` data-lang="${esc(lang)}"` : ''}>${esc(e.lemma)}</button>
+          ${pg}${titleLink}
+        </div>
+        ${quote}
+      </li>`;
+    })
+    .join('');
+  const details = withSentence > 0 || words.length > SOURCE_WORDS_SHOWN || pages.length > 0
+    ? `<details class="wb-src__details"><summary class="wb-src__details-sum">${tHtml('notebook.words', { count: words.length })}${withSentence ? ` · ${fmt(withSentence)} ❝` : ''}</summary><ol class="wb-src__entries">${detailRows}</ol></details>`
+    : '';
   return `<li class="wb-src wb-src--${g.kind}">
     ${sourceIconHtml(g)}
     <div class="wb-src__main">
       <h3 class="wb-src__name" title="${esc(g.label)}">${esc(g.label)}</h3>
-      <p class="wb-src__meta"><span>${tHtml('notebook.words', { count: words.length })}</span>${last ? `<span>${esc(last)}</span>` : ''}</p>
+      <p class="wb-src__meta"><span>${tHtml('notebook.words', { count: words.length })}</span>${pageSpan ? `<span>${esc(pageSpan)}</span>` : ''}${last ? `<span>${esc(last)}</span>` : ''}</p>
       <div class="wb-src__words">${chips}${more}</div>
+      ${details}
     </div>
     <div class="wb-src__acts">${action}</div>
   </li>`;
@@ -475,7 +515,7 @@ export function bookPickItems(word: string, books: UserBook[]): MenuItem[] {
 
 /** Book rows for the Review plan panel: today's new and due words and progress per book. */
 export function reviewBookRows(scope: WordsScope, ctx: WordsContext, now = Date.now()): BookProgress[] {
-  if (scope === 'mine') return [];
+  if (scope === 'mine' || scope === 'sources') return [];
   const ids = scope === 'all' ? ctx.subs.map((s) => s.bookId) : [scope];
   return ids.filter((id) => ctx.books.has(id)).map((id) => bookProgress(id, ctx, now));
 }

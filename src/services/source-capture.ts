@@ -15,7 +15,7 @@
 import { execFile, spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { lookupTextMatches, parseWindowTitle, sourceFromWindow, type SourceContext, type WindowReading } from '@phevere/core';
+import { lookupTextMatches, normalizeSourceContext, parseWindowTitle, sourceFromWindow, type SourceContext, type WindowReading } from '@phevere/core';
 import { wrapConsole } from '../logger';
 
 const console = wrapConsole('source-capture');
@@ -198,7 +198,7 @@ function ensureHost(): ChildProcess | null {
 }
 
 /** Asks the UIA reader about one window; null on any failure or after the timeout. */
-export function readWindow(hwnd: string, kind: string): Promise<WindowReading | null> {
+export function readWindow(hwnd: string, kind: string, origin = 'selection'): Promise<WindowReading | null> {
   const child = ensureHost();
   if (!child?.stdin) return Promise.resolve(null);
   const id = nextId++;
@@ -218,7 +218,7 @@ export function readWindow(hwnd: string, kind: string): Promise<WindowReading | 
       timeouts = 0;
       resolve(r);
     });
-    child.stdin!.write(`${JSON.stringify({ id, hwnd, kind })}\n`);
+    child.stdin!.write(`${JSON.stringify({ id, hwnd, kind, origin })}\n`);
   });
 }
 
@@ -274,19 +274,28 @@ async function captureDarwin(text: string): Promise<SourceContext | null> {
 /* ------------------------------------------------------------------ public */
 
 /**
- * Starts capturing where `text` is being looked up. Call it when a selection or hover lookup
- * opens the pop-up, before the pop-up is shown. Returns at once.
+ * Starts capturing where `text` is being looked up. Call it when a selection, hover, OCR, or
+ * media lookup opens the pop-up, before the pop-up is shown. Returns at once.
  */
-export function noteLookupSource(text: string, now = Date.now()): void {
+export function noteLookupSource(
+  text: string,
+  optsOrNow: number | { origin?: string; context?: SourceContext | null; now?: number } = Date.now(),
+): void {
   const t = String(text || '').trim();
   if (!t) return;
+  const opts = typeof optsOrNow === 'number' ? { now: optsOrNow } : optsOrNow || {};
+  const now = opts.now ?? Date.now();
+  const origin = opts.origin || 'selection';
   let result: Promise<SourceContext | null> | null = null;
-  if (process.platform === 'win32') {
+  if (opts.context) {
+    const direct = normalizeSourceContext(opts.context);
+    if (direct) result = Promise.resolve(direct);
+  } else if (process.platform === 'win32') {
     const fg = readForegroundWindow();
     if (!fg || fg.pid === process.pid || !fg.process) return;
     const parsed = parseWindowTitle(fg.process, fg.title);
     if (parsed.private) return;
-    result = readWindow(fg.hwnd, parsed.kind)
+    result = readWindow(fg.hwnd, parsed.kind, origin)
       .catch((): null => null)
       .then((reading) => sourceFromWindow(fg.process, fg.title, reading, t));
   } else if (process.platform === 'darwin') {
@@ -297,9 +306,13 @@ export function noteLookupSource(text: string, now = Date.now()): void {
   recent.length = Math.min(recent.length, 8);
 }
 
-/** The context of the most recent lookup that matches a word being saved, or null. */
-export async function sourceForSavedWord(lemma: string, now = Date.now()): Promise<SourceContext | null> {
-  const hit = recent.find((p) => now - p.at < KEEP_MS && lookupTextMatches(p.text, lemma));
+/** The context of the most recent lookup that matches a word being saved (or its original selected form), or null. */
+export async function sourceForSavedWord(lemma: string, rawQuery?: string, now = Date.now()): Promise<SourceContext | null> {
+  const hit = recent.find(
+    (p) =>
+      now - p.at < KEEP_MS &&
+      (lookupTextMatches(p.text, lemma) || (!!rawQuery && lookupTextMatches(p.text, rawQuery))),
+  );
   if (!hit) return null;
   try {
     return await hit.result;

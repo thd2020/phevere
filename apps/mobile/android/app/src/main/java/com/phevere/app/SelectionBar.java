@@ -37,8 +37,10 @@ final class SelectionBar {
   static final String EXTRA_VIA_HOOK = "com.phevere.app.VIA_HOOK";
   /** Where the selection is, read cheaply in the hooked app (see putSource). */
   static final String EXTRA_SOURCE_APP = "com.phevere.app.SOURCE_APP";
+  static final String EXTRA_SOURCE_PKG = "com.phevere.app.SOURCE_PKG";
   static final String EXTRA_SOURCE_TITLE = "com.phevere.app.SOURCE_TITLE";
   static final String EXTRA_SOURCE_URL = "com.phevere.app.SOURCE_URL";
+  static final String EXTRA_SOURCE_SENTENCE = "com.phevere.app.SOURCE_SENTENCE";
   /** Set once per process: whichever entry (modern or legacy) hooks first wins. */
   static final String INSTALLED_PROPERTY = "phevere.selectionbar.installed";
 
@@ -215,14 +217,44 @@ final class SelectionBar {
     return null;
   }
 
+  private static String selectedParagraph(View view) {
+    if (view instanceof TextView) {
+      TextView tv = (TextView) view;
+      int start = Math.min(tv.getSelectionStart(), tv.getSelectionEnd());
+      int end = Math.max(tv.getSelectionStart(), tv.getSelectionEnd());
+      CharSequence full = tv.getText();
+      if (full != null && start >= 0 && end > start && end <= full.length() && full.length() > end - start) {
+        int a = Math.max(0, start - 260);
+        int b = Math.min(full.length(), end + 260);
+        String slice = full.subSequence(a, b).toString();
+        int relStart = start - a;
+        int relEnd = end - a;
+        int prevNl = slice.lastIndexOf('\n', Math.max(0, relStart - 1));
+        int nextNl = slice.indexOf('\n', relEnd);
+        String para = slice.substring(prevNl >= 0 ? prevNl + 1 : 0, nextNl >= 0 ? nextNl : slice.length()).trim();
+        if (para.length() > end - start) return para;
+      }
+    }
+    if (view instanceof ViewGroup) {
+      ViewGroup group = (ViewGroup) view;
+      for (int i = 0; i < group.getChildCount(); i++) {
+        String p = selectedParagraph(group.getChildAt(i));
+        if (p != null) return p;
+      }
+    }
+    return null;
+  }
+
   /**
-   * The app's name, the Activity's title, and the URL when the selection is in a focused WebView.
-   * Each is one call on objects the bar already holds; nothing is searched or copied.
+   * The app's name, package, Activity title, URL (in a focused WebView), and surrounding paragraph
+   * when the selection lives in a TextView.
    */
   static void putSource(Intent intent, Window window) {
     if (intent == null || window == null) return;
     try {
       Context c = window.getContext();
+      String pkg = c.getPackageName();
+      if (pkg != null && !pkg.isEmpty()) intent.putExtra(EXTRA_SOURCE_PKG, pkg);
       CharSequence app = c.getApplicationInfo().loadLabel(c.getPackageManager());
       if (app != null) intent.putExtra(EXTRA_SOURCE_APP, app.toString());
       while (c instanceof android.content.ContextWrapper && !(c instanceof android.app.Activity)) {
@@ -237,6 +269,8 @@ final class SelectionBar {
         String url = ((android.webkit.WebView) focus).getUrl();
         if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) intent.putExtra(EXTRA_SOURCE_URL, url);
       }
+      String para = selectedParagraph(window.getDecorView());
+      if (para != null && !para.isEmpty()) intent.putExtra(EXTRA_SOURCE_SENTENCE, para);
     } catch (RuntimeException ignored) {
     }
   }

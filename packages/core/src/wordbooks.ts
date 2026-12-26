@@ -213,15 +213,16 @@ export function wordStatus(e: WordsEntry): WordStatus {
   return level === 3 ? 'known' : 'learning';
 }
 
-/** The words a scope shows. Book order for a book, newest first for My words. */
+/** The words a scope shows. Book order for a book, newest first for My words (and Sources when read as a study pool). */
 export function scopeEntries(scope: WordsScope, ctx: WordsContext): WordsEntry[] {
+  const effective = scope === 'sources' ? 'mine' : scope;
   const withBooks = (e: NotebookEntry): WordsEntry => {
     const k = bookWordKey(e.lemma);
     const match = matchesBookLang(e);
     return { ...e, books: match ? ctx.index.get(k) : undefined, known: match ? !!ctx.progress.get(k)?.known : false, saved: true };
   };
-  if (scope === 'mine') return ctx.mine.map(withBooks);
-  if (scope === 'all') {
+  if (effective === 'mine') return ctx.mine.map(withBooks);
+  if (effective === 'all') {
     const out = ctx.mine.map(withBooks);
     const seen = new Set(out.map((e) => vocabLangKey({ lemma: clean(e.lemma), sourceLang: clean(e.sourceLang) || undefined })));
     for (const s of ctx.subs) {
@@ -234,7 +235,7 @@ export function scopeEntries(scope: WordsScope, ctx: WordsContext): WordsEntry[]
     }
     return out;
   }
-  return (ctx.books.get(scope) || []).map((w) => bookEntry(w, ctx));
+  return (ctx.books.get(effective) || []).map((w) => bookEntry(w, ctx));
 }
 
 /** The words of a scope that Learn studies and counts (`isLearnable`); Words still shows every entry. */
@@ -509,9 +510,10 @@ export function pickNewBookWords(
  * words are spread evenly among the reviews.
  */
 export function scopeReviewPlan(scope: WordsScope, ctx: WordsContext, opts: ScopeReviewOptions = {}): QueuePlan {
+  const effective = scope === 'sources' ? 'mine' : scope;
   const now = opts.now ?? Date.now();
   const end = nextDayStart(now);
-  const entries = learnScopeEntries(scope, ctx);
+  const entries = learnScopeEntries(effective, ctx);
   const due = dedupeLemmas(
     entries
       .filter((e) => !isNewWord(e) && !e.known && e.reviewDue != null && Number(e.reviewDue) < end)
@@ -520,8 +522,8 @@ export function scopeReviewPlan(scope: WordsScope, ctx: WordsContext, opts: Scop
   let mineFresh: WordsEntry[] = [];
   let mineLeft = 0;
   let mineWaiting = 0;
-  const withMine = scope === 'mine' || scope === 'all';
-  const bookIds = scope === 'mine' ? [] : scope === 'all' ? ctx.subs.map((s) => s.bookId) : [scope];
+  const withMine = effective === 'mine' || effective === 'all';
+  const bookIds = effective === 'mine' ? [] : effective === 'all' ? ctx.subs.map((s) => s.bookId) : [effective];
   const progress = bookIds.map((id) => bookProgress(id, ctx, now, opts.history));
   const mineGoal = withMine ? opts.mineGoal ?? DEFAULT_DAILY_NEW : 0;
   const bookGoals = progress.reduce((s, p) => s + p.dailyNew, 0);
