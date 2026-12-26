@@ -262,16 +262,12 @@ jobs:
         with:
           subject-path: ${{ steps.pkg.outputs.exe }}
 
-  # macos-15-intel cross-compiles both x64 and arm64 (forge.config.js rebuildDarwinAx +
-  # prebuilt darwin/arm64 ONNX/koffi), avoiding macos-latest ARM64 runner capacity timeouts.
+  # Build both x64 and arm64 DMGs sequentially on ONE macos-15-intel runner (sharing one
+  # npm ci and avoiding parallel macOS runner contention under GitHub's capacity limits).
   release-mac:
     if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.targets == 'all' || github.event.inputs.targets == 'desktop' || github.event.inputs.targets == 'macos'))
     runs-on: macos-15-intel
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        electron_arch: [arm64, x64]
     permissions:
       contents: write
       id-token: write
@@ -284,40 +280,51 @@ jobs:
           cache: npm
       - name: Install (includes AX native addon)
         run: npm ci
-      - name: Make unsigned DMG (${{ matrix.electron_arch }})
-        run: "npm run make:mac:${{ matrix.electron_arch }}"
-      - name: Locate DMG
+      - name: Make unsigned DMGs (x64 and arm64)
+        run: |
+          npm run make:mac:x64
+          npm run make:mac:arm64
+      - name: Locate DMGs
         id: pkg
         shell: bash
         run: |
           shopt -s nullglob
-          files=(out/make/dmg/Phevere-*-darwin-${{ matrix.electron_arch }}.dmg)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "Phevere-*-darwin-${{ matrix.electron_arch }}.dmg not found under out/make/dmg" >&2
+          x64=(out/make/dmg/Phevere-*-darwin-x64.dmg)
+          arm64=(out/make/dmg/Phevere-*-darwin-arm64.dmg)
+          if [ ${#x64[@]} -eq 0 ] || [ ${#arm64[@]} -eq 0 ]; then
+            echo "Expected both x64 and arm64 DMGs under out/make/dmg" >&2
+            ls -la out/make/dmg || true
             exit 1
           fi
-          echo "dmg=${files[0]}" >> "$GITHUB_OUTPUT"
-          echo "name=$(basename "${files[0]}")" >> "$GITHUB_OUTPUT"
-          echo "Found ${files[0]}"
-      - name: Remove existing asset with the same name
+          {
+            echo "files<<EOF"
+            printf '%s\n' "${x64[0]}" "${arm64[0]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "Found ${x64[0]} and ${arm64[0]}"
+      - name: Remove existing assets with the same names
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.attach_tag || github.ref_name }}
-          ASSET: ${{ steps.pkg.outputs.name }}
-        shell: pwsh
-        run: ./scripts/gh-delete-release-asset.ps1
+          FILES: ${{ steps.pkg.outputs.files }}
+        shell: bash
+        run: |
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            ASSET="$(basename "$f")" pwsh ./scripts/gh-delete-release-asset.ps1
+          done <<< "$FILES"
       - name: Upload GitHub Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.attach_tag || github.ref_name }}
-          files: ${{ steps.pkg.outputs.dmg }}
+          files: ${{ steps.pkg.outputs.files }}
           fail_on_unmatched_files: true
           generate_release_notes: false
           make_latest: false
-      - name: Attest DMG
+      - name: Attest DMGs
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-path: ${{ steps.pkg.outputs.dmg }}
+          subject-path: ${{ steps.pkg.outputs.files }}
 
   # deb, rpm and AppImage per arch. Ubuntu 22.04 (glibc 2.35) for the widest reach.
   release-linux:

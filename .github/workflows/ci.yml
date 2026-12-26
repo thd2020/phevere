@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   # Offline suite (scripts/run-tests.js). Windows because the popup tests open hidden
@@ -68,33 +68,91 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # macos-15-intel cross-compiles both x64 and arm64 (forge.config.js rebuildDarwinAx +
-  # prebuilt darwin/arm64 ONNX/koffi); macos-latest (macos-26 arm64) drops queued jobs after
-  # 15 min under GitHub's ARM64 runner capacity shortage.
-  macos-ocr-pack:
+  # Run both macOS architectures (x64 + arm64 cross-compile) and the iOS IPA build on ONE
+  # macos-15-intel runner per push so CI never competes for three macOS runners at once
+  # under GitHub's hosted macOS capacity limits.
+  macos-and-ios:
     runs-on: macos-15-intel
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        electron_arch: [arm64, x64]
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # iOS build number counts commits
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
       - name: Install (includes AX native addon)
         run: npm ci
-      - name: Package darwin (${{ matrix.electron_arch }}) and verify OCR natives
+      - name: Package darwin (x64) and verify OCR natives
         run: |
-          npx electron-forge package --platform darwin --arch ${{ matrix.electron_arch }}
-          node scripts/verify-ocr-pack.js --dir out/phevere-darwin-${{ matrix.electron_arch }}
-      - name: Upload unpackaged app
+          npx electron-forge package --platform darwin --arch x64
+          node scripts/verify-ocr-pack.js --dir out/phevere-darwin-x64
+      - name: Upload unpackaged darwin x64 app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: phevere-darwin-${{ matrix.electron_arch }}
-          path: out/phevere-darwin-${{ matrix.electron_arch }}
+          name: phevere-darwin-x64
+          path: out/phevere-darwin-x64
+          if-no-files-found: error
+          retention-days: 7
+      - name: Package darwin (arm64) and verify OCR natives
+        run: |
+          npx electron-forge package --platform darwin --arch arm64
+          node scripts/verify-ocr-pack.js --dir out/phevere-darwin-arm64
+      - name: Upload unpackaged darwin arm64 app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phevere-darwin-arm64
+          path: out/phevere-darwin-arm64
+          if-no-files-found: error
+          retention-days: 7
+      - name: Sync phone UI and fetch sherpa-onnx for iOS
+        run: |
+          npm run mobile:sync
+          bash apps/mobile/scripts/prepare-ios-speech.sh
+      - name: Build iOS app
+        working-directory: apps/mobile/ios/App
+        run: |
+          set -euo pipefail
+          if [ -f Podfile ]; then
+            pod install
+            PROJECT_ARGS=(-workspace App.xcworkspace)
+          else
+            PROJECT_ARGS=(-project App.xcodeproj)
+          fi
+          xcodebuild \
+            "${PROJECT_ARGS[@]}" \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" \
+            MARKETING_VERSION="$(node -p "require('../../package.json').version")" \
+            build
+      - name: Package IPA
+        working-directory: apps/mobile/ios/App
+        run: |
+          set -euo pipefail
+          APP="$PWD/build/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP"
+          rm -rf ipa
+          mkdir -p ipa/Payload
+          ditto "$APP" ipa/Payload/App.app
+          (cd ipa && zip -qry ../Phevere.ipa Payload)
+          # sherpa-onnx and onnxruntime are static libraries linked into the app binary.
+          grep -aq SherpaOnnxCreateOfflineTts "$APP/App"
+          grep -aq OrtGetApiBase "$APP/App"
+          ls -l Phevere.ipa
+      - name: Upload IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phevere-ios
+          path: apps/mobile/ios/App/Phevere.ipa
           if-no-files-found: error
           retention-days: 7
 
@@ -225,69 +283,4 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Xcode on macos-15-intel natively cross-compiles iphoneos (arm64) without hitting
-  # GitHub's macos-latest ARM64 runner-acquisition timeouts.
-  ios-ipa:
-    runs-on: macos-15-intel
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0  # the build number counts commits
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-          cache: npm
-      - name: Install JS deps and sync phone UI
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-        run: |
-          npm ci --ignore-scripts
-          npm run mobile:sync
-      - name: Fetch sherpa-onnx for the Neural voices
-        run: bash apps/mobile/scripts/prepare-ios-speech.sh
-      - name: Build iOS app
-        working-directory: apps/mobile/ios/App
-        run: |
-          set -euo pipefail
-          if [ -f Podfile ]; then
-            pod install
-            PROJECT_ARGS=(-workspace App.xcworkspace)
-          else
-            PROJECT_ARGS=(-project App.xcodeproj)
-          fi
-          xcodebuild \
-            "${PROJECT_ARGS[@]}" \
-            -scheme App \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$PWD/build" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" \
-            MARKETING_VERSION="$(node -p "require('../../package.json').version")" \
-            build
-      - name: Package IPA
-        working-directory: apps/mobile/ios/App
-        run: |
-          set -euo pipefail
-          APP="$PWD/build/Build/Products/Release-iphoneos/App.app"
-          test -d "$APP"
-          rm -rf ipa
-          mkdir -p ipa/Payload
-          ditto "$APP" ipa/Payload/App.app
-          (cd ipa && zip -qry ../Phevere.ipa Payload)
-          # sherpa-onnx and onnxruntime are static libraries linked into the app binary.
-          grep -aq SherpaOnnxCreateOfflineTts "$APP/App"
-          grep -aq OrtGetApiBase "$APP/App"
-          ls -l Phevere.ipa
-      - name: Upload IPA
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: phevere-ios
-          path: apps/mobile/ios/App/Phevere.ipa
-          if-no-files-found: error
-          retention-days: 7
+

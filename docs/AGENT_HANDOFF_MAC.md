@@ -110,7 +110,7 @@ CGEvent / AX → debounce → N-API TSFN (text, x, y)
 
 Coordinates: Electron/CGEvent top-left of primary; AX bounds converted from Cocoa bottom-left of primary. **Multi-monitor is untested.**
 
-Windows `node-gyp rebuild` was verified after the gyp split (UIA `.node` still builds). Darwin CI (`macos-ocr-pack`) compiles `ax_selection_monitor.mm` for x64 and arm64.
+Windows `node-gyp rebuild` was verified after the gyp split (UIA `.node` still builds). Darwin CI (`macos-and-ios`) compiles `ax_selection_monitor.mm` for x64 and arm64 on one `macos-15-intel` runner.
 
 ---
 

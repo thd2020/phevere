@@ -103,5 +103,10 @@ for (const wfName of ['ci.yml', 'release.yml']) {
   assert.doesNotMatch(wfText, /npmmirror\.com|mirrors\.cloud\.tencent/i, `${wfName} must not force China mirrors on GitHub runners`);
   assert.doesNotMatch(wfText, /^\s*(?:runs-on|os):\s*macos-latest\b/m, `${wfName} must not target starved macos-latest ARM64 runners`);
 }
+const ciWorkflow = yaml.load(fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8'));
+const ciMacJobs = Object.entries(ciWorkflow.jobs).filter(([, j]) => /^macos/i.test(String(j['runs-on'] || '')));
+assert.equal(ciMacJobs.length, 1, 'ci.yml must use a single macOS runner job to avoid runner-acquisition contention');
+assert.ok(!ciMacJobs[0][1].strategy?.matrix, 'ci.yml macOS job must not fan out into parallel macOS runners');
+assert.ok(!workflow.jobs['release-mac'].strategy?.matrix, 'release.yml release-mac must build x64 and arm64 on one macOS runner');
 
 console.log(`Android release configuration passed: ${rejected} invalid signing-input cases, ${selections} dispatch selections, tag selection, CI hygiene and static release guards. Gradle/native signing not executed.`);

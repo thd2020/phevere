@@ -1,6 +1,6 @@
 # Publishing a GitHub release
 
-2026-12-26: CI and release workflows now run both macOS DMGs (x64 and arm64) and the iOS IPA on `macos-15-intel` (avoiding `macos-latest` ARM64 runner-acquisition timeouts), and GitHub Actions fetches npm and Electron from official endpoints instead of China mirrors. You can also retry only macOS DMGs onto an existing tag with `targets=macos`.
+2026-12-26: CI now runs macOS x64, macOS arm64, and the iOS IPA sequentially on a single `macos-15-intel` runner (`macos-and-ios`), and `release-mac` builds both DMGs on one `macos-15-intel` runner, avoiding GitHub's `macos-latest` ARM64 outage and parallel macOS runner contention. GitHub Actions fetches npm and Electron from official endpoints instead of China mirrors. You can also retry only macOS DMGs onto an existing tag with `targets=macos`.
 
 2026-12-26: Starting with `4.4.0`, every release must include written release notes at `docs/release-notes/vx.y.z.md`. `.github/workflows/tag-release.yml` checks that the file exists alongside the `CHANGELOG.md` section before tagging, and `.github/workflows/release.yml` publishes it directly as the GitHub Release body.
 
