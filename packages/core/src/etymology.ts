@@ -286,7 +286,24 @@ export function scanTemplates(wikitext: string): RawTemplate[] {
 }
 
 function cleanWikiInline(raw: string): string {
-  return raw
+  let s = raw;
+  // Unwrap simple nested display templates inside parameter values (e.g. {{glossary|suffix}}, {{w|Page|Label}}).
+  for (let pass = 0; pass < 3 && s.includes('{{'); pass++) {
+    const next = s.replace(
+      /\{\{\s*(?:glossary|lg|w|pedlink|m|l|lang|nowrap|nobr|em|strong|smallcaps|sc|sup|sub)\s*\|([^{}]*)\}\}/gi,
+      (_full, body: string) => {
+        const parts = body
+          .split('|')
+          .filter((x) => !x.includes('='))
+          .map((x) => x.trim())
+          .filter(Boolean);
+        return parts[parts.length - 1] || '';
+      },
+    );
+    if (next === s) break;
+    s = next;
+  }
+  return s
     .replace(/\[\[[^\]|]+\|([^\]]+)\]\]/g, '$1')
     .replace(/\[\[([^\]]+)\]\]/g, '$1')
     .replace(/'''([^']*)'''/g, '$1')
@@ -449,9 +466,7 @@ export function templateToLinks(t: RawTemplate): EtymologyLink[] {
   const displayAlt = (t.named.alt ? parseInlineModifiers(t.named.alt).term : mod.alt) || (altMod.term && altMod.term !== '-' ? altMod.term : '');
   const term = primary === '-'
     ? undefined
-    : displayAlt && !primary
-      ? displayAlt
-      : primary || undefined;
+    : displayAlt || primary || undefined;
   const transliteration = t.named.tr || mod.tr || undefined;
   const gloss = mod.t || glossOf(t, usesTargetFirst ? 4 : 3);
 
@@ -558,6 +573,8 @@ function renderLink(
   lit?: string,
   templateName?: string,
   sectionLangCode?: string,
+  suppressLang?: boolean,
+  posNote?: string,
 ): string {
   if (link.relation === 'affix' || link.relation === 'blend') {
     const joined = (link.parts || []).join(' + ');
@@ -581,9 +598,10 @@ function renderLink(
   const sameLangFormation = link.relation === 'clipping' || link.relation === 'back-formation';
   const sameLangMention =
     link.relation === 'mention' &&
-    !!sectionLangCode &&
-    !!link.languageCode &&
-    link.languageCode.toLowerCase() === sectionLangCode.toLowerCase();
+    (suppressLang ||
+      (!!sectionLangCode &&
+        !!link.languageCode &&
+        link.languageCode.toLowerCase() === sectionLangCode.toLowerCase()));
   if (link.language && !sameLangFormation && !sameLangMention) pieces.push(link.language);
   if (link.term) pieces.push(link.term);
 
@@ -592,6 +610,8 @@ function renderLink(
   if (link.transliteration) parens.push(link.transliteration);
   if (link.gloss) parens.push(`“${link.gloss}”`);
   if (lit) parens.push(`literally “${cleanWikiInline(lit)}”`);
+  const cleanPos = posNote ? cleanWikiInline(posNote) : '';
+  if (cleanPos && !link.gloss) parens.push(cleanPos);
   if (parens.length) rendered += ` (${parens.join(', ')})`;
   return rendered;
 }
@@ -678,7 +698,7 @@ const SELF_PREFIXED_TEMPLATES = new Set([
 
 /** Categorization/maintenance/layout-wrapper templates that render nothing in prose. */
 const INVISIBLE_TEMPLATES = new Set([
-  'root', 'rfe', 'rfv-etym', 'wikipedia', 'wp', 'slim-wikipedia', 'commons',
+  'root', 'pie word', 'rfe', 'rfv-etym', 'wikipedia', 'wp', 'slim-wikipedia', 'commons',
   'commonscat', 'wikisource', 'anchor', 'zh-see', 'ja-see', 'was wotd', 'wotd',
   'audio', 'col-top', 'col-bottom', 'rel-top', 'rel-bottom', 'top2', 'top3', 'top4',
   'mid2', 'mid3', 'mid4', 'bottom', 'c', 'topics', 'top', 'catlangname', 'cln',
@@ -825,6 +845,22 @@ function inlineTemplateText(t: RawTemplate): string {
       const cite = [t.named.year, t.named.author, t.named.title].filter(Boolean).map(cleanWikiInline).join(', ');
       return cite ? `\n\n> ${passage} — ${cite}\n\n` : `\n\n> ${passage}\n\n`;
     }
+    case 'nb...':
+    case '...': {
+      // On Wiktionary, {{nb...}} and {{...}} render a bracketed ellipsis or "[and other forms]";
+      // positional parameter 1 is only the hover tooltip text (e.g. a long list of Middle English
+      // spelling variants) and must NOT be dumped inline into the prose.
+      const noSpace = /^(?:1|yes|true)$/i.test(t.named.nospace || '');
+      const otherForms = /^(?:1|yes|true)$/i.test(t.named.otherforms || '');
+      const label = otherForms
+        ? 'and other forms' // i18n-ignore: Wiktionary English etymology template text
+        : t.named.text
+          ? cleanWikiInline(t.named.text)
+          : '…';
+      const lead = noSpace ? '' : ' ';
+      const trail = t.name === '...' ? ' ' : '';
+      return `${lead}[${label}]${trail}`;
+    }
     case 'n-g':
     case 'ng':
     case 'non-gloss':
@@ -835,7 +871,6 @@ function inlineTemplateText(t: RawTemplate): string {
     case 'nobr':
     case 'em':
     case 'strong':
-    case 'nb...':
       return cleanWikiInline(p[0] || '');
     default:
       return '';
@@ -901,7 +936,21 @@ function renderSectionText(section: string, sectionLangCode?: string): string {
   }
   const hasProseOutsideEtymon = probe.replace(/<ref[^>]*>[\s\S]*?<\/ref>|<ref[^>]*\/>|<[^>]+>/gi, '').trim().length >= 8;
 
+  let built = '';
+  let cursor = 0;
+  let lastLangCode: string | undefined;
+
   for (const t of templates) {
+    const gap = out.slice(cursor, t.start);
+    built += gap;
+    cursor = t.end;
+
+    // Reset sentence language context across paragraph breaks, bullets, or real sentence stops.
+    const cleanGap = gap.replace(/<ref[^>]*>[\s\S]*?<\/ref>|<ref[^>]*\/>/gi, '');
+    if (/\n\s*\n|\n[*#]/.test(cleanGap) || /[.!?]\s+$/.test(cleanGap) && !ABBREV_DOT_RE.test(cleanGap.replace(/[.!?]\s+$/, ''))) {
+      lastLangCode = undefined;
+    }
+
     const links = templateToLinks(t);
     let replacement = '';
     if (links.length && !INVISIBLE_TEMPLATES.has(t.name)) {
@@ -909,13 +958,32 @@ function renderSectionText(section: string, sectionLangCode?: string): string {
       if (links[0].relation === 'affix' || links[0].relation === 'blend') {
         replacement = renderAffixProse(t, links[0].parts || [], withPrefix);
       } else {
+        const prevTrimmed = built.trimEnd();
         replacement = links
-          .map((l, idx) =>
-            renderLink(l, idx === 0 && withPrefix, idx === links.length - 1 ? t.named.lit : undefined, t.name, sectionLangCode),
-          )
+          .map((l, idx) => {
+            const code = l.languageCode?.toLowerCase();
+            const langAlreadyBefore =
+              l.relation === 'mention' &&
+              !!l.language &&
+              new RegExp(`\\b${l.language.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i').test(prevTrimmed);
+            const suppressLang =
+              l.relation === 'mention' &&
+              ((!!code && code === lastLangCode) || langAlreadyBefore);
+            return renderLink(
+              l,
+              idx === 0 && withPrefix,
+              idx === links.length - 1 ? t.named.lit : undefined,
+              t.name,
+              sectionLangCode,
+              suppressLang,
+              idx === links.length - 1 ? t.named.pos : undefined,
+            );
+          })
           .filter(Boolean)
           .join(', ');
       }
+      const lastCode = links[links.length - 1]?.languageCode?.toLowerCase();
+      if (lastCode) lastLangCode = lastCode;
     } else if (t.name === 'etymon' || t.name === 'ety') {
       // On Wiktionary, {{etymon|...|tree=1}} only renders prose when text=+ / text=++ is set.
       const wantsProse = t.named.text === '+' || t.named.text === '++' || !hasProseOutsideEtymon;
@@ -925,9 +993,13 @@ function renderSectionText(section: string, sectionLangCode?: string): string {
       }
     } else if (!INVISIBLE_TEMPLATES.has(t.name)) {
       replacement = inlineTemplateText(t);
+      if (t.name === 'etyl' && t.positional[0]) {
+        lastLangCode = t.positional[0].trim().toLowerCase();
+      }
     }
-    out = out.split(t.source).join(replacement);
+    built += replacement;
   }
+  out = built + out.slice(cursor);
 
   out = out
     .replace(/\{\{[^{}]*\}\}/g, '')

@@ -167,6 +167,23 @@ From {{inh|en|enm|banke}}, from {{der|en|non|bakki}}.
   const goodbyeEty = buildEtymology(`==English==\n===Etymology===\n{{etymon|en|:from<conj:and>|God|be<id:is>|with<id:preposition>|you<id:pronoun>|:influence|good<id:positive>|tree=1}}\nContraction of {{m|en|God be with you}}.\n`);
   assert.equal(goodbyeEty.chain.length, 0, 'goodbye :from/:influence does not fabricate an ancestry chain');
 
+  // quarrel Etymology 3: {{nb...|...|otherforms=1}} renders "[and other forms]" instead of dumping
+  // its tooltip spelling list raw, repeated {{m}} mentions do not repeat the preceding language name,
+  // display alt form wins over link target ({{m|la|queror|querī}}), and pos={{glossary|...}} cleans up.
+  const quarrelEty = buildEtymology(`==English==
+===Etymology 3===
+{{PIE word|en|kʷetwóres}}{{root|en|ine-pro|*kʷet-}}
+From {{inh|en|enm|quarrel|t=bolt for an arbalest}}{{nb...|quarel, quarele, quarell, quarelle|otherforms=1}}, from {{der|en|xno|quarel}}, {{m|xno|quarele}}, {{m|xno|quarrel}}, and {{der|en|fro|quarel}}, {{m|fro|carrel}}, from {{der|en|la|quadrum|t=a square}} + {{m|la|-ellus}} (variant of {{m|la|-ulus|pos={{glossary|suffix}} forming {{glossary|diminutive}} {{glossary|noun}}s}}). {{m|la|queror|querī|t=to complain}} is quoted{{nb...|omitted words}} here.
+`);
+  assert.ok(quarrelEty, 'quarrel etymology parsed');
+  assert.ok(!/quarele,\s*quarell,\s*quarelle/.test(quarrelEty.text), '{{nb...}} tooltip spelling list must not leak into prose');
+  assert.ok(quarrelEty.text.includes('(“bolt for an arbalest”) [and other forms],'), '{{nb...|...|otherforms=1}} renders as " [and other forms]"');
+  assert.ok(quarrelEty.text.includes('Anglo-Norman quarel, quarele, quarrel,'), 'consecutive {{m}} mentions do not repeat Anglo-Norman');
+  assert.ok(quarrelEty.text.includes('Old French quarel, carrel,'), 'consecutive {{m}} mentions do not repeat Old French');
+  assert.ok(quarrelEty.text.includes('-ulus (suffix forming diminutive nouns)'), 'nested {{glossary}} inside pos= renders cleanly');
+  assert.ok(quarrelEty.text.includes('querī (“to complain”)'), 'display alt overrides entry title in {{m|la|queror|querī}}');
+  assert.ok(quarrelEty.text.includes('quoted […] here'), '{{nb...}} without otherforms renders as " […]"');
+
   // Youdao mirror suppression: drop Wiktionary · English when live Wiktionary succeeded, keep when absent.
   const { filterSerializedYoudaoEtymologies } = moduleFixture.exports;
   const ydSerial = serializeEtymologySources(groups);
