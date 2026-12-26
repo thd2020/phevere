@@ -60,7 +60,9 @@ const LABEL_WORDS = new Set([
 ]);
 const LABEL_CORE = /\b(?:past|participle|plural|singular|gerund|comparative|superlative|spelling|form|inflection|subjunctive|imperative)\b/;
 const FORM_OF_TEXT =
-  /^(.{1,90}?)\s+of\s+["“]?([\p{L}][\p{L}'’-]*(?:\s[\p{L}][\p{L}'’-]*){0,2}?)["”]?\s*(?:\([^)]*\)|\[[^\]]*\])*\s*[.;]?$/u;
+  /^(.{1,90}?)\s+of\s+["“]?([\p{L}][\p{L}'’-]*(?:\s[\p{L}][\p{L}'’-]*){0,2}?)["”]?\s*(?:\([^)]*\)|\[[^\]]*\])*(?:\s+in\s+(?:its|the|most|some|certain|all)\s+[^.;]{1,40})?\s*[.;]?$/u;
+const VERBAL_NOUN_OF =
+  /^(?:the\s+)?verbal\s+noun\s+of\s+["“]?([\p{L}][\p{L}'’-]*(?:\s[\p{L}][\p{L}'’-]*){0,2}?)["”]?\s*(?:\([^)]*\)|\[[^\]]*\])*\s*[.;]?$/iu;
 const LEADING_PARENS = /^\s*(?:\([^)]*\)\s*)+/;
 const MINOR_GLOSS_WORD =
   /\b(?:obsolete|archaic|dialectal|rare|nonstandard|nonce[- ]word|proscribed|humorous|poetic|eye[- ]dialect|pronunciation[- ]spelling|hypercorrect|misconstruction|dated|slang|vulgar|colloquial)\b/i;
@@ -92,6 +94,8 @@ const GCIDE_FORM_OF =
 /** The lemma a gloss such as "simple past and past participle of glean" names, or null. */
 export function formOfGlossLemma(meaning: string): string | null {
   const text = stripGlossText(meaning).replace(LEADING_PARENS, '').replace(/\s+([,.;])/g, '$1').trim();
+  const vn = VERBAL_NOUN_OF.exec(text);
+  if (vn) return vn[1].trim();
   const m = FORM_OF_TEXT.exec(text);
   if (m) {
     const label = m[1].toLowerCase().replace(/,/g, ' ');
@@ -465,7 +469,7 @@ export function isOwnNounGloss(raw: string): boolean {
   if (pos !== 'n') return false;
   const text = gloss.trim();
   const label = /^\(([^)]*)\)/.exec(text)?.[1] || '';
-  if (/nonstandard|proscribed|rare|obsolete|archaic|dialect|uncountable/i.test(label)) return false;
+  if (/nonstandard|proscribed|rare|obsolete|archaic|dialect|uncountable|slang|colloquial|dated|vulgar|humorous/i.test(label)) return false;
   if (/^(?:a|an|the)?\s*(?:individual\s+|single\s+)?[\p{L}-]+\.?$/iu.test(text.replace(/^\([^)]*\)\s*/, ''))) return false;
   return !formOfGlossLemma(text);
 }

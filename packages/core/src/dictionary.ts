@@ -1609,11 +1609,17 @@ export class DictionaryService extends BaseService {
   }
 
   private mergeLookupResults(base: DictionaryResult, extra: DictionaryResult): DictionaryResult {
+    const targetWord = extra.word || base.word;
+    const stripped = stripCrossLemmaSenses(
+      targetWord,
+      [...(base.definitions || []), ...(extra.definitions || [])],
+      isFormOfSense,
+    );
     const sorted = sortDefinitionsByReadingOrder(
-      mergeSimilarDefinitions([...(base.definitions || []), ...(extra.definitions || [])]) as Definition[],
+      mergeSimilarDefinitions(stripped) as Definition[],
     ) as Definition[];
     const definitions = formOfSensesLast(
-      (extra.detectedLanguage || base.detectedLanguage) === 'en' ? orderSensesByFrequency(extra.word || base.word, sorted) : sorted,
+      (extra.detectedLanguage || base.detectedLanguage) === 'en' ? orderSensesByFrequency(targetWord, sorted) : sorted,
       isFormOfSense,
     );
     const pronunciations = tidyPronunciations(
@@ -2862,13 +2868,14 @@ export class DictionaryService extends BaseService {
           uniqueDefinitions.push(meaning === d.meaning ? d : { ...d, meaning });
         }
       }
-      const readingOrder = stripCrossLemmaSenses(
-        text,
-        sortDefinitionsByReadingOrder(
-          mergeSimilarDefinitions(uniqueDefinitions) as Definition[],
-        ) as Definition[],
-        isFormOfSense,
-      );
+      // Strip leaked base-lemma senses BEFORE cross-source merge so FreeDict's base-lemma glosses
+      // cannot fuse into Wiktionary/Datamuse rows or steal ownSense provenance.
+      const strippedDefs = englishEntry
+        ? stripCrossLemmaSenses(text, uniqueDefinitions, isFormOfSense)
+        : uniqueDefinitions;
+      const readingOrder = sortDefinitionsByReadingOrder(
+        mergeSimilarDefinitions(strippedDefs) as Definition[],
+      ) as Definition[];
       // Apply Kaikki structured notes BEFORE frequency ordering so alignSenseNotes runs in
       // page order and senseStatusTier sees Kaikki's archaic/obsolete/slang/domain tags.
       let effectiveHeadGrammar = headGrammar ? cloneHeadGrammar(headGrammar) : undefined;
@@ -4374,20 +4381,24 @@ export class DictionaryService extends BaseService {
     const exact = !!top && typeof top.word === 'string' && top.word.toLocaleLowerCase() === word;
     const rawHeadword = exact && typeof top?.defHeadword === 'string' ? top.defHeadword.trim() : '';
     const defHeadword = rawHeadword && rawHeadword.toLocaleLowerCase() !== word ? rawHeadword : '';
-    const posOrder = exact ? datamusePosOrder(top) : [];
+    // When Datamuse substitutes a different base lemma (e.g. "reads" -> "read", "running" -> "run"),
+    // its defs, posOrder, and rankedHints belong to the base lemma, NOT the inflected form. Keep only
+    // IPA and defHeadword metadata so base-lemma senses never mix onto an inflected form's page.
+    const posOrder = exact && !defHeadword ? datamusePosOrder(top) : [];
+    const caseOnlyProper = !!rawHeadword && !defHeadword && rawHeadword !== word && text === word && /[A-Z]/.test(rawHeadword);
     // "pron:HH AA1 L AH0 N " (ARPAbet, as in CMUdict). One word only: a phrase's tag
     // runs its words together with no break.
     const pronTag = exact && !/\s/.test(word) && Array.isArray(top.tags)
       ? top.tags.find((t: unknown) => typeof t === 'string' && t.startsWith('pron:'))
       : undefined;
     const ipa = pronTag ? arpabetToIpa(String(pronTag).slice(5)) : '';
-    if (exact && Array.isArray(top.defs)) {
+    if (exact && !defHeadword && Array.isArray(top.defs)) {
       for (const raw of top.defs.slice(0, 12)) {
         const [pos, ...rest] = String(raw).split('\t');
         const rawMeaning = rest.join('\t').trim();
         if (!rawMeaning) continue;
         const partOfSpeech = DictionaryService.DATAMUSE_POS[pos] || pos || 'unknown';
-        const isProper = pos === 'N';
+        const isProper = pos === 'N' || caseOnlyProper;
         const inline = extractInlineSenseNotes(rawMeaning);
         const meaning = inline.meaning || rawMeaning;
         definitions.push({
@@ -4399,7 +4410,7 @@ export class DictionaryService extends BaseService {
           source: 'Datamuse',
           // No defHeadword: WordNet defines this very form ("savings": a fund of money), as
           // pluralHasOwnSense judges it, rather than lending it its lemma's senses.
-          ...(!top.defHeadword && isOwnNounGloss(String(raw)) ? { ownSense: true } : {}),
+          ...(!top.defHeadword && !caseOnlyProper && isOwnNounGloss(String(raw)) ? { ownSense: true } : {}),
         });
         if (!isProper) rankedHints.push({ partOfSpeech, meaning });
       }

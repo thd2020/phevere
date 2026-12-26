@@ -509,6 +509,41 @@ assert.match(didYouMeanHtml({ metadata: { suggestions: ['governess', 'governesse
   // The saved notebook, once: forms become their word and merge into it where it is saved.
   await savedNotebook(http);
 
+  // Present/inflected forms must not mix base-lemma verb/noun senses with their own senses,
+  // including when wink-lemmatizer is absent (mobile) and for qualified/verbal-noun form-of glosses.
+  {
+    const dm = load('definition-merge');
+    const lp = load('lookup-policy');
+    assert.equal(lp.isGrammaticalFormOfGloss('present participle and gerund of run'), true);
+    assert.equal(lp.isGrammaticalFormOfGloss('third-person singular simple present indicative of work'), true);
+    assert.equal(lp.isGrammaticalFormOfGloss('verbal noun of walk'), true);
+    assert.equal(fo.formOfGlossLemma('verbal noun of walk'), 'walk');
+    assert.equal(fo.formOfGlossLemma('plural of work in its countable senses'), 'work');
+    assert.equal(fo.isOwnNounGloss('n\t(slang, often with "the") Diarrhea/diarrhoea.'), false, 'slang plural sense must not block runs -> run redirect');
+    const runningMixed = [
+      { partOfSpeech: 'noun', meaning: 'The action of the verb to run.', source: 'Wiktionary' },
+      { partOfSpeech: 'adjective', meaning: 'Moving or advancing by running.', source: 'Wiktionary' },
+      { partOfSpeech: 'verb', meaning: 'present participle and gerund of run', source: 'Wiktionary' },
+      { partOfSpeech: 'verb', meaning: 'To move swiftly on foot.', source: 'Free Dictionary API' },
+      { partOfSpeech: 'verb', meaning: 'To operate or function.', source: 'Free Dictionary API' },
+    ];
+    const cleaned = dm.stripCrossLemmaSenses('running', runningMixed, (m) => lp.isGrammaticalFormOfGloss(m) || !!fo.formOfGlossLemma(m));
+    assert.equal(cleaned.some((d) => d.meaning === 'To move swiftly on foot.'), false, 'FreeDict base-lemma verb senses of run stripped from running');
+    assert.equal(cleaned.some((d) => d.meaning === 'Moving or advancing by running.'), true, 'running keeps its own adjective sense');
+    assert.equal(cleaned.some((d) => /present participle/.test(d.meaning)), true, 'Wiktionary form-of pointer kept');
+    const worksMixed = [
+      { partOfSpeech: 'noun', meaning: 'A factory or industrial plant.', source: 'Wiktionary' },
+      { partOfSpeech: 'noun', meaning: 'plural of work in its countable senses', source: 'Wiktionary' },
+      { partOfSpeech: 'verb', meaning: 'third-person singular simple present indicative of work', source: 'Wiktionary' },
+      { partOfSpeech: 'verb', meaning: 'To do a specific task.', source: 'Free Dictionary API' },
+      { partOfSpeech: 'noun', meaning: 'Employment or labor.', source: 'Free Dictionary API' },
+    ];
+    const cleanedWorks = dm.stripCrossLemmaSenses('works', worksMixed, (m) => lp.isGrammaticalFormOfGloss(m) || !!fo.formOfGlossLemma(m));
+    assert.equal(cleanedWorks.some((d) => d.meaning === 'To do a specific task.'), false, 'FreeDict base verb of work stripped from works');
+    assert.equal(cleanedWorks.some((d) => d.meaning === 'Employment or labor.'), false, 'FreeDict base noun of work stripped from works');
+    assert.equal(cleanedWorks.some((d) => d.meaning === 'A factory or industrial plant.'), true, 'works keeps its own plural sense');
+  }
+
   console.log(`Word forms passed (${requests.length} fake requests): forms open as their lemma, references are not senses, Forms list standard forms, saved forms fold once.`);
 })().catch((err) => {
   console.error(err);

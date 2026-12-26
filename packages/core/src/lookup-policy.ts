@@ -14,11 +14,11 @@ import {
 
 /** Inflection glosses (“plural of cat”), not English “a form of roleplaying”. */
 export const GRAMMATICAL_FORM_OF =
-  /^(?:the\s+)?(?:plural|past(?:\s+tense)?|simple\s+past(?:\s+and\s+past\s+participle)?|present(?:\s+participle)?|gerund|(?:past|present)\s+participle|third-person\s+singular(?:\s+simple\s+present)?|(?:comparative|superlative)(?:\s+(?:degree|form))?|alternative\s+(?:form|spelling)|(?:common\s+)?misspelling|obsolete\s+(?:form|spelling)|archaic\s+(?:form|spelling)|inflection|conjugated\s+form)\s+of\b/i;
+  /^(?:the\s+)?(?:plural|past(?:\s+tense)?|simple\s+past(?:\s+and\s+past\s+participle)?|present(?:\s+participle(?:\s+and\s+gerund)?)?|gerund|verbal\s+noun|(?:past|present)\s+participle(?:\s+and\s+gerund)?|third-person\s+singular(?:\s+simple\s+present(?:\s+indicative)?)?|(?:comparative|superlative)(?:\s+(?:degree|form))?|alternative\s+(?:form|spelling)|(?:common\s+)?misspelling|obsolete\s+(?:form|spelling)|archaic\s+(?:form|spelling)|inflection|conjugated\s+form)\s+of\b/i;
 
 /** Same prefixes, for turning “participle of X” into a link (capture phrase + lemma). */
 export const GRAMMATICAL_FORM_OF_LINK =
-  /\b((?:the\s+)?(?:plural|past(?:\s+tense)?|simple\s+past(?:\s+and\s+past\s+participle)?|present(?:\s+participle)?|gerund|(?:past|present)\s+participle|third-person\s+singular(?:\s+simple\s+present)?|(?:comparative|superlative)(?:\s+(?:degree|form))?|alternative\s+(?:form|spelling)|(?:common\s+)?misspelling|obsolete\s+(?:form|spelling)|archaic\s+(?:form|spelling)|inflection|conjugated\s+form)\s+of)\s+([A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'-]*)/gi;
+  /\b((?:the\s+)?(?:plural|past(?:\s+tense)?|simple\s+past(?:\s+and\s+past\s+participle)?|present(?:\s+participle(?:\s+and\s+gerund)?)?|gerund|verbal\s+noun|(?:past|present)\s+participle(?:\s+and\s+gerund)?|third-person\s+singular(?:\s+simple\s+present(?:\s+indicative)?)?|(?:comparative|superlative)(?:\s+(?:degree|form))?|alternative\s+(?:form|spelling)|(?:common\s+)?misspelling|obsolete\s+(?:form|spelling)|archaic\s+(?:form|spelling)|inflection|conjugated\s+form)\s+of)\s+([A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'-]*)/gi;
 
 /** An element whose class marks a box pointing to a sister project (Wikipedia, Commons, Wikispecies…). */
 const SISTER_CLASS = /\bclass\s*=\s*["'][^"']*\b(?:sister-project|interproject-box|interProject|sister-[a-z]+)\b/i;

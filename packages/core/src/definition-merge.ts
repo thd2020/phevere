@@ -444,19 +444,25 @@ function sourceRank(def: MergeableDefinition): number {
   return 8;
 }
 
+/** Common English base verbs ending in -ing/-ed that are NOT inflected participles. */
+const BASE_ING_VERBS = new Set([
+  'bring', 'cling', 'ding', 'fling', 'king', 'ping', 'ring', 'sing', 'sling', 'spring', 'sting', 'string', 'swing', 'thing', 'wing', 'wring', 'zing',
+]);
+const BASE_ED_VERBS = new Set([
+  'bed', 'bleed', 'breed', 'creed', 'fed', 'feed', 'greed', 'heed', 'led', 'need', 'red', 'seed', 'shed', 'sled', 'speed', 'steed', 'wed', 'weed',
+]);
+
 /**
- * Drop lemma senses that leaked onto an inflected query (verb “tantalize”
- * under “tantalizing”). Keep this form’s own POS, grammatical form-of
- * glosses (“present participle of …”), and every sense from Wiktionary,
- * whose page for the form holds only that form's senses.
+ * Drop lemma senses that leaked onto an inflected query (e.g., verb "run" under "running",
+ * or verb/noun "work" under "works"). Works identically on desktop AND mobile (where
+ * wink-lemmatizer is absent) by combining wink-lemmatizer, Wiktionary's own form-of glosses
+ * already present in `defs`, and safe English -ing/-ed inflection heuristics.
  */
 export function stripCrossLemmaSenses<T extends MergeableDefinition>(
   surface: string,
   defs: T[],
   isFormOf: (meaning: string) => boolean = isGrammaticalFormOfGloss,
 ): T[] {
-  const lemmas = latinLemmasByPos(surface);
-  if (!lemmas.noun && !lemmas.verb && !lemmas.adjective) return defs;
   const bucketOf = (d: MergeableDefinition): 'noun' | 'verb' | 'adjective' | null => {
     const pos = canonicalPos(d.partOfSpeech);
     const raw = String(d.partOfSpeech || '');
@@ -466,11 +472,30 @@ export function stripCrossLemmaSenses<T extends MergeableDefinition>(
       : null;
   };
   const fromWiktionary = (d: MergeableDefinition) => /wiktionary/i.test(String(d.source || ''));
+  const lemmas: { noun?: string; verb?: string; adjective?: string } = { ...latinLemmasByPos(surface) };
+
+  // Ground-truth signal: Wiktionary's own form-of glosses on this page explicitly declare which
+  // POS buckets are inflected forms of another lemma (works on Android/iOS without wink-lemmatizer
+  // and handles irregulars and words wink-lemmatizer misses).
+  for (const d of defs || []) {
+    if (!isFormOf(d.meaning) && !isGrammaticalFormOfGloss(d.meaning)) continue;
+    const b = bucketOf(d);
+    if (b && !lemmas[b]) lemmas[b] = 'form-of';
+  }
+
+  // Pure-JS morphological fallback for mobile/offline when Wiktionary has not arrived yet.
+  const low = String(surface || '').trim().toLowerCase();
+  if (/^[a-z]{4,}$/.test(low)) {
+    if (low.endsWith('ing') && !BASE_ING_VERBS.has(low) && !lemmas.verb) lemmas.verb = 'inflected';
+    if (low.endsWith('ed') && !BASE_ED_VERBS.has(low) && !lemmas.verb) lemmas.verb = 'inflected';
+  }
+
+  if (!lemmas.noun && !lemmas.verb && !lemmas.adjective) return defs;
   // Parts of speech where Wiktionary's page for the form has a sense of its own.
   const wikiOwn = new Set((defs || []).filter((d) => fromWiktionary(d) && !isFormOf(d.meaning)).map(bucketOf));
   return (defs || []).filter((d) => {
-    if (isGrammaticalFormOfGloss(d.meaning)) return true;
-    // Wiktionary's page for the form lists the form's own senses ("glasses": spectacles).
+    if (isFormOf(d.meaning) || isGrammaticalFormOfGloss(d.meaning)) return true;
+    // Wiktionary's page for the form lists the form's own senses ("glasses": spectacles, "running": noun/adj).
     if (fromWiktionary(d)) return true;
     const bucket = bucketOf(d);
     if (!bucket) return true;
