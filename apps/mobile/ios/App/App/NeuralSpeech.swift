@@ -550,6 +550,7 @@ final class KokoroVoice {
   private let queue = DispatchQueue(label: "com.phevere.kokoro", qos: .userInitiated)
   private var engine: SherpaOnnxOfflineTtsWrapper?
   private var engineModel = ""
+  private var engineLang = ""
   private var lastWave: URL?
 
   /// Renders the text to a WAV file; nil when the engine could not voice it.
@@ -563,26 +564,55 @@ final class KokoroVoice {
   private func render(_ text: String, lang: String, rate: Double, variant: NeuralVariant) -> URL? {
     let root = NeuralModels.root(variant)
     let model = root.appendingPathComponent(variant.model).path
-    if engineModel != model { engine = nil }  // switched between compact and full
+    let base = lang.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? "en"
+    let chinese = base == "zh" || base == "cmn" || text.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9fff }
+    let frontendLang = !chinese && ["fr", "es", "it", "pt", "hi"].contains(base) ? base : ""
+    if engineModel != model || engineLang != frontendLang { engine = nil }  // switched variant or language
     if engine == nil {
+      let lexicon = frontendLang.isEmpty
+        ? root.appendingPathComponent("lexicon-us-en.txt").path + "," + root.appendingPathComponent("lexicon-zh.txt").path
+        : ""
       let kokoro = sherpaOnnxOfflineTtsKokoroModelConfig(
         model: model,
         voices: root.appendingPathComponent("voices.bin").path,
         tokens: root.appendingPathComponent("tokens.txt").path,
         dataDir: root.appendingPathComponent("espeak-ng-data").path,
-        lexicon: root.appendingPathComponent("lexicon-us-en.txt").path + ","
-          + root.appendingPathComponent("lexicon-zh.txt").path
+        lexicon: lexicon,
+        lang: frontendLang
       )
       let modelConfig = sherpaOnnxOfflineTtsModelConfig(kokoro: kokoro, numThreads: 2)
-      var config = sherpaOnnxOfflineTtsConfig(model: modelConfig)
+      let fsts = frontendLang.isEmpty
+        ? ["phone-zh.fst", "date-zh.fst", "number-zh.fst"]
+            .map { root.appendingPathComponent($0).path }
+            .filter { FileManager.default.fileExists(atPath: $0) }
+            .joined(separator: ",")
+        : ""
+      var config = sherpaOnnxOfflineTtsConfig(model: modelConfig, ruleFsts: fsts)
       let tts = SherpaOnnxOfflineTtsWrapper(config: &config)
       guard tts.tts != nil else { return nil }
       engine = tts
       engineModel = model
+      engineLang = frontendLang
     }
     guard let engine = engine else { return nil }
-    let chinese = lang.hasPrefix("zh") || text.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9fff }
-    let speaker = chinese ? 45 : lang.caseInsensitiveCompare("en-GB") == .orderedSame ? 20 : 0
+    let speaker: Int
+    if chinese {
+      speaker = 47
+    } else if base == "fr" {
+      speaker = 30
+    } else if base == "es" {
+      speaker = 28
+    } else if base == "it" {
+      speaker = 35
+    } else if base == "pt" {
+      speaker = 42
+    } else if base == "hi" {
+      speaker = 31
+    } else if lang.caseInsensitiveCompare("en-GB") == .orderedSame {
+      speaker = 20
+    } else {
+      speaker = 0
+    }
     let audio = engine.generate(text: text, sid: speaker, speed: Float(min(2, max(0.5, rate))))
     guard audio.n > 0 else { return nil }
     if let old = lastWave { try? FileManager.default.removeItem(at: old) }

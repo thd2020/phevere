@@ -507,6 +507,18 @@ export async function synthesize(req: SpeakRequest, signal?: AbortSignal): Promi
   return synthesizeText(text, req.lang, signal);
 }
 
+/** Kokoro v1.0 multi-lang speakers and espeak-ng frontend languages. */
+const KOKORO_VOICES: Record<string, { speaker: number; lang: string }> = {
+  'en-us': { speaker: 0, lang: '' },
+  'en-gb': { speaker: 20, lang: '' },
+  cmn: { speaker: 47, lang: '' },
+  fr: { speaker: 30, lang: 'fr' },
+  es: { speaker: 28, lang: 'es' },
+  it: { speaker: 35, lang: 'it' },
+  pt: { speaker: 42, lang: 'pt' },
+  hi: { speaker: 31, lang: 'hi' },
+};
+
 /**
  * One piece of text with the chosen voice. When the neural voice fails, eSpeak speaks
  * instead and `onNeuralFailed` runs, so a stream can stay on eSpeak for later chunks.
@@ -523,13 +535,20 @@ function synthesizeText(
   const voice = espeakVoice(text, lang);
   if (NO_LOCAL_VOICE.has(voice)) return Promise.reject(new Error(`No local voice for ${voice}`));
   const variant = VARIANTS.find((v) => v.id === prefs.voice);
-  const kokoroLang = voice === 'cmn' || voice.startsWith('en');
+  const kokoroSpec = KOKORO_VOICES[voice] || (voice.startsWith('en') ? KOKORO_VOICES['en-us'] : undefined);
   const espeak = () => runWorker({ engine: 'espeak', text, voice, speed }, 15000, 'main', signal);
   const sherpa = resolveInstalledSherpaDir();
-  if (!(allowNeural && variant && kokoroLang && hasModel(variant) && sherpa)) return espeak();
-  const speaker = voice === 'cmn' ? 45 : voice === 'en-gb' ? 20 : 0;
+  if (!(allowNeural && variant && kokoroSpec && hasModel(variant) && sherpa)) return espeak();
   return runWorker(
-    { engine: 'kokoro', text, speaker, speed, sherpa, model: { dir: installDir(variant), file: variant.model } },
+    {
+      engine: 'kokoro',
+      text,
+      speaker: kokoroSpec.speaker,
+      lang: kokoroSpec.lang,
+      speed,
+      sherpa,
+      model: { dir: installDir(variant), file: variant.model },
+    },
     60000,
     'main',
     signal,

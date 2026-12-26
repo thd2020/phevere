@@ -5,9 +5,12 @@ import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.media.audiofx.LoudnessEnhancer;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -15,8 +18,12 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** Bundled offline speech and recorded pronunciation clips. No system TTS dependency. */
@@ -39,6 +46,10 @@ final class Speak {
    */
   private final AtomicLong playSeq = new AtomicLong(0);
   private MediaPlayer player;
+  private TextToSpeech systemTts;
+  private final AtomicBoolean systemTtsReady = new AtomicBoolean(false);
+  private final CountDownLatch systemTtsLatch = new CountDownLatch(1);
+  private boolean systemTtsInitStarted = false;
   /**
    * When the current player started making sound (uptime milliseconds), or 0 before it starts. A
    * clip that fails after playing HEARD_MS has been heard, so it ends as done rather than as an
@@ -70,6 +81,46 @@ final class Speak {
     speak(text, lang, rate, false, done);
   }
 
+  private synchronized TextToSpeech ensureSystemTts() {
+    if (!systemTtsInitStarted) {
+      systemTtsInitStarted = true;
+      systemTts = new TextToSpeech(context, status -> {
+        systemTtsReady.set(status == TextToSpeech.SUCCESS);
+        systemTtsLatch.countDown();
+      });
+    }
+    try {
+      systemTtsLatch.await(2500, TimeUnit.MILLISECONDS);
+    } catch (InterruptedException ignored) {
+      Thread.currentThread().interrupt();
+    }
+    return systemTtsReady.get() ? systemTts : null;
+  }
+
+  private boolean speakWithSystemTts(String text, String lang, float rate, long seq) {
+    TextToSpeech tts = ensureSystemTts();
+    if (tts == null || seq != playSeq.get()) return false;
+    Locale locale = Locale.forLanguageTag(lang != null && !lang.isEmpty() ? lang.replace('_', '-') : "zh-CN");
+    int avail = tts.isLanguageAvailable(locale);
+    if (avail < TextToSpeech.LANG_AVAILABLE) return false;
+    tts.setLanguage(locale);
+    tts.setSpeechRate(clampRate(rate));
+    String uttId = "pv-" + seq;
+    tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+      @Override public void onStart(String utteranceId) {}
+      @Override public void onDone(String utteranceId) {
+        if (uttId.equals(utteranceId)) main.post(() -> { if (seq == playSeq.get()) fireDone(); });
+      }
+      @Override public void onError(String utteranceId) {
+        if (uttId.equals(utteranceId)) main.post(() -> { if (seq == playSeq.get()) finish("Could not play pronunciation."); });
+      }
+    });
+    Bundle params = new Bundle();
+    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, Math.min(1f, volume));
+    int rc = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId);
+    return rc == TextToSpeech.SUCCESS;
+  }
+
   void speak(String text, String lang, float rate, boolean phonemes, Completion done) {
     final long seq = playSeq.incrementAndGet();
     interrupt();
@@ -77,6 +128,10 @@ final class Speak {
     if (text == null || text.trim().isEmpty()) { fireDone(); return; }
     final int fileTag = (int) (seq & 0x7fffffff);
     synthesis.execute(() -> {
+      if (seq != playSeq.get()) return;
+      boolean wantSystem = OfflineSpeech.preferSystemTtsOffline(lang, text, phonemes)
+          || (!phonemes && !SpeechModels.useNeural(context) && lang != null && !lang.toLowerCase().startsWith("en"));
+      if (wantSystem && speakWithSystemTts(text, lang, rate, seq)) return;
       if (seq != playSeq.get()) return;
       try {
         File wave = offline.synthesize(text, lang, clampRate(rate), fileTag, phonemes);
@@ -87,6 +142,7 @@ final class Speak {
           startPlayer(wave.getAbsolutePath(), 1f, seq);
         });
       } catch (Exception | LinkageError error) {
+        if (seq == playSeq.get() && !phonemes && speakWithSystemTts(text, lang, rate, seq)) return;
         main.post(() -> {
           if (seq == playSeq.get()) finish("Could not play pronunciation.");
         });
@@ -290,6 +346,9 @@ final class Speak {
   }
 
   private void interrupt() {
+    if (systemTts != null && systemTtsReady.get()) {
+      try { systemTts.stop(); } catch (Exception ignored) {}
+    }
     stopMedia();
     fireDone();
   }

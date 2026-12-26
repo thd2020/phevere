@@ -449,6 +449,7 @@ function isAllowedAudioUrl(raw: string): boolean {
 }
 
 function refererFor(url: string): string {
+  if (/translate\.google\.com/i.test(url)) return 'https://translate.google.com/';
   if (/gstatic\.com/i.test(url)) return 'https://www.google.com/';
   if (/dictionaryapi\.dev/i.test(url)) return 'https://api.dictionaryapi.dev/';
   if (/wikimedia\.org|wiktionary\.org/i.test(url)) return 'https://en.wiktionary.org/';

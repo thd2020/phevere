@@ -54,34 +54,45 @@ async function espeak(text, voice, speed) {
 
 let sherpa = null;
 let sherpaLoadedFrom = '';
-let kokoro = null;
-let kokoroDir = '';
-function kokoroEngine(dir, modelFile, reqSherpaDir) {
+const kokoroEngines = new Map();
+function kokoroEngine(dir, modelFile, reqSherpaDir, lang) {
   const resolvedSherpa = reqSherpaDir || sherpaDir;
   if (!resolvedSherpa) throw new Error('Neural voices are not available on this system');
   if (!sherpa || sherpaLoadedFrom !== resolvedSherpa) {
     sherpa = require(path.join(resolvedSherpa, 'sherpa-onnx.js'));
     sherpaLoadedFrom = resolvedSherpa;
-    kokoro = null;
-    kokoroDir = '';
+    kokoroEngines.clear();
   }
-  if (kokoro && kokoroDir === dir) return kokoro;
+  const langKey = String(lang || '').trim().toLowerCase();
+  const cacheKey = `${dir}|${langKey}`;
+  if (kokoroEngines.has(cacheKey)) return kokoroEngines.get(cacheKey);
+  if (kokoroEngines.size >= 2) {
+    const oldest = kokoroEngines.keys().next().value;
+    if (oldest !== undefined) kokoroEngines.delete(oldest);
+  }
   const f = (name) => path.join(dir, name);
-  kokoro = new sherpa.OfflineTts({
+  const kokoroCfg = {
+    model: f(modelFile),
+    voices: f('voices.bin'),
+    tokens: f('tokens.txt'),
+    dataDir: f('espeak-ng-data'),
+    lexicon: langKey ? '' : `${f('lexicon-us-en.txt')},${f('lexicon-zh.txt')}`,
+    ...(langKey ? { lang: langKey } : {}),
+  };
+  const cfg = {
     model: {
-      kokoro: {
-        model: f(modelFile),
-        voices: f('voices.bin'),
-        tokens: f('tokens.txt'),
-        dataDir: f('espeak-ng-data'),
-        lexicon: `${f('lexicon-us-en.txt')},${f('lexicon-zh.txt')}`,
-      },
+      kokoro: kokoroCfg,
       numThreads: NEURAL_THREADS,
       debug: false,
     },
-  });
-  kokoroDir = dir;
-  return kokoro;
+  };
+  if (!langKey) {
+    const fsts = ['phone-zh.fst', 'date-zh.fst', 'number-zh.fst'].map(f).filter((p) => fs.existsSync(p));
+    if (fsts.length) cfg.ruleFsts = fsts.join(',');
+  }
+  const inst = new sherpa.OfflineTts(cfg);
+  kokoroEngines.set(cacheKey, inst);
+  return inst;
 }
 
 let ort = null;
@@ -210,7 +221,7 @@ async function handle(msg) {
     return new Uint8Array(0);
   }
   if (msg.engine === 'kokoro') {
-    const engine = kokoroEngine(msg.model.dir, msg.model.file, msg.sherpa);
+    const engine = kokoroEngine(msg.model.dir, msg.model.file, msg.sherpa, msg.lang || '');
     // Electron forbids external ArrayBuffers from native addons.
     const audio = engine.generate({ text: msg.text, sid: msg.speaker || 0, speed: msg.speed || 1, enableExternalBuffer: false });
     if (!audio.samples || !audio.samples.length) throw new Error('No speech generated for this text');

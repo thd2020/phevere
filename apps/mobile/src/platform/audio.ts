@@ -148,7 +148,7 @@ export async function playRecorded(
   if (!urls.length) {
     if (!alive()) return;
     onStart?.();
-    await speakText(result?.word || '', prefs, lang);
+    await speakText(result?.word || '', prefs, lang, alive);
     return;
   }
   for (const url of urls) {
@@ -164,15 +164,81 @@ export async function playRecorded(
   stopAudio();
   if (!alive()) return;
   onStart?.();
-  await speakText(result?.word || '', prefs, lang);
+  await speakText(result?.word || '', prefs, lang, alive);
 }
 
-export async function speakText(text: string, prefs: MobilePrefs, lang?: string): Promise<void> {
-  if (!prefs.audioEnabled || !text) return;
-  const effectiveLang = speechLang(lang);
-  const resolvedLang = !effectiveLang || effectiveLang.toLowerCase() === 'en' ? 'en-US' : effectiveLang;
+function resolveTextLang(text: string, lang?: string): string {
+  const hint = speechLang(lang)?.toLowerCase() || '';
+  const kana = (text.match(/[\u3040-\u30ff]/g) || []).length;
+  const han = (text.match(/[\u3400-\u9fff]/g) || []).length;
+  const strayKana = kana > 0 && han >= 6 && kana / (kana + han) < 0.15;
+  if (kana > 0 && !strayKana) return 'ja';
+  if (/[\uac00-\ud7af]/.test(text)) return 'ko';
+  if (han > 0) return hint.startsWith('ja') ? 'ja' : hint.startsWith('zh') ? hint : 'zh-CN';
+  if (/[\u0400-\u04ff]/.test(text)) return hint || 'ru';
+  if (/[\u0600-\u06ff]/.test(text)) return hint || 'ar';
+  if (/[\u0590-\u05ff]/.test(text)) return hint || 'he';
+  if (/[\u0370-\u03ff]/.test(text)) return hint || 'el';
+  if (/[\u0e00-\u0e7f]/.test(text)) return hint || 'th';
+  return hint || 'en-US';
+}
+
+function googleTtsTl(lang: string): string {
+  const l = lang.toLowerCase();
+  if (l === 'zh-tw' || l === 'zh-hant' || l === 'zh-hk') return 'zh-TW';
+  if (l === 'zh' || l === 'cmn' || l.startsWith('zh-')) return 'zh-CN';
+  if (l === 'pt-br') return 'pt-BR';
+  if (l === 'pt-pt') return 'pt-PT';
+  if (l === 'nb' || l === 'nn') return 'no';
+  return l.split(/[-_]/)[0];
+}
+
+function splitOnlinePieces(text: string): string[] {
+  const out: string[] = [];
+  let rest = text.trim();
+  while (rest.length > 180) {
+    let cut = Math.max(
+      rest.lastIndexOf(' ', 180),
+      ...['。', '！', '？', '，', '、', '.', '!', '?', ',', ';'].map((p) => rest.lastIndexOf(p, 179) + 1),
+    );
+    if (cut < 40) cut = 180;
+    out.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+export async function speakText(
+  text: string,
+  prefs: MobilePrefs,
+  lang?: string,
+  alive: () => boolean = () => true,
+): Promise<void> {
+  if (!prefs.audioEnabled || !text || !alive()) return;
+  const resolvedLang = resolveTextLang(text, lang);
+  const isEnglish = /^en(?:$|[-_])/i.test(resolvedLang);
+  // Non-English languages (including Chinese, French, Italian, Japanese, German, Korean, etc.)
+  // play native Google Translate TTS first when online, falling back cleanly to native offline TTS.
+  if (!isEnglish && hasNativeBridge() && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    const tl = googleTtsTl(resolvedLang);
+    const pieces = splitOnlinePieces(text);
+    let played = false;
+    for (const piece of pieces) {
+      if (!alive()) return;
+      const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(piece)}`;
+      try {
+        await playSingleUrl(url, prefs);
+        played = true;
+      } catch {
+        break;
+      }
+    }
+    if (played || !alive()) return;
+  }
+  const nativeLang = isEnglish && resolvedLang.toLowerCase() === 'en' ? 'en-US' : resolvedLang;
   if (hasNativeBridge()) {
-    await nativeCall('speak', { text, lang: resolvedLang, rate: rate(prefs), volume: volume(prefs) });
+    await nativeCall('speak', { text, lang: nativeLang, rate: rate(prefs), volume: volume(prefs) });
     return;
   }
   if (!window.speechSynthesis) return;
@@ -180,7 +246,7 @@ export async function speakText(text: string, prefs: MobilePrefs, lang?: string)
   const u = new SpeechSynthesisUtterance(text);
   u.rate = rate(prefs);
   u.volume = volume(prefs);
-  if (effectiveLang) u.lang = effectiveLang;
+  u.lang = nativeLang;
   await new Promise<void>((resolve) => {
     u.onend = () => resolve();
     u.onerror = () => resolve();

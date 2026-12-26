@@ -521,7 +521,10 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
       synth.stopSpeaking(at: .immediate)
       speakToken += 1
       let volume = Float(min(1, params["volume"] as? Double ?? 1))  // gain 0–2; playback tops out at 1
-      if params["phonemes"] as? Bool != true, !text.isEmpty, let variant = NeuralModels.active() {
+      let baseLang = lang.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? "en"
+      let hasCjk = text.unicodeScalars.contains { ($0.value >= 0x3400 && $0.value <= 0x9fff) || ($0.value >= 0x3040 && $0.value <= 0x30ff) || ($0.value >= 0xac00 && $0.value <= 0xd7af) }
+      let kokoroSupported = !hasCjk && ["en", "fr", "es", "it", "pt", "hi"].contains(baseLang)
+      if params["phonemes"] as? Bool != true, !text.isEmpty, kokoroSupported, let variant = NeuralModels.active() {
         // Neural voice: Kokoro renders a WAV off the main thread; the Apple voice covers a failure.
         pendingSpeakId = id
         let token = speakToken

@@ -337,6 +337,7 @@ async function backHistory() {
 async function audioFallback() {
   const calls = [];
   let failSpeech = false;
+  let failOnline = false;
   const audio = load('platform/audio.ts', {
     '@phevere/core': {
       accentToBcp47: () => 'en-GB',
@@ -348,7 +349,9 @@ async function audioFallback() {
     },
     './native': { hasNativeBridge: () => true, nativeCall: async (method, params) => {
       calls.push({ method, params });
-      if ((method === 'playUrl' && params.url === 'bad-clip') || failSpeech) throw new Error('unavailable');
+      if ((method === 'playUrl' && (params.url === 'bad-clip' || (failOnline && String(params.url || '').includes('translate.google.com')))) || failSpeech) {
+        throw new Error('unavailable');
+      }
     } },
   });
   const prefs = { audioEnabled: true, audioSpeed: 1 };
@@ -371,11 +374,24 @@ async function audioFallback() {
   assert.equal(calls[0].params.kokoro, 'k:uk');
   assert.equal(calls[0].params.speaker, 20);
   calls.length = 0;
-  // Non-English fallback TTS passes detectedLanguage instead of defaulting to en-US,
-  // while bare 'en' normalizes to 'en-US' so iOS voice selection matches enhanced English voices.
+  // Non-English fallback TTS tries native Google Translate TTS first when online, then falls back
+  // to native `speak` with detectedLanguage (never defaulting to en-US); bare 'en' normalizes to 'en-US'.
   await audio.playRecorded({ word: 'bonjour', detectedLanguage: 'fr' }, prefs);
-  assert.deepEqual(calls.map((c) => c.method), ['playUrl', 'stopAudio', 'speak']);
-  assert.equal(calls[2].params.lang, 'fr', 'playRecorded must pass detectedLanguage to speakText');
+  assert.deepEqual(calls.map((c) => c.method), ['playUrl', 'stopAudio', 'playUrl']);
+  assert.ok(
+    calls[2].params.url.includes('translate.google.com/translate_tts') && calls[2].params.url.includes('tl=fr'),
+    'online non-English fallback uses Google Translate TTS for the detected language',
+  );
+  calls.length = 0;
+  // When online TTS fails (offline / blocked), native `speak` still receives detectedLanguage 'fr'.
+  failOnline = true;
+  try {
+    await audio.playRecorded({ word: 'bonjour', detectedLanguage: 'fr' }, prefs);
+    assert.deepEqual(calls.map((c) => c.method), ['playUrl', 'stopAudio', 'playUrl', 'speak']);
+    assert.equal(calls[3].params.lang, 'fr', 'offline playRecorded must pass detectedLanguage to speakText');
+  } finally {
+    failOnline = false;
+  }
   calls.length = 0;
   await audio.playRecorded({ word: 'hello', detectedLanguage: 'en' }, prefs);
   assert.equal(calls[2].params.lang, 'en-US', 'bare en normalizes to en-US for native TTS');

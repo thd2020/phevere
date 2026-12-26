@@ -273,6 +273,18 @@ app.whenReady().then(async () => {
   assert.match(txAfter, /米尔科维奇/, 'Translation tab re-fetches zh when prior result was in en');
   assert.doesNotMatch(txAfter, /Milkovich/);
 
+  // 4) Clicking the Chinese translation speaker fetches native Google TTS through main-process
+  //    fetchPronunciationAudio (avoiding localhost Referer 404 and weird Kokoro v1.0 Chinese).
+  clipCalls.length = 0;
+  synthCalls.length = 0;
+  await js(`document.querySelectorAll('.tx-play')[1]?.click()`);
+  await sleep(250);
+  assert.ok(
+    clipCalls.some((u) => u.includes('translate.google.com/translate_tts') && u.includes('tl=zh-CN')),
+    `expected Chinese translation speaker to use main-process Google TTS, got clips=${JSON.stringify(clipCalls)} synth=${JSON.stringify(synthCalls)}`,
+  );
+  assert.equal(synthCalls.length, 0, 'online Chinese translation should not fall into Kokoro v1.0 Chinese');
+
   win.close();
   console.log('Popup IPA & Translation passed: UK/US IPA badges synthesize correspondent IPA (top-bar plays human), Translation tab with To: zh never displays stale ja->en preload.');
   app.exit(0);

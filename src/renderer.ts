@@ -4181,10 +4181,13 @@ const sayLemma = singleVoice({
   playRecording: (src, alive) => (alive() ? playLemmaSrc(src, true) : Promise.resolve()),
   speak: async (lemma, alive) => {
     const api = window.electronAPI as any;
-    const lang = lemmaLang || 'en';
-    // The neural voice reads English and Chinese; a German or French word sounds mechanical in
-    // eSpeak, so a voice for its own language speaks it first.
-    if (!/^(en|zh|cmn)/i.test(lang) && (await speakInWindow(lemma, lang, alive))) return;
+    const rawLang = (lemmaLang || '').toLowerCase();
+    const isCjk = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(lemma);
+    const lang = rawLang || (isCjk ? (/[\u3040-\u30ff]/.test(lemma) ? 'ja' : /[\uac00-\ud7af]/.test(lemma) ? 'ko' : 'zh-CN') : 'en');
+    // Non-English words (including Chinese, French, Japanese, German, etc.) use online Google TTS
+    // via main-process HTTP or an installed OS voice first, ahead of Kokoro v1.0 Chinese / eSpeak.
+    if (!/^en(?:$|[-_])/i.test(lang) && (await speakInWindow(lemma, lang, alive))) return;
+    if (!alive()) return;
     const speech = await api?.synthesizeSpeech?.({ text: lemma, lang });
     // A newer press (or the next question) came while the voice was being made: it stays silent.
     if (!alive()) return;
@@ -4213,12 +4216,53 @@ function sentenceLike(text: string): boolean {
 }
 
 /**
- * For a language the bundled voices cannot read (Japanese), as the pop-up's Translation tab does:
- * an installed system voice for the language, else Google Translate's voice, a piece of up to 180
- * characters at a time. Resolves false when neither could start.
+ * Natural speech for non-English words in Words and Learn:
+ *   1. Online Google Translate TTS via main-process fetchPronunciationAudio (no localhost Referer 404, disk-cached)
+ *   2. Installed OS voice for that language (e.g. Microsoft Huihui for Chinese, Apple voices on macOS)
  */
 async function speakInWindow(text: string, lang: string, alive: () => boolean): Promise<boolean> {
-  const base = lang.toLowerCase().split(/[-_]/)[0] || 'en';
+  const lower = lang.toLowerCase().trim();
+  const base = lower.split(/[-_]/)[0] || 'en';
+  const tl =
+    lower === 'zh-tw' || lower === 'zh-hant' || lower === 'zh-hk'
+      ? 'zh-TW'
+      : base === 'zh' || base === 'cmn'
+        ? 'zh-CN'
+        : base === 'nb' || base === 'nn'
+          ? 'no'
+          : base;
+  const api = window.electronAPI as any;
+  if (navigator.onLine !== false) {
+    const pieces: string[] = [];
+    let rest = text.trim();
+    while (rest.length > 180) {
+      let cut = Math.max(rest.lastIndexOf(' ', 180), ...['。', '！', '？', '，', '、', '.', ',', ';'].map((p) => rest.lastIndexOf(p, 179) + 1));
+      if (cut < 40) cut = 180;
+      pieces.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) pieces.push(rest);
+    let played = false;
+    for (const piece of pieces) {
+      if (!alive()) return true;
+      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(piece)}`;
+      try {
+        let src = ttsUrl;
+        if (typeof api?.fetchPronunciationAudio === 'function') {
+          const got = await api.fetchPronunciationAudio(ttsUrl);
+          if (!alive()) return true;
+          src = got && got.ok ? got.playUrl || got.dataUrl || '' : '';
+        }
+        if (!src) break;
+        await playLemmaSrc(src, true);
+        played = true;
+      } catch {
+        break;
+      }
+    }
+    if (played) return true;
+  }
+  if (!alive()) return true;
   const synth = window.speechSynthesis;
   if (synth) {
     let voices = synth.getVoices();
@@ -4230,7 +4274,11 @@ async function speakInWindow(text: string, lang: string, alive: () => boolean): 
       });
       voices = synth.getVoices();
     }
-    const voice = voices.find((v) => v.lang.toLowerCase().split(/[-_]/)[0] === base);
+    const matching = voices.filter((v) => v.lang.toLowerCase().split(/[-_]/)[0] === base);
+    const voice =
+      matching.find((v) => /natural|neural|online|premium/i.test(v.name || '')) ||
+      matching.find((v) => v.default) ||
+      matching[0];
     if (voice && alive()) {
       const u = new SpeechSynthesisUtterance(text);
       u.voice = voice;
@@ -4239,33 +4287,13 @@ async function speakInWindow(text: string, lang: string, alive: () => boolean): 
       u.rate = Math.max(0.5, Math.min(2, Number(lemmaAudioPrefs.speed) || 1));
       return new Promise<boolean>((resolve) => {
         u.onend = () => resolve(true);
-        u.onerror = () => resolve(true);
+        u.onerror = () => resolve(false);
         synth.cancel();
         synth.speak(u);
       });
     }
   }
-  const tl = base === 'zh' ? 'zh-CN' : base;
-  const pieces: string[] = [];
-  let rest = text.trim();
-  while (rest.length > 180) {
-    let cut = Math.max(rest.lastIndexOf(' ', 180), ...['。', '！', '？', '，', '、', '.', ',', ';'].map((p) => rest.lastIndexOf(p, 179) + 1));
-    if (cut < 40) cut = 180;
-    pieces.push(rest.slice(0, cut).trim());
-    rest = rest.slice(cut).trim();
-  }
-  if (rest) pieces.push(rest);
-  let played = false;
-  for (const piece of pieces) {
-    if (!alive()) return true;
-    try {
-      await playLemmaSrc(`https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(piece)}`, false);
-      played = true;
-    } catch {
-      return played;
-    }
-  }
-  return played;
+  return false;
 }
 
 function markLoadingSpeakers(root: ParentNode = document): void {

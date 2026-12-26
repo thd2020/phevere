@@ -3553,20 +3553,50 @@ function startAutoCloseTimeout() {
           return (cur && cur.code) || (currentResult && currentResult.detectedLanguage) || 'en';
         }
 
-        /** The bundled neural voice reads English and Chinese; eSpeak reads the rest mechanically. */
-        function hasNeuralVoice(lang) {
+        /** Languages where Kokoro v1.0 has a genuinely natural native voice offline. */
+        function hasStrongKokoroOffline(lang) {
           var base = String(lang || 'en').toLowerCase().split(/[-_]/)[0];
-          return base === 'en' || base === 'zh' || base === 'cmn';
+          return base === 'en' || base === 'fr' || base === 'es' || base === 'it' || base === 'pt' || base === 'hi';
         }
 
-        /**
-         * A word in a language the neural voice does not read (tschüss, merci): an installed system
-         * voice for the language, else Google Translate's voice, as the Translation tab speaks.
-         * Resolves false when neither can start, and eSpeak speaks instead.
-         */
-        async function speakInLanguage(word, lang, gen) {
+        function googleTtsCode(lang) {
+          var l = String(lang || '').toLowerCase().trim();
+          if (!l || l === 'auto') return 'en';
+          if (l === 'zh-tw' || l === 'zh-hant' || l === 'zh-hk') return 'zh-TW';
+          if (l === 'zh' || l === 'cmn' || l === 'zh-cn' || l === 'zh-hans' || l.indexOf('zh-') === 0) return 'zh-CN';
+          if (l === 'pt-br') return 'pt-BR';
+          if (l === 'pt-pt') return 'pt-PT';
+          if (l === 'nb' || l === 'nn') return 'no';
+          return l.split(/[-_]/)[0];
+        }
+
+        /** Determine the actual language of arbitrary text (used for Translation and non-English speech). */
+        function resolveSpeechLang(text, hint) {
+          var t = String(text || '').trim();
+          var raw = String(hint || '').trim().toLowerCase();
+          if (raw === 'auto') raw = '';
+          // Script outweighs a wrong/generic hint (e.g. kana in a Japanese translation, or CJK text).
+          var kana = (t.match(/[\u3040-\u30ff]/g) || []).length;
+          var han = (t.match(/[\u3400-\u9fff]/g) || []).length;
+          var strayKana = kana > 0 && han >= 6 && kana / (kana + han) < 0.15;
+          if (kana > 0 && !strayKana) return 'ja';
+          if (/[\uac00-\ud7af]/.test(t)) return 'ko';
+          if (han > 0) return raw && raw.indexOf('ja') === 0 ? 'ja' : (raw && raw.indexOf('zh') === 0 ? raw : 'zh-CN');
+          if (/[\u0400-\u04ff]/.test(t)) return raw || 'ru';
+          if (/[\u0600-\u06ff]/.test(t)) return raw || 'ar';
+          if (/[\u0590-\u05ff]/.test(t)) return raw || 'he';
+          if (/[\u0370-\u03ff]/.test(t)) return raw || 'el';
+          if (/[\u0e00-\u0e7f]/.test(t)) return raw || 'th';
+          if (/[\u0900-\u097f]/.test(t)) return raw || 'hi';
+          return raw || 'en';
+        }
+
+        /** Pick an installed OS speechSynthesis voice for `lang` and speak; resolves false if none installed. */
+        async function speakSystemVoice(text, lang, gen, btn) {
           var myGen = typeof gen === 'number' ? gen : popupVoiceGen;
+          if (!('speechSynthesis' in window)) return false;
           var base = String(lang || '').toLowerCase().split(/[-_]/)[0];
+          if (!base) return false;
           try {
             var voices = speechSynthesis.getVoices();
             if (!voices.length) {
@@ -3577,36 +3607,77 @@ function startAutoCloseTimeout() {
               if (myGen !== popupVoiceGen) return true;
               voices = speechSynthesis.getVoices();
             }
-            var voice = voices.find(function (v) { return String(v.lang).toLowerCase().split(/[-_]/)[0] === base; });
-            if (voice) {
-              if (myGen !== popupVoiceGen) return true;
-              var u = new SpeechSynthesisUtterance(word);
-              u.voice = voice;
-              u.lang = voice.lang;
-              u.rate = Math.max(0.5, Math.min(2, Number(audioPrefs.speed) || 1));
-              u.volume = Math.max(0, Math.min(1, Number(audioPrefs.volume == null ? 1 : audioPrefs.volume)));
+            var matching = voices.filter(function (v) {
+              return String(v.lang || '').toLowerCase().split(/[-_]/)[0] === base;
+            });
+            if (!matching.length) return false;
+            var voice =
+              matching.find(function (v) { return /natural|neural|online|premium/i.test(v.name || ''); }) ||
+              matching.find(function (v) { return v.default; }) ||
+              matching[0];
+            if (!voice) return false;
+            if (myGen !== popupVoiceGen) return true;
+            var clean = String(text || '').replace(/[\u200B-\u200D\uFEFF\u0000-\u001F\u007F-\u009F]/g, '').trim().slice(0, 1200);
+            if (!clean) return false;
+            var u = new SpeechSynthesisUtterance(clean);
+            u.voice = voice;
+            u.lang = voice.lang;
+            u.rate = Math.max(0.5, Math.min(2, Number(audioPrefs.speed) || 1));
+            u.volume = Math.max(0, Math.min(1, Number(audioPrefs.volume == null ? 1 : audioPrefs.volume)));
+            if (btn) { longSpeechBtn = btn; btn.classList.add('is-speaking'); }
+            return await new Promise(function (resolve) {
+              var settled = false;
+              var finish = function (ok) {
+                if (settled) return;
+                settled = true;
+                if (btn && longSpeechBtn === btn) { btn.classList.remove('is-speaking'); longSpeechBtn = null; }
+                resolve(ok);
+              };
+              u.onend = function () { finish(true); };
+              u.onerror = function () { finish(myGen !== popupVoiceGen); };
               speechSynthesis.cancel();
               speechSynthesis.speak(u);
-              return true;
-            }
-          } catch (e) {}
-          if (myGen !== popupVoiceGen) return true;
+            });
+          } catch (e) {
+            return false;
+          }
+        }
+
+        /**
+         * Natural voice for non-English languages (including Chinese, French, Italian, German,
+         * Japanese, Korean, Spanish, Russian, etc.):
+         *   1. Online Google Translate TTS fetched through main-process HTTP (no Referer 404, disk-cached)
+         *   2. Offline: Kokoro native voice for fr/es/it/pt/hi (when neural installed), else OS system voice
+         *      (e.g. Microsoft Huihui for Chinese on Windows, Apple voices on macOS)
+         */
+        async function speakInLanguage(text, lang, gen, btn) {
+          var myGen = typeof gen === 'number' ? gen : popupVoiceGen;
+          var resolved = resolveSpeechLang(text, lang);
           if (typeof playOnlineVoice === 'function' && navigator.onLine !== false) {
-            var ok = await playOnlineVoice(word, base);
+            var ok = await playOnlineVoice(text, resolved, myGen, btn);
             if (myGen !== popupVoiceGen) return true;
             if (ok) return true;
           }
+          var base = resolved.toLowerCase().split(/[-_]/)[0];
+          if (audioPrefs.voice !== 'mechanical' && hasStrongKokoroOffline(base) && base !== 'en') {
+            var kOk = btn
+              ? await speakLong(text, resolved, btn)
+              : await speakSynthetic({ text: text, lang: resolved }, myGen);
+            if (myGen !== popupVoiceGen) return true;
+            if (kOk) return true;
+          }
+          if (await speakSystemVoice(text, resolved, myGen, btn)) return true;
           return false;
         }
 
-        /** No recorded clip plays: say the headword with the chosen voice, as the phone does. */
+        /** No recorded clip plays: say the headword with the best voice for its language. */
         async function speakHeadwordFallback(gen) {
           var myGen = typeof gen === 'number' ? gen : popupVoiceGen;
           if (myGen !== popupVoiceGen) return;
           var word = String((currentResult && currentResult.word) || currentText || '').trim();
           if (!word) return;
-          var lang = currentEntryLang();
-          if (!hasNeuralVoice(lang) && (await speakInLanguage(word, lang, myGen))) return;
+          var lang = resolveSpeechLang(word, currentEntryLang());
+          if (!isEnglishLang(lang) && (await speakInLanguage(word, lang, myGen))) return;
           if (myGen !== popupVoiceGen) return;
           var ok = await speakSynthetic({ text: word, lang: lang }, myGen);
           if (!ok && myGen === popupVoiceGen) showToast(T('popup.audio.failed'));
@@ -3766,9 +3837,11 @@ function startAutoCloseTimeout() {
           }
           cancelPopupVoice();
           var myGen = popupVoiceGen;
-          // Non-English words (including Chinese) play their recording / language voice instead of English IPA TTS.
+          // Non-English words (including Chinese) play their recording / native language voice instead of English IPA TTS.
           if (!isEnglishLang(currentEntryLang())) {
+            btn.classList.add('is-speaking');
             void playToolbarHuman(false);
+            setTimeout(function () { btn.classList.remove('is-speaking'); }, 400);
             return;
           }
           btn.classList.add('is-speaking');
@@ -5089,15 +5162,27 @@ function startAutoCloseTimeout() {
          if (btn && btn === longSpeechBtn) { cancelPopupVoice(); return; }
          cancelPopupVoice();
          var myGen = popupVoiceGen;
-         void speakLong(String(text || ''), String(language || ''), btn || null).then(function (ok) {
-           if (!ok && myGen === popupVoiceGen) playAudioWebSpeech(text, language);
+         var rawText = String(text || '');
+         var resolved = resolveSpeechLang(rawText, language);
+         if (!isEnglishLang(resolved)) {
+           void speakInLanguage(rawText, resolved, myGen, btn || null).then(function (ok) {
+             if (ok || myGen !== popupVoiceGen) return;
+             void speakLong(rawText, resolved, btn || null).then(function (ok2) {
+               if (!ok2 && myGen === popupVoiceGen) playAudioWebSpeech(rawText, resolved);
+             });
+           });
+           return;
+         }
+         void speakLong(rawText, resolved, btn || null).then(function (ok) {
+           if (!ok && myGen === popupVoiceGen) playAudioWebSpeech(rawText, resolved);
          });
        };
 
        /*
-        * Google Translate's voice, for languages with no installed voice (Japanese on a PC with
-        * only Chinese and English voices). It reads up to about 200 characters per request, so
-        * longer text is read piece by piece, split after sentence punctuation where possible.
+        * Google Translate's voice for non-English languages (Chinese, French, Italian, German,
+        * Japanese, Korean, Spanish, Russian, etc.). Fetched via main-process fetchPronunciationAudio
+        * so Chromium never sends a localhost Referer (which Google returns 404 on) and clips stay
+        * cached on disk. Pieces of up to 180 chars pre-fetch one ahead for seamless playback.
         */
        var onlineVoiceRun = 0;
        var onlineVoiceEl = null;
@@ -5116,47 +5201,67 @@ function startAutoCloseTimeout() {
          if (rest) out.push(rest);
          return out;
        }
-       function playOnlineVoice(text, lang) {
-         var tl = String(lang || 'en').toLowerCase().indexOf('zh') === 0 ? 'zh-CN' : String(lang || 'en').split('-')[0];
+       function fetchOnlineTtsSrc(url) {
+         var api = window.electronAPI;
+         if (api && typeof api.fetchPronunciationAudio === 'function') {
+           return Promise.resolve(api.fetchPronunciationAudio(url))
+             .then(function (res) {
+               return res && res.ok ? (res.playUrl || res.dataUrl || '') : '';
+             })
+             .catch(function () { return ''; });
+         }
+         return Promise.resolve(url);
+       }
+       async function playOnlineVoice(text, lang, gen, btn) {
+         var myGen = typeof gen === 'number' ? gen : popupVoiceGen;
+         var tl = googleTtsCode(lang);
          var pieces = onlineVoicePieces(text);
-         if (!pieces.length) return Promise.resolve(false);
+         if (!pieces.length) return false;
          var run = ++onlineVoiceRun;
-         var i = 0;
-         return new Promise(function (resolve) {
-           var settled = false;
-           var done = function (ok) {
-             if (settled) return;
-             settled = true;
-             clearTimeout(timer);
-             resolve(ok);
-           };
-           var timer = setTimeout(function () {
-             if (run === onlineVoiceRun && onlineVoiceEl) {
-               try { onlineVoiceEl.pause(); onlineVoiceEl.src = ''; } catch (e) {}
-             }
-             done(false);
-           }, 4500);
-           var next = function () {
-             if (run !== onlineVoiceRun || i >= pieces.length) { done(true); return; }
-             var el = new Audio('https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=' + encodeURIComponent(tl) + '&q=' + encodeURIComponent(pieces[i++]));
-             onlineVoiceEl = el;
-             applyPlayback(el, false);
-             el.onplaying = function () { done(true); };
-             el.onended = next;
-             el.onerror = function () {
-               pvLog('[AUDIO-DEBUG] Online voice failed for ' + tl);
-               done(false);
-             };
-             var p = el.play();
-             if (p && typeof p.then === 'function') {
-               p.then(function () { done(true); }, function () {
-                 pvLog('[AUDIO-DEBUG] Online voice could not play');
-                 done(false);
-               });
-             }
-           };
-           next();
+         var urls = pieces.map(function (p) {
+           return 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=' + encodeURIComponent(tl) + '&q=' + encodeURIComponent(p);
          });
+         if (btn) { longSpeechBtn = btn; btn.classList.add('is-speaking'); }
+         var finishBtn = function () {
+           if (btn && longSpeechBtn === btn) { btn.classList.remove('is-speaking'); longSpeechBtn = null; }
+         };
+         var nextFetch = fetchOnlineTtsSrc(urls[0]);
+         var playedAny = false;
+         for (var i = 0; i < urls.length; i++) {
+           if (run !== onlineVoiceRun || myGen !== popupVoiceGen) { finishBtn(); return true; }
+           var src = await nextFetch;
+           nextFetch = null;
+           if (run !== onlineVoiceRun || myGen !== popupVoiceGen) { finishBtn(); return true; }
+           if (!src) { finishBtn(); return playedAny; }
+           if (i + 1 < urls.length) nextFetch = fetchOnlineTtsSrc(urls[i + 1]);
+           var ok = await new Promise(function (resolve) {
+             var settled = false;
+             var done = function (v) {
+               if (settled) return;
+               settled = true;
+               clearTimeout(timer);
+               resolve(v);
+             };
+             var el = new Audio(src);
+             onlineVoiceEl = el;
+             applyPlayback(el, true);
+             var timer = setTimeout(function () {
+               try { el.pause(); el.src = ''; } catch (e) {}
+               done(false);
+             }, 6000);
+             el.onplaying = function () { clearTimeout(timer); };
+             el.onended = function () { done(true); };
+             el.onerror = function () { done(false); };
+             el.onpause = function () { if (!el.ended) done(run !== onlineVoiceRun || myGen !== popupVoiceGen); };
+             var p = el.play();
+             if (p && typeof p.catch === 'function') p.catch(function () { done(false); });
+           });
+           if (run !== onlineVoiceRun || myGen !== popupVoiceGen) { finishBtn(); return true; }
+           if (!ok) { finishBtn(); return playedAny; }
+           playedAny = true;
+         }
+         finishBtn();
+         return playedAny;
        }
 
        function playAudioWebSpeech(text, language) {

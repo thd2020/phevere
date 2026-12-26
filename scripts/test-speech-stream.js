@@ -224,6 +224,16 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await pkgSpeech.synthesize({ text: 'neural', lang: 'en' });
     assert.equal(pkgSent.at(-1).engine, 'kokoro', 'uses Kokoro once runtime is installed');
     assert.equal(pkgSent.at(-1).sherpa, rtJs, 'passes on-demand userData runtime path to running worker');
+    assert.equal(pkgSent.at(-1).speaker, 0, 'English uses US speaker 0');
+    await pkgSpeech.synthesize({ text: 'bonjour', lang: 'fr' });
+    assert.equal(pkgSent.at(-1).engine, 'kokoro', 'French uses Kokoro native voice');
+    assert.equal(pkgSent.at(-1).speaker, 30, 'French uses ff_siwis speaker 30');
+    assert.equal(pkgSent.at(-1).lang, 'fr', 'French passes lang=fr to Kokoro frontend');
+    await pkgSpeech.synthesize({ text: 'ciao', lang: 'it' });
+    assert.equal(pkgSent.at(-1).speaker, 35, 'Italian uses if_sara speaker 35');
+    assert.equal(pkgSent.at(-1).lang, 'it', 'Italian passes lang=it to Kokoro frontend');
+    await pkgSpeech.synthesize({ text: '你好', lang: 'zh' });
+    assert.equal(pkgSent.at(-1).speaker, 47, 'Chinese fallback uses zf_xiaoxiao speaker 47');
   }
   pkgSpeech.stopSpeechWorker();
   fs.rmSync(pkgWork, { recursive: true, force: true });

@@ -20,10 +20,59 @@ final class OfflineSpeech {
   private final Context context;
   private OfflineTts engine;
   private File engineModel;
+  private String engineLang = "";
   private SpeechSynthesis mechanical;
   private final KokoroIpa kokoroIpa = new KokoroIpa();
 
   OfflineSpeech(Context context) { this.context = context; }
+
+  private static String baseLang(String lang, String text, boolean phonemes) {
+    if (!phonemes && text != null) {
+      if (text.codePoints().anyMatch(c -> (c >= 0x3040 && c <= 0x30ff))) return "ja";
+      if (text.codePoints().anyMatch(c -> (c >= 0xac00 && c <= 0xd7af))) return "ko";
+      if (text.codePoints().anyMatch(c -> (c >= 0x3400 && c <= 0x9fff))) {
+        return (lang != null && lang.toLowerCase().startsWith("ja")) ? "ja" : "zh";
+      }
+    }
+    if (lang == null || lang.trim().isEmpty()) return "en";
+    String l = lang.trim().toLowerCase();
+    int sep = Math.max(l.indexOf('-'), l.indexOf('_'));
+    return sep > 0 ? l.substring(0, sep) : l;
+  }
+
+  /** Native Kokoro speaker ID for languages with a high-quality v1.0 voice, or -1 otherwise. */
+  static int kokoroSpeakerFor(String lang, String text) {
+    String base = baseLang(lang, text, false);
+    if ("en".equals(base)) return "en-GB".equalsIgnoreCase(lang) ? 20 : 0;
+    if ("fr".equals(base)) return 30;
+    if ("es".equals(base)) return 28;
+    if ("it".equals(base)) return 35;
+    if ("pt".equals(base)) return 42;
+    if ("hi".equals(base)) return 31;
+    if ("zh".equals(base) || "cmn".equals(base)) return 47;
+    return -1;
+  }
+
+  static String kokoroFrontendLang(String lang, String text) {
+    String base = baseLang(lang, text, false);
+    if ("fr".equals(base) || "es".equals(base) || "it".equals(base) || "pt".equals(base) || "hi".equals(base)) {
+      return base;
+    }
+    return "";
+  }
+
+  /** True when Android's system TextToSpeech should be preferred offline ahead of Kokoro/eSpeak. */
+  static boolean preferSystemTtsOffline(String lang, String text, boolean phonemes) {
+    if (phonemes) return false;
+    String base = baseLang(lang, text, false);
+    // English uses Kokoro/eSpeak; fr/es/it/pt/hi use Kokoro's native voices when installed.
+    // Chinese and other languages (ja, ko, de, ru, da, ...) sound far more natural with Android system TTS.
+    if ("en".equals(base)) return false;
+    if ("fr".equals(base) || "es".equals(base) || "it".equals(base) || "pt".equals(base) || "hi".equals(base)) {
+      return false;
+    }
+    return true;
+  }
 
   File synthesize(String text, String lang, float rate, int token) throws Exception {
     return synthesize(text, lang, rate, token, false);
@@ -39,9 +88,11 @@ final class OfflineSpeech {
 
   /** phonemes: text is eSpeak phoneme mnemonics from an IPA chip; only eSpeak can voice those. */
   File synthesize(String text, String lang, float rate, int token, boolean phonemes) throws Exception {
-    boolean chinese = !phonemes && ((lang != null && lang.startsWith("zh")) || text.codePoints().anyMatch(c -> c >= 0x3400 && c <= 0x9fff));
+    String base = baseLang(lang, text, phonemes);
+    boolean chinese = !phonemes && ("zh".equals(base) || "cmn".equals(base));
     File wave = new File(context.getCacheDir(), "speech-" + token + ".wav");
-    if (phonemes || !SpeechModels.useNeural(context)) {
+    int speaker = phonemes ? -1 : kokoroSpeakerFor(lang, text);
+    if (phonemes || !SpeechModels.useNeural(context) || speaker < 0) {
       if (mechanical == null) {
         File noBackup = context.getNoBackupFilesDir();
         File root = new File(noBackup, ESPEAK_DIR);
@@ -74,8 +125,9 @@ final class OfflineSpeech {
       return wave;
     }
     File modelFile = SpeechModels.modelFile(context);
-    if (engine != null && !modelFile.equals(engineModel)) {
-      engine.release();  // switched between compact and full
+    String frontendLang = kokoroFrontendLang(lang, text);
+    if (engine != null && (!modelFile.equals(engineModel) || !frontendLang.equals(engineLang))) {
+      engine.release();  // switched between compact/full or frontend language
       engine = null;
     }
     if (engine == null) {
@@ -85,17 +137,33 @@ final class OfflineSpeech {
       kokoro.setVoices(new File(root, "voices.bin").getAbsolutePath());
       kokoro.setTokens(new File(root, "tokens.txt").getAbsolutePath());
       kokoro.setDataDir(new File(root, "espeak-ng-data").getAbsolutePath());
-      kokoro.setLexicon(new File(root, "lexicon-us-en.txt").getAbsolutePath() + ","
-          + new File(root, "lexicon-zh.txt").getAbsolutePath());
+      if (frontendLang.isEmpty()) {
+        kokoro.setLexicon(new File(root, "lexicon-us-en.txt").getAbsolutePath() + ","
+            + new File(root, "lexicon-zh.txt").getAbsolutePath());
+      } else {
+        kokoro.setLexicon("");
+        kokoro.setLang(frontendLang);
+      }
       OfflineTtsModelConfig model = new OfflineTtsModelConfig();
       model.setKokoro(kokoro);
       model.setNumThreads(2);
       OfflineTtsConfig config = new OfflineTtsConfig();
       config.setModel(model);
+      if (frontendLang.isEmpty()) {
+        StringBuilder fsts = new StringBuilder();
+        for (String name : new String[]{"phone-zh.fst", "date-zh.fst", "number-zh.fst"}) {
+          File f = new File(root, name);
+          if (f.isFile()) {
+            if (fsts.length() > 0) fsts.append(',');
+            fsts.append(f.getAbsolutePath());
+          }
+        }
+        if (fsts.length() > 0) config.setRuleFsts(fsts.toString());
+      }
       engine = new OfflineTts(null, config);
       engineModel = modelFile;
+      engineLang = frontendLang;
     }
-    int speaker = chinese ? 45 : "en-GB".equalsIgnoreCase(lang) ? 20 : 0;
     GeneratedAudio audio = engine.generate(text, speaker, rate);
     if (audio.getSamples().length == 0) throw new Exception("No speech generated for this text");
     if (!audio.save(wave.getAbsolutePath())) throw new Exception("Could not prepare speech audio");
