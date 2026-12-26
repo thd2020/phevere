@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.4.1] - 2026-12-27
+
+### Fixed
+
+- Lookup latency regression on raw words, inflected redirects, misspelled words, and streaming etymology (2026-12-27): prioritized Wiktionary REST definitions ahead of slower wikitext fetches (`slot: 'first'`) and moved `opensearch` suggestions to `slot: 'later'`, lowered the wikitext grace window from 650 ms to 40 ms when progressive enrichment is active so Wiktionary REST lands in first paint without triggering unnecessary `kaikki.org` waits, bounded speculative Kaikki checks, stopped awaiting frequency loading or clearing `pendingDefinitions` late on misspelled words so "Did you mean…" appears promptly, muted stale surface updates after inflected lemma redirects (such as `reconciles` → `reconcile`), and streamed fast Wiktionary/Youdao etymologies ahead of slower Etymonline responses.
+- Garbled Wiktionary etymology templates and repeated language labels (2026-12-27): rendered Wiktionary's `{{nb...}}` and `{{...}}` templates as `[and other forms]` / `[…]` instead of dumping hidden variant-spelling tooltip lists inline (such as `quarrel` Etymology 3), stopped repeating the preceding language name on consecutive `{{m}}` mentions, preferred display alt forms (`{{m|la|queror|querī}}`), and unwrapped nested `{{glossary|...}}` notes inside `pos=`.
+- Clipped source line on flipped Card View cards (2026-12-27): prevented the title, context sentence (clamped to two lines), and bottom source line on `.nbv-card__back` from shrinking under long definition lists so only the definition list scrolls and the source stays cleanly above the `Look up` button.
+- Reliable GitHub Actions CI and release packaging (2026-12-27): pinned `registry.npmjs.org` across the lockfile and CI configs, consolidated macOS/iOS CI jobs onto a single `macos-15-intel` runner and both macOS DMGs onto one release runner to avoid hosted macOS capacity timeouts, and added retries around `hdiutil create` for macOS 15 Spotlight `Resource busy` flakes.
+
 ## [4.4.0] - 2026-12-26
 
 ### Added
