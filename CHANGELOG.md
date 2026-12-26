@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-26
+
+### Added
+
+- Interactive inline IPA variant pills (2026-12-26): partial Wiktionary shorthands (such as `/-zən/` on `bipartisan`, `/-məl/` on `caramel`, or `/ˌɛ-/` on `economic`) now expand into full speakable IPAs and fold same-accent stem variants into one pill with a sliding switcher on desktop and mobile; clicking or tapping a segment updates the pill and speaks that full variant.
+- Non-English IPA and human recordings across language badges (2026-12-26): switching to non-English language badges (French, Italian, Danish, Maltese, Swahili, German, Spanish, Russian, and more) now extracts each language's IPA transcriptions and Wikimedia Commons recordings from Wiktionary sections, expanded pronunciation templates (`{{fr-IPA}}`, `{{it-pr}}`, `{{es-pr}}`, `{{ru-IPA}}`), native Wiktionary editions, and Kaikki.
+- Structured etymology typography on desktop and phone (2026-12-26): replaced flat plain-text etymology rendering with a shared structured renderer that preserves paragraphs, headword and part-of-speech headers, dates, italics, blockquotes, clickable cross-references, transliterations, and collapsible cognate lists from Wiktionary and Etymonline.
+- Solidified Sources tracking across capture and study views (2026-12-26): added recognition for 45+ reading and developer apps, preserved local PDF and arXiv titles, brought sentence capture to desktop OCR, Now Playing, and Android (with password, incognito, and cross-app privacy guards), and surfaced original sentences and sources in review answer cards, Card View backs, wordbook rows, expandable source cards, and Anki exports.
+- Automated GitHub Release notes from `docs/release-notes/vx.y.z.md` (2026-12-26): `tag-release.yml` requires written release notes before tagging and `release.yml` publishes them as the GitHub Release body.
+
+### Changed
+
+- ELEXIS-inspired cross-source sense deduplication (2026-12-26): merged near-identical definitions across Wiktionary, Free Dictionary snapshots, and Webster 1913 (such as `probation`) while isolating distinct domain senses and preferring modern Wiktionary wording.
+- Universal sense ordering stability (2026-12-26): demoted circular self-referential senses and unattested interjections using a strictly transitive rank band, kept colon sub-items bundled under their parent sense, deduplicated Wiktionary-family mirror votes, and guarded against ambiguous partial WordNet alignment.
+
+### Fixed
+
+- Weird non-English and Chinese pronunciation (2026-12-26): routed Chinese in the Translation pane and non-English speech on desktop and mobile through native online voices via main-process/native HTTP (eliminating localhost `Referer` 404s and Kokoro v1.0 Mandarin distortion), with offline fallback to OS system voices for Chinese and other languages, Kokoro's native voices for French, Spanish, Italian, Portuguese, and Hindi, and Chinese text-normalization FSTs (`phone-zh`, `date-zh`, `number-zh`).
+- Etymology abbreviation line breaks, duplicate tabs, and capitalized names (2026-12-26): stopped splitting lines after abbreviations such as `c.` and `masc.`, deduplicated overlapping `Wiktionary` / `Wiktionary · English` tabs, and resolved capitalized proper names such as `Solomon` on Wiktionary.
+- Inflected and present forms mixing base-lemma senses (2026-12-26): separated inflected forms (such as `running`, `works`, and `paginated`) cleanly from base-lemma definitions.
+- Card View scrolling back to top (2026-12-26): preserved Card View scroll position on desktop and mobile during background refreshes, lookups, and etymology clicks.
+- Mixed English/Chinese meanings and skipped primary senses in Learn (2026-12-26): kept quiz options and answer cards in one language, shortened long leading glosses instead of skipping them, and aligned the displayed part of speech with the tested sense.
+- Windows Chinese-locale browser address-bar and PDF page capture, plus hover lookup selection bleed (2026-12-26): fixed localized UI Automation patterns and isolated hover lookups from unrelated page selections.
+
 ## [4.3.14] - 2026-12-26
 
 ### Changed

@@ -14,7 +14,7 @@ import {
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-const FALLBACK_WIKI_UA = 'Phevere/4.3.14 (https://github.com/thd2020/phevere)';
+const FALLBACK_WIKI_UA = 'Phevere/4.4.0 (https://github.com/thd2020/phevere)';
 
 function isWikiUrl(url: string): boolean {
   if (typeof isWikimediaHost === 'function') return isWikimediaHost(url);
