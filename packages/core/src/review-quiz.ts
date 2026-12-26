@@ -841,6 +841,15 @@ export function glossScript(text: string): string {
   return latin > 0 ? 'latin' : 'other';
 }
 
+/** Whether two gloss scripts belong to the same quiz language family (Japanese kanji-only 'cjk' pairs with 'kana'). */
+export function glossScriptsCompatible(primary: string, candidate: string): boolean {
+  if (!primary || primary === 'other') return true;
+  if (primary === candidate) return true;
+  // Japanese glosses mix kana+kanji ("開始する" -> 'kana') and kanji-only ("出発" -> 'cjk').
+  if (primary === 'kana' && candidate === 'cjk') return true;
+  return false;
+}
+
 /**
  * Whether a gloss is circular / denominative — defining the word mainly in terms of itself
  * (e.g. "(transitive) To mark something with a monogram." → "To mark something with a ….").
@@ -991,7 +1000,7 @@ export function pickDistractors(
       const m = questionMeaning(e);
       if (!m || m === '…') continue;
       // Never mix Chinese and English glosses (or other mismatched scripts) in the same meaning choices.
-      if (targetScript && targetScript !== 'other' && glossScript(m) !== targetScript) continue;
+      if (!glossScriptsCompatible(targetScript, glossScript(m))) continue;
       if (formPattern(lemma).test(m)) continue;
     } else {
       if (Math.abs(l.length - lemma.length) <= 2) score += 1;

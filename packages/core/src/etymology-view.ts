@@ -81,9 +81,9 @@ export function splitEtymologySources(
   return out;
 }
 
-/** Language names highlighted inline inside etymology prose (longest-first). */
+/** Language names highlighted inline inside etymology prose (longest-first, strictly case-sensitive). */
 const LANGUAGE_HIGHLIGHT_RE = new RegExp(
-  '\\b(' +
+  '\\b(?:' +
     [
       'Proto-Malayo-Polynesian', 'Proto-Balto-Slavic', 'Proto-Indo-European', 'Proto-Indo-Iranian',
       'Proto-Indo-Aryan', 'Proto-Sino-Tibetan', 'Proto-West Germanic', 'Proto-Central Semitic',
@@ -118,15 +118,17 @@ const LANGUAGE_HIGHLIGHT_RE = new RegExp(
   'g',
 );
 
-const ENGLISH_KEYWORD_RE = /\b(Root|Origin|Cognate with|Doublet of|Learned borrowing from|Semi-learned borrowing from|Borrowed from|Inherited from|Derived from|Calque of|Partial calque of|Semantic loan from|Clipping of|Back-formation from|Blend of|Univerbation of|Acronym of|Initialism of|Abbreviation of|Coined by|Compare|See also)\b/gi;
-const CJK_KEYWORD_RE = /(来自|源自|引申自|引申|词源|同源词|同源|演变自)/g;
+const ENGLISH_KEYWORD_RE =
+  /\b(?:[Rr]oot|[Oo]rigin|[Cc]ognate with|[Dd]oublet of|[Ll]earned borrowing from|[Ss]emi-learned borrowing from|[Bb]orrowed from|[Ii]nherited from|[Dd]erived from|[Cc]alque of|[Pp]artial calque of|[Ss]emantic loan from|[Cc]lipping of|[Bb]ack-formation from|[Bb]lend of|[Uu]niverbation of|[Aa]cronym of|[Ii]nitialism of|[Aa]bbreviation of|[Cc]oined by|[Cc]ompare|[Ss]ee also)\b/g;
+const CJK_KEYWORD_RE = /(?:来自|源自|引申自|引申|词源|同源词|同源|演变自)/g;
 const RECONSTRUCTED_RE = /\*[\p{L}\p{M}\u02b0-\u02ff\u2080-\u2089'-]+/gu;
-const DATE_RE = /\b(?:(?:early|mid|late)[ -])?(?:\d{1,2}(?:st|nd|rd|th)\s+century|\d{1,2}c\.|c\.\s*\d{3,4}s?|\d{4}s|BCE?|CE|AD|BC)\b/gi;
+const DATE_RE =
+  /\b(?:(?:[Ee]arly|[Mm]id|[Ll]ate)[ -])?(?:\d{1,2}(?:st|nd|rd|th)\s+[Cc]entury\b|\d{1,2}c\.|[Cc]\.\s*\d{3,4}s?\b|\d{4}s\b|(?:BCE?|CE|AD|BC)\b)/g;
 const QUOTED_GLOSS_RE = /(?:“[^”\n]{1,120}”|"[^"\n]{1,120}")/g;
 
 function highlightPlainSegment(text: string, linkMode: EtymologyLinkMode): string {
-  // Single-pass token preservation: split into highlighted spans vs plain text so regexes never
-  // rewrite HTML attributes or match inside already-wrapped spans.
+  // Single-pass token preservation: inner patterns use strictly non-capturing `(?:...)` groups
+  // so group indices 1..6 map 1-to-1 to gloss, reconstructed, language, enKeyword, cjkKeyword, date.
   const combined = new RegExp(
     `(${QUOTED_GLOSS_RE.source})|(${RECONSTRUCTED_RE.source})|(${LANGUAGE_HIGHLIGHT_RE.source})|(${ENGLISH_KEYWORD_RE.source})|(${CJK_KEYWORD_RE.source})|(${DATE_RE.source})`,
     'gu',
@@ -153,6 +155,8 @@ function highlightPlainSegment(text: string, linkMode: EtymologyLinkMode): strin
       out += `<span class="etymology-keyword">${esc(raw)}</span>`;
     } else if (m[6]) {
       out += `<span class="etymology-date">${esc(raw)}</span>`;
+    } else {
+      out += linkHtml(esc(raw), linkMode);
     }
     last = m.index + raw.length;
   }
@@ -343,8 +347,9 @@ export function formatEtymologyChain(
   // Keep roots at the far end (oldest), and if more than 8 nodes exist preserve the root instead of clipping it off.
   const nonRoots = valid.filter((l) => l.relation !== 'root');
   const roots = valid.filter((l) => l.relation === 'root');
-  const capped = roots.length && nonRoots.length + roots.length > 8
-    ? [...nonRoots.slice(0, Math.max(1, 8 - roots.length)), ...roots.slice(0, 2)]
+  const keptRoots = roots.slice(0, 2);
+  const capped = keptRoots.length && nonRoots.length + keptRoots.length > 8
+    ? [...nonRoots.slice(0, Math.max(1, 8 - keptRoots.length)), ...keptRoots]
     : [...nonRoots, ...roots].slice(0, 8);
 
   const linkMode: EtymologyLinkMode = opts.linkMode || 'lookup';

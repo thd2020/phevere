@@ -19,18 +19,26 @@ public class SelectionAccessibilityService extends AccessibilityService {
   private static final long COOLDOWN_MS = 1500;
   private static final long PARA_MAX_AGE_MS = 15_000;
   private static String recentPara;
+  private static String recentParaPkg;
   private static long recentParaAt;
   private long pressedAt;
   private long overflowAt;
 
-  static synchronized String recentParagraphFor(String selected) {
+  static synchronized String recentParagraphFor(String selected, String pkg) {
     if (recentPara == null || selected == null || selected.isEmpty()) return null;
     if (SystemClock.uptimeMillis() - recentParaAt > PARA_MAX_AGE_MS) {
       recentPara = null;
+      recentParaPkg = null;
+      return null;
+    }
+    if (pkg != null && !pkg.isEmpty() && recentParaPkg != null && !pkg.equals(recentParaPkg)) {
       return null;
     }
     if (recentPara.toLowerCase(java.util.Locale.ROOT).contains(selected.toLowerCase(java.util.Locale.ROOT))) {
-      return recentPara;
+      String found = recentPara;
+      recentPara = null;
+      recentParaPkg = null;
+      return found;
     }
     return null;
   }
@@ -122,8 +130,10 @@ public class SelectionAccessibilityService extends AccessibilityService {
         int nextNl = slice.indexOf('\n', relEnd);
         String para = slice.substring(prevNl >= 0 ? prevNl + 1 : 0, nextNl >= 0 ? nextNl : slice.length()).trim();
         if (para.length() > to - from) {
+          CharSequence pkg = event.getPackageName();
           synchronized (SelectionAccessibilityService.class) {
             recentPara = para;
+            recentParaPkg = pkg != null ? pkg.toString() : null;
             recentParaAt = SystemClock.uptimeMillis();
           }
         }

@@ -482,9 +482,19 @@ function incompatibleDomains(a: MergeableDefinition, b: MergeableDefinition): bo
 }
 
 /** Wiktionary and its downstream mirrors (Free Dictionary API snapshot, Datamuse Wiktionary glosses, Kaikki). */
-function isWiktionaryLineage(def: MergeableDefinition): boolean {
+function wiktionaryLineageKind(def: MergeableDefinition): string {
   const blob = `${def.source || ''} ${(def.sources || []).join(' ')}`.toLowerCase();
-  return /wiktionary|free dictionary|datamuse|kaikki/.test(blob);
+  if (/free dictionary/.test(blob)) return 'freedict';
+  if (/datamuse/.test(blob)) return 'datamuse';
+  if (/kaikki/.test(blob)) return 'kaikki';
+  if (/wiktionary/.test(blob)) return 'wiktionary';
+  return '';
+}
+
+function isCrossSourceWiktionaryLineage(a: MergeableDefinition, b: MergeableDefinition): boolean {
+  const ka = wiktionaryLineageKind(a);
+  const kb = wiktionaryLineageKind(b);
+  return !!ka && !!kb && ka !== kb;
 }
 
 function hasNegationMismatch(small: Set<string>, big: Set<string>): boolean {
@@ -519,7 +529,10 @@ function sameSenseWords(a: string, b: string, sameLineage = false): boolean {
     if (!hasNegationMismatch(small, big)) return true;
   }
 
-  // 2. Same-lineage Wiktionary <-> FreeDict revision edit sharing a long verbatim opening.
+  // 2. Cross-source Wiktionary <-> FreeDict revision edit sharing a long verbatim opening.
+  //    (Tail rewrites like "for poor performance" -> "if certain conditions are not met" legitimately
+  //    introduce "not" in the rewritten condition, while any negation flip inside the core clause
+  //    already breaks the 8-token shared prefix.)
   if (sameLineage) {
     const ta = tokenize(a);
     const tb = tokenize(b);
@@ -552,7 +565,7 @@ function areSimilar(a: MergeableDefinition, b: MergeableDefinition): boolean {
   const nb = normalizeMeaningForMerge(b.meaning);
   if (!na || !nb) return false;
   if (na === nb) return true;
-  const sameLineage = isWiktionaryLineage(a) && isWiktionaryLineage(b);
+  const sameLineage = isCrossSourceWiktionaryLineage(a, b);
   // Compared on words, not characters: "not abridged" holds "abridged", and one letter apart can
   // be another word ("temperature", "pressure" share most of a sentence).
   return (
@@ -692,11 +705,17 @@ function sourceRank(def: MergeableDefinition): number {
 
 /** Common English base verbs ending in -ing/-ed that are NOT inflected participles. */
 const BASE_ING_VERBS = new Set([
-  'bring', 'cling', 'ding', 'fling', 'king', 'ping', 'ring', 'sing', 'sling', 'spring', 'sting', 'string', 'swing', 'thing', 'wing', 'wring', 'zing',
+  'bring', 'cling', 'ding', 'fling', 'hamstring', 'king', 'ping', 'restring', 'ring', 'sing',
+  'sling', 'spring', 'sting', 'string', 'swing', 'thing', 'unstring', 'wing', 'wring', 'zing',
 ]);
 const BASE_ED_VERBS = new Set([
-  'bed', 'bleed', 'breed', 'creed', 'fed', 'feed', 'greed', 'heed', 'led', 'need', 'red', 'seed', 'shed', 'sled', 'speed', 'steed', 'wed', 'weed',
+  'bed', 'bleed', 'bobsled', 'breastfeed', 'breed', 'creed', 'deed', 'dogsled', 'embed', 'exceed',
+  'fed', 'feed', 'greed', 'heed', 'imbed', 'inbreed', 'interbreed', 'led', 'need', 'outbreed',
+  'overfeed', 'proceed', 'red', 'reseed', 'seed', 'shed', 'shred', 'sled', 'speed', 'spoonfeed',
+  'steed', 'succeed', 'wed', 'weed',
 ]);
+const BASE_ED_SUFFIX_RE = /(?:ceed|breed|feed|seed|sled|shred|embed|imbed|bleed|speed|weed|heed)$/;
+const BASE_ING_SUFFIX_RE = /(?:bring|sling|spring|string|swing|wring|fling|cling|sting)$/;
 
 /**
  * Drop lemma senses that leaked onto an inflected query (e.g., verb "run" under "running",
@@ -732,8 +751,12 @@ export function stripCrossLemmaSenses<T extends MergeableDefinition>(
   // Pure-JS morphological fallback for mobile/offline when Wiktionary has not arrived yet.
   const low = String(surface || '').trim().toLowerCase();
   if (/^[a-z]{4,}$/.test(low)) {
-    if (low.endsWith('ing') && !BASE_ING_VERBS.has(low) && !lemmas.verb) lemmas.verb = 'inflected';
-    if (low.endsWith('ed') && !BASE_ED_VERBS.has(low) && !lemmas.verb) lemmas.verb = 'inflected';
+    if (low.endsWith('ing') && !BASE_ING_VERBS.has(low) && !BASE_ING_SUFFIX_RE.test(low) && !lemmas.verb) {
+      lemmas.verb = 'inflected';
+    }
+    if (low.endsWith('ed') && !BASE_ED_VERBS.has(low) && !BASE_ED_SUFFIX_RE.test(low) && !lemmas.verb) {
+      lemmas.verb = 'inflected';
+    }
   }
 
   if (!lemmas.noun && !lemmas.verb && !lemmas.adjective) return defs;

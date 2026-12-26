@@ -541,7 +541,7 @@ export function glossLanguage(d: { source?: string; sources?: string[]; meaning?
   const cjk = (text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu) || []).length;
   if (cjk > 0) {
     const latinWords = (text.match(/[A-Za-z]{3,}/g) || []).join('').length;
-    if (latinWords === 0 || (cjk >= 2 && cjk * 3 >= latinWords)) {
+    if (latinWords === 0 || (cjk >= 2 && cjk >= latinWords)) {
       return /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? 'ja' : 'zh';
     }
   }

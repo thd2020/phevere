@@ -1610,17 +1610,18 @@ export class DictionaryService extends BaseService {
 
   private mergeLookupResults(base: DictionaryResult, extra: DictionaryResult): DictionaryResult {
     const targetWord = extra.word || base.word;
-    const stripped = stripCrossLemmaSenses(
-      targetWord,
-      [...(base.definitions || []), ...(extra.definitions || [])],
-      isFormOfSense,
-    );
+    const lang = extra.detectedLanguage || base.detectedLanguage;
+    const combinedDefs = [...(base.definitions || []), ...(extra.definitions || [])];
+    const stripped =
+      !lang || lang === 'en' || lang === 'auto'
+        ? stripCrossLemmaSenses(targetWord, combinedDefs, isFormOfSense)
+        : combinedDefs;
     const sorted = sortDefinitionsByReadingOrder(
       mergeSimilarDefinitions(stripped) as Definition[],
     ) as Definition[];
     const orderOpts = (extra.metadata as any)?.orderOpts || (base.metadata as any)?.orderOpts;
     const definitions = formOfSensesLast(
-      (extra.detectedLanguage || base.detectedLanguage) === 'en' ? orderSensesByFrequency(targetWord, sorted, orderOpts) : sorted,
+      lang === 'en' ? orderSensesByFrequency(targetWord, sorted, orderOpts) : sorted,
       isFormOfSense,
     );
     const pronunciations = tidyPronunciations(
@@ -1771,6 +1772,7 @@ export class DictionaryService extends BaseService {
       (r.wordFamily || []).map((g) => `${g.relation}:${g.items.length}:${g.items.slice(0, 3).map((i) => i.word).join(',')}`).join('|'),
       hasInflections(r.inflections) ? (r.inflections!.tables.length + r.inflections!.formOf.length) : 0,
       r.metadata?.pendingDefinitions ? 1 : 0,
+      r.metadata?.pendingSenseNotes ? 1 : 0,
       r.metadata?.pendingTranslation ? 1 : 0,
       r.metadata?.pendingEtymology ? 1 : 0,
       r.metadata?.pendingPronunciation ? 1 : 0,
@@ -4773,6 +4775,7 @@ export class DictionaryService extends BaseService {
    */
   private etymonlineHtmlToStructured(html: string): string {
     if (!html) return '';
+    // Decode &amp; LAST so &amp;lt; never double-decodes into a real tag.
     const decodeEntities = (s: string) =>
       s
         .replace(/&nbsp;/gi, ' ')
@@ -4780,7 +4783,6 @@ export class DictionaryService extends BaseService {
         .replace(/&#39;|&apos;/gi, "'")
         .replace(/&mdash;/gi, '—')
         .replace(/&ndash;/gi, '–')
-        .replace(/&amp;/gi, '&')
         .replace(/&lt;/gi, '<')
         .replace(/&gt;/gi, '>')
         .replace(/&#x([0-9a-f]+);/gi, (_: string, h: string) => {
@@ -4790,17 +4792,20 @@ export class DictionaryService extends BaseService {
         .replace(/&#(\d+);/g, (_: string, n: string) => {
           const cp = parseInt(n, 10);
           return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-        });
+        })
+        .replace(/&amp;/gi, '&');
 
     const cleanInline = (fragment: string): string => {
-      // Preserve only our safe inline subset (<i>, <b>, <a data-ref="...">) with placeholder tokens
-      // so stripping arbitrary tags never strips or injects HTML.
+      // Preserve only our flat safe inline subset (<i>, <b>, <a data-ref="...">).
+      // Any nested tags inside an already-matched span (e.g. <span class="foreign"><a ...>)
+      // are flattened cleanly so private-use placeholders can never nest or leak.
       const tokens: string[] = [];
       const stash = (tag: string) => {
         const id = `\uE000${tokens.length}\uE001`;
         tokens.push(tag);
         return id;
       };
+      const hasPlaceholder = (inner: string) => /\uE000\d+\uE001/.test(inner);
 
       let s = fragment
         .replace(/<br\s*\/?>/gi, ' ')
@@ -4816,15 +4821,18 @@ export class DictionaryService extends BaseService {
         .replace(
           /<span\b[^>]*class=["'][^"']*\bforeign\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/gi,
           (_m, inner: string) => {
+            if (hasPlaceholder(inner)) return inner;
             const text = decodeEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
             return text ? stash(`<i>${text}</i>`) : '';
           },
         )
         .replace(/<(?:em|i)\b[^>]*>([\s\S]*?)<\/(?:em|i)>/gi, (_m, inner: string) => {
+          if (hasPlaceholder(inner)) return inner;
           const text = decodeEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
           return text ? stash(`<i>${text}</i>`) : '';
         })
         .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, (_m, inner: string) => {
+          if (hasPlaceholder(inner)) return inner;
           const text = decodeEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
           return text ? stash(`<b>${text}</b>`) : '';
         });

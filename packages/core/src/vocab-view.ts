@@ -11,7 +11,7 @@
  */
 import { stripGlossText } from './lookup-policy';
 import { formatVocabLangPair, vocabHeadwordLang, vocabLookupLang } from './vocab-lang';
-import { findWordInSentence, siteOf, type SourceContext } from './source-context';
+import { cleanSourceUrl, findWordInSentence, siteOf, type SourceContext } from './source-context';
 import { bookName } from './book-names';
 import { tidyPronunciations, type AccentTag } from './pronunciation';
 import { sourceDisplayName } from './lexicon-parts';
@@ -269,7 +269,8 @@ export function sourceFactHtml(ctx: SourceContext | null | undefined): string {
   const site = siteOf(ctx.url);
   const name = clean(ctx.doc) || clean(ctx.title) || site || clean(ctx.app);
   if (!name) return '';
-  const label = ctx.url ? `<a href="${esc(ctx.url)}" target="_blank" rel="noopener noreferrer">${esc(name)}</a>` : esc(name);
+  const safeUrl = cleanSourceUrl(ctx.url);
+  const label = safeUrl ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(name)}</a>` : esc(name);
   const extra: string[] = [];
   if (ctx.page) extra.push(t('notebook.list.page', { page: String(ctx.page) }));
   if (site && name !== site && !ctx.doc) extra.push(site);

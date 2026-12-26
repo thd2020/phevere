@@ -301,6 +301,26 @@ function glossOf(t: RawTemplate, fallbackIndex: number): string | undefined {
   return cleaned || undefined;
 }
 
+/** Strip balanced `<key:...>` inline modifiers (including nested `<ety:der<grc:...>>`). */
+function stripInlineModifiers(src: string): string {
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    if (src[i] === '<' && /^[a-z0-9_]+:/i.test(src.slice(i + 1))) {
+      let depth = 1;
+      i += 1;
+      while (i < src.length && depth > 0) {
+        if (src[i] === '<') depth += 1;
+        else if (src[i] === '>') depth -= 1;
+        i += 1;
+      }
+      continue;
+    }
+    out += src[i++];
+  }
+  return out.trim();
+}
+
 /** Parse inline modifiers such as `term<alt:display><tr:roman><t:gloss><lit:literal>`. */
 function parseInlineModifiers(raw?: string): {
   term: string;
@@ -310,9 +330,9 @@ function parseInlineModifiers(raw?: string): {
   lit?: string;
 } {
   const src = String(raw || '').trim();
-  const base = src.replace(/<[a-z0-9_]+:[^>]*>/gi, '').trim();
+  const base = stripInlineModifiers(src);
   const pick = (key: string) => {
-    const m = new RegExp(`<${key}:([^>]*)>`, 'i').exec(src);
+    const m = new RegExp(`<${key}:([^<>]*)>`, 'i').exec(src);
     return m ? cleanWikiInline(m[1]) || undefined : undefined;
   };
   return {
@@ -483,8 +503,8 @@ export function etymonTemplateLinks(t: RawTemplate): EtymologyLink[] {
   let affix: EtymologyLink | null = null;
 
   const parseNestedEty = (mods: string) => {
-    // Handle inline nested etymology like `<ety:der<grc:ἀσκητῐκός>>`.
-    const nested = /ety:([a-z+]+)<([a-z][a-z0-9-]*):([^<>]+)>/i.exec(mods);
+    // Handle inline nested etymology like `<ety:der<grc:ἀσκητῐκός>>` or `<ety:der<grc:ἀσκητῐκός<t:ascetic>>>`.
+    const nested = /ety:([a-z+]+)<([a-z][a-z0-9-]*):([^<>]+)/i.exec(mods);
     if (!nested) return;
     const rel = ETYMON_KEYWORD[nested[1].replace(/\+$/, '').toLowerCase()];
     if (!rel) return;
@@ -918,7 +938,8 @@ function renderSectionText(section: string, sectionLangCode?: string): string {
     .replace(/\[\[([^\]]+)\]\]/g, '$1')
     .replace(/'''([^']*)'''/g, '$1')
     .replace(/''([^']*)''/g, '$1')
-    .replace(/<[^>]+>/g, '');
+    // Strip actual HTML tags only, preserving linguistic derivation arrows (`<` and `>`).
+    .replace(/<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/gi, '');
 
   // Normalize line by line so bullet lists (`* ...`) and blockquotes (`> ...`) stay structured.
   const rawLines = out.replace(/\r\n?/g, '\n').split('\n');

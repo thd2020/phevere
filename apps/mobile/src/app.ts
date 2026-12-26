@@ -100,6 +100,7 @@ import {
   isUserBookId,
   sourceGroups,
   sourceBookTitle,
+  extractSentence,
   normalizeSourceContext,
   lookupTextMatches,
   type SourceContext,
@@ -262,6 +263,7 @@ let lexiconPos = '';
 let lexiconWord = '';
 let paintedLexiconWord = '';
 let paintedTab: Tab = 'lookup';
+let paintedNotebookKey = '';
 const tabScroll = new Map<Tab, number>();
 let etymologySource = '';
 let posJumpLock = false;
@@ -1299,8 +1301,11 @@ function paintPage(): void {
   const entering = accountSheetEntering;
   accountSheetEntering = false;
   const settingsTabsScroll = document.querySelector<HTMLElement>('.settings-tabs')?.scrollLeft ?? 0;
+  const notebookKey = `${wordsState.scope}|${wordsState.library ? 1 : 0}|${nbState.view}|${nbState.lang}|${notebookSort}|${wordsState.sort}|${notebookFilter}`;
   const prevPageScroll =
-    paintedTab === tab && tab === 'notebook' ? (document.scrollingElement?.scrollTop ?? window.scrollY ?? 0) : 0;
+    paintedTab === tab && tab === 'notebook' && notebookKey === paintedNotebookKey
+      ? (document.scrollingElement?.scrollTop ?? window.scrollY ?? 0)
+      : 0;
   const prevLexPanel = document.querySelector<HTMLElement>('.lexicon-pos-panel');
   const prevLexScroll =
     prevLexPanel && tab === 'lookup' && resultTab === 'lexicon' && !!lexiconWord && lexiconWord === paintedLexiconWord
@@ -1377,6 +1382,7 @@ function paintPage(): void {
   }
   paintedLexiconWord = lexiconFill ? lexiconWord : '';
   paintedTab = tab;
+  if (tab === 'notebook') paintedNotebookKey = notebookKey;
   bindLexiconPane(prevLexScroll);
   showSenseFigures();
   bindWikiReader();
@@ -2002,7 +2008,11 @@ async function takeIncomingSource(): Promise<void> {
   if (capture.platform !== 'android' || !hasNativeBridge() || prefs.rememberSources === false) return;
   try {
     const hint = await nativeCall<{ text?: string | null; source?: unknown }>('takeSourceHint', {}, 3000);
-    const context = normalizeSourceContext(hint?.source);
+    const raw = hint?.source && typeof hint.source === 'object' ? { ...(hint.source as Record<string, unknown>) } : null;
+    if (raw && typeof raw.sentence === 'string' && hint?.text) {
+      raw.sentence = extractSentence(raw.sentence, hint.text) || raw.sentence;
+    }
+    const context = normalizeSourceContext(raw);
     if (hint?.text && context) incomingSource = { text: hint.text, context, at: Date.now() };
   } catch {
     /* an older shell has no hint */

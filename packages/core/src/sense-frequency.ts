@@ -1048,6 +1048,30 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
     !statusOnly && g.interjection && g.bestTier === 0 && g.origIndex === 0 && !rankedGroups.some((o) => !o.interjection && o.wnStrongTotal >= MIN_STRONG_SEMCOR);
 
   const hasPreferredPos = !statusOnly && rankedGroups.some((g) => g.prefRank < Number.POSITIVE_INFINITY);
+  // Precompute a unary, strictly transitive POS priority band (0: substantive/leading, 1: circular
+  // open-class yielding to substantive, 2: non-leading interjection/closed-class) so TimSort never cycles.
+  const isQualifyingSubst = (g: RankedGroup): boolean =>
+    g.deadTier === 0 &&
+    g.bestTier === 0 &&
+    !g.allCircular &&
+    (!g.interjection || interjLead(g)) &&
+    (!g.closedClass || closedLead(g));
+  const substGroups = rankedGroups.filter(isQualifyingSubst);
+  const maxSubstStrong = substGroups.reduce((m, g) => Math.max(m, g.wnStrongTotal), -1);
+  const circularBand = (g: RankedGroup): number => {
+    if (statusOnly) return 0;
+    if ((g.interjection && !interjLead(g)) || (g.closedClass && !closedLead(g))) {
+      return substGroups.length > 0 && !g.wnStrongTotal ? 2 : 0;
+    }
+    if (
+      g.allCircular &&
+      substGroups.length > 0 &&
+      (g.wnStrongTotal < MIN_STRONG_SEMCOR || g.wnStrongTotal <= maxSubstStrong)
+    ) {
+      return 1;
+    }
+    return 0;
+  };
 
   rankedGroups.sort((a, b) => {
     // 1. Dead/all-archaic/all-obsolete/all-proper-noun POS sections always follow live POS sections.
@@ -1055,22 +1079,11 @@ export function orderSensesByFrequency<T extends MergeableDefinition>(
     // 2. Live Tier 0 POS beats Tier 1 slang/dated/dialect-only POS (e.g. "vice" noun > dated prep).
     if (a.bestTier !== b.bestTier) return a.bestTier - b.bestTier;
     if (!statusOnly) {
-      // 2b. A POS whose only live senses circularly depend on another POS (e.g. denominative verb
-      //     "To mark with a monogram" or "To form a helix") yields to a substantive non-circular POS
-      //     (open-class, or a leading closed-class/interjection) unless strong SemCor corpus evidence
-      //     proves the circular POS dominates.
-      if (a.allCircular !== b.allCircular) {
-        const circ = a.allCircular ? a : b;
-        const subst = a.allCircular ? b : a;
-        const substQualifies =
-          (!subst.interjection || interjLead(subst)) && (!subst.closedClass || closedLead(subst));
-        if (
-          substQualifies &&
-          (circ.wnStrongTotal < MIN_STRONG_SEMCOR || circ.wnStrongTotal <= subst.wnStrongTotal)
-        ) {
-          return a.allCircular ? 1 : -1;
-        }
-      }
+      // 2b. Unary circular-yield band: substantive POS (0) < circular denominative POS (1) <
+      //     unattested non-leading interjection/closed-class (2).
+      const aBand = circularBand(a);
+      const bBand = circularBand(b);
+      if (aBand !== bBand) return aBand - bBand;
       // 3. Modal auxiliary verbs ("can", "may", "might", "will", "must") lead noun homographs.
       if (a.modalLead !== b.modalLead) return a.modalLead ? -1 : 1;
       // 4. Primary closed-class function words and primary interjections stay first.

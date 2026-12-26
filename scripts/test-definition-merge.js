@@ -166,5 +166,20 @@ assert.equal(
   2,
   'disjoint domains (heraldry vs mathematics) must stay separate',
 );
+assert.equal(
+  merge([
+    sense('A formal written legal document issued by a court ordering a person to appear.', 'Wiktionary', 'noun'),
+    sense('A formal written legal document issued by a court prohibiting a person from acting.', 'Wiktionary', 'noun'),
+  ]).length,
+  2,
+  'two distinct Wiktionary senses sharing a boilerplate opening must stay separate',
+);
+const { stripCrossLemmaSenses } = load('definition-merge');
+for (const baseVerb of ['exceed', 'proceed', 'succeed', 'embed', 'shred', 'hamstring']) {
+  const kept = stripCrossLemmaSenses(baseVerb, [
+    { partOfSpeech: 'verb', meaning: `To ${baseVerb} something.`, source: 'WordNet' },
+  ]);
+  assert.equal(kept.length, 1, `base verb "${baseVerb}" must keep its non-Wiktionary verb sense`);
+}
 
 console.log('Definition merge passed: bracketed qualifiers, plurals, domain labels, preserved inline notes, grammar cleanup, revision drift; apart on a different word, a narrower sense, transitivity, negation, disjoint domains, part of speech.');

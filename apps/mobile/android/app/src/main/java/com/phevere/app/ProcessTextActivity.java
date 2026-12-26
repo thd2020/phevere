@@ -50,20 +50,27 @@ public class ProcessTextActivity extends Activity {
     }
     if (app == null || app.trim().isEmpty()) return null;
     try {
-      org.json.JSONObject out = new org.json.JSONObject().put("app", app.trim());
-      if (pkg != null && !pkg.isEmpty()) out.put("appId", pkg);
       String title = in != null ? in.getStringExtra(SelectionBar.EXTRA_SOURCE_TITLE) : null;
       String url = in != null ? in.getStringExtra(SelectionBar.EXTRA_SOURCE_URL) : null;
+      // Do not record private/incognito browsing sessions on Android either.
+      if (title != null && title.matches("(?i).*(\\(incognito\\)|\\bincognito\\b|inprivate|private browsing|\\(private\\)|无痕|隐身|隐私浏览|私密浏览).*")) {
+        return null;
+      }
+      org.json.JSONObject out = new org.json.JSONObject().put("app", app.trim());
+      if (pkg != null && !pkg.isEmpty()) out.put("appId", pkg);
       String sentence = in != null ? in.getStringExtra(SelectionBar.EXTRA_SOURCE_SENTENCE) : null;
       if (sentence == null || sentence.trim().isEmpty()) {
-        sentence = SelectionAccessibilityService.recentParagraphFor(lookupText);
+        sentence = SelectionAccessibilityService.recentParagraphFor(lookupText, pkg);
       }
       if (title != null && !title.trim().isEmpty() && !title.trim().equals(app.trim())) out.put("title", title.trim());
       if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) out.put("url", url);
       if (sentence != null && !sentence.trim().isEmpty()) {
         String clean = sentence.replaceAll("\\s+", " ").trim();
         if (clean.length() > lookupText.length()) {
-          if (clean.length() > 360) clean = clean.substring(0, 359).trim() + "…";
+          if (clean.length() > 600) {
+            int cut = clean.lastIndexOf(' ', 599);
+            clean = clean.substring(0, cut > 300 ? cut : 599).trim();
+          }
           out.put("sentence", clean);
         }
       }

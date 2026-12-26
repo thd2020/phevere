@@ -198,12 +198,18 @@ From {{inh|en|enm|banke}}, from {{der|en|non|bakki}}.
   });
   const { formatEtymologyBody, formatEtymologyChain } = viewMod.exports;
 
-  const solHtml = formatEtymologyBody('### Solomon\n\nmasc. proper name, c. 1646, from <i>shelomo</i> (see <a data-ref="amend">amend (v.)</a>).\n\n> Quoted historical note.\n\n- Scots watter\n- Dutch water\n- German Wasser\n- Gothic watō');
+  const solHtml = formatEtymologyBody('### Solomon\n\nmasc. proper name, c. 1646, late 15c., derived from <i>shelomo</i> (see <a data-ref="amend">amend (v.)</a>).\n\n源自拉丁语，同源词见法语，来自古英语。\n\n> Quoted historical note.\n\n- Scots watter\n- Dutch water\n- German Wasser\n- Gothic watō');
   assert.ok(!/<p[^>]*>[^<]*masc\.<\/p>/i.test(solHtml), 'masc. must not trigger a paragraph/line break');
   assert.ok(!/<p[^>]*>[^<]*c\.<\/p>/i.test(solHtml), 'c. must not trigger a paragraph/line break');
+  assert.ok(solHtml.includes('c. 1646'), 'dates like c. 1646 must survive rendering');
+  assert.ok(solHtml.includes('late 15c.'), 'century abbreviations like late 15c. must survive rendering');
+  assert.ok(solHtml.includes('derived from'), 'mid-sentence English keywords stay highlighted and intact');
+  assert.ok(solHtml.includes('源自') && solHtml.includes('来自') && solHtml.includes('同源词'), 'CJK etymology keywords must survive rendering');
   assert.ok(solHtml.includes('<blockquote class="etymology-quote">'), 'blockquote renders semantically');
   assert.ok(solHtml.includes('<details class="etymology-details">'), '4+ cognates fold into <details>');
   assert.ok(solHtml.includes('data-lookup="amend"'), 'Etymonline cross-reference stays clickable');
+  const arrowsEty = buildEtymology(`==English==\n===Etymology===\nFrom Latin foo < PIE *bar > English baz.\n`);
+  assert.ok(arrowsEty && arrowsEty.text.includes('< PIE *bar >'), 'Wiktionary parser preserves linguistic < and > arrows');
   const xssHtml = formatEtymologyBody('A < B & <img src=x onerror=alert(1)> <script>alert(1)</script>');
   assert.ok(!xssHtml.includes('<script>') && !xssHtml.includes('<img'), 'unsafe HTML tags are strictly escaped');
   assert.ok(xssHtml.includes('&lt; B'), 'linguistic < arrows are preserved, not eaten as HTML');

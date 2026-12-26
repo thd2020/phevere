@@ -2466,8 +2466,9 @@
           if (!valid.length) return '';
           var nonRoots = valid.filter(function (l) { return l.relation !== 'root'; });
           var roots = valid.filter(function (l) { return l.relation === 'root'; });
-          var links = roots.length && nonRoots.length + roots.length > 8
-            ? nonRoots.slice(0, Math.max(1, 8 - roots.length)).concat(roots.slice(0, 2))
+          var keptRoots = roots.slice(0, 2);
+          var links = keptRoots.length && nonRoots.length + keptRoots.length > 8
+            ? nonRoots.slice(0, Math.max(1, 8 - keptRoots.length)).concat(keptRoots)
             : nonRoots.concat(roots).slice(0, 8);
           var node = function (lang, term, tr, gloss, isHead, termLang) {
             var termAttr = langAttr(termLang);

@@ -34,7 +34,7 @@ import {
   type WordsScope,
 } from './wordbooks';
 import { bookWordKey, type UserBook } from './wordbook-store';
-import { siteIconUrl, siteMonogram } from './source-context';
+import { cleanSourceUrl, siteIconUrl, siteMonogram } from './source-context';
 import { vocabLookupLang } from './vocab-lang';
 import { addToBookButtonHtml, compareAz, copyButtonHtml, entryReadings, sourceFactHtml, sourceSentenceHtml, vocabSenses } from './vocab-view';
 import type { MenuItem } from './popover-menu';
@@ -398,12 +398,13 @@ function sourceRowHtml(g: SourceGroup, ctx: WordsContext, now: number): string {
       const lang = vocabLookupLang({ lemma: e.lemma, sourceLang: e.sourceLang || undefined });
       const quote = sourceSentenceHtml(e.context, e.lemma);
       const pg = e.context?.page ? `<span class="wb-src__pg">${esc(t('notebook.list.page', { page: String(e.context.page) }))}</span>` : '';
+      const safeUrl = cleanSourceUrl(e.context?.url);
       const titleLink = e.context?.title && e.context.title !== g.label
-        ? e.context.url
-          ? `<a class="wb-src__link" href="${esc(e.context.url)}" target="_blank" rel="noopener noreferrer">${esc(e.context.title)}</a>`
+        ? safeUrl
+          ? `<a class="wb-src__link" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(e.context.title)}</a>`
           : `<span class="wb-src__title">${esc(e.context.title)}</span>`
-        : e.context?.url
-          ? `<a class="wb-src__link" href="${esc(e.context.url)}" target="_blank" rel="noopener noreferrer">${esc(e.context.url.replace(/^https?:\/\//i, '').slice(0, 60))}</a>`
+        : safeUrl
+          ? `<a class="wb-src__link" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(safeUrl.replace(/^https?:\/\//i, '').slice(0, 60))}</a>`
           : '';
       return `<li class="wb-src__entry">
         <div class="wb-src__entry-head">

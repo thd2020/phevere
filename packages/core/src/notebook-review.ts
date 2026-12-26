@@ -14,6 +14,7 @@ import {
   ensureReviewQuestion,
   extraRoundIds,
   glossScript,
+  glossScriptsCompatible,
   hintsLeft,
   isLearnable,
   shownLetters,
@@ -363,7 +364,7 @@ function promptPos(e: NotebookEntry, prompt: string): string {
   const looksVerb =
     /^\((?:(?:in|ambi)?transitive\b[^)]*)\)\s*to\s+/i.test(p) ||
     /^\((?:in|ambi)?transitive\)/i.test(p) ||
-    /^to\s+[a-z]{2,}\b/i.test(p);
+    (/^to\s+[a-z]{2,}\b/i.test(p) && !/^to\s+(?:the|a|an|and|or|one'?s|this|that|these|those|my|your|his|her|its|our|their|which|whom|all|some|any|each|every|no|much|many)\b/i.test(p));
   if (looksVerb && stored && /^n(?:oun)?\.?$/i.test(stored)) return 'verb';
   return stored;
 }
@@ -560,7 +561,7 @@ function shownSenses(e: NotebookEntry, max = 3): string[] {
   const best = bestSense(e);
   const script = best ? glossScript(best) : '';
   const all = vocabSenses(e.definition).filter((s) => usableSense(s, lemma));
-  const sameScript = script && script !== 'other' ? all.filter((s) => glossScript(s) === script) : all;
+  const sameScript = script && script !== 'other' ? all.filter((s) => glossScriptsCompatible(script, glossScript(s))) : all;
   const pool = sameScript.length ? sameScript : all;
   const rest = pool.filter((s) => s !== best);
   return [best, ...rest].filter(Boolean).slice(0, max);

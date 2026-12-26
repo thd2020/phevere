@@ -217,9 +217,26 @@ final class SelectionBar {
     return null;
   }
 
+  private static boolean isPasswordField(TextView tv) {
+    if (tv.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod) return true;
+    int inputType = tv.getInputType();
+    int cls = inputType & android.text.InputType.TYPE_MASK_CLASS;
+    int variation = inputType & android.text.InputType.TYPE_MASK_VARIATION;
+    if (cls == android.text.InputType.TYPE_CLASS_TEXT) {
+      return variation == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+          || variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+          || variation == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+    }
+    if (cls == android.text.InputType.TYPE_CLASS_NUMBER) {
+      return variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+    }
+    return false;
+  }
+
   private static String selectedParagraph(View view) {
     if (view instanceof TextView) {
       TextView tv = (TextView) view;
+      if (isPasswordField(tv)) return null;
       int start = Math.min(tv.getSelectionStart(), tv.getSelectionEnd());
       int end = Math.max(tv.getSelectionStart(), tv.getSelectionEnd());
       CharSequence full = tv.getText();

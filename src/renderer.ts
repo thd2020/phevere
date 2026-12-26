@@ -2242,6 +2242,7 @@ function revealWordsScope(bar: HTMLElement | null): void {
   }
 }
 
+let lastNotebookRenderKey = '';
 function renderVocabNotebook(entries: any[]): void {
   const list = document.getElementById('vocabList');
   const body = document.getElementById('nbViewBody');
@@ -2249,7 +2250,11 @@ function renderVocabNotebook(entries: any[]): void {
   const sw = document.getElementById('nbViewSwitch');
   if (!list || !body || !wrap) return;
   const shell = document.querySelector<HTMLElement>('.main-shell');
-  const prevScroll = shell?.scrollTop || 0;
+  const searchVal = ((document.getElementById('vocabSearch') as HTMLInputElement | null)?.value || '').trim();
+  const renderKey = `${wbScope}|${wbLibrary ? 1 : 0}|${nbView}|${wordsLang}|${getVocabSortMode()}|${wbSort}|${searchVal}`;
+  const sameView = renderKey === lastNotebookRenderKey;
+  lastNotebookRenderKey = renderKey;
+  const prevScroll = sameView ? (shell?.scrollTop || 0) : 0;
   if (sw) sw.innerHTML = notebookViewSwitchHtml(nbView);
   document.getElementById('vocabSortGroup')?.toggleAttribute('hidden', nbView !== 'list');
   document.querySelector<HTMLElement>('#paneNotebook .nb-bar')?.removeAttribute('hidden');
