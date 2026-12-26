@@ -1,5 +1,7 @@
 # Publishing a GitHub release
 
+2026-12-26: Starting with `4.4.0`, every release must include written release notes at `docs/release-notes/vx.y.z.md`. `.github/workflows/tag-release.yml` checks that the file exists alongside the `CHANGELOG.md` section before tagging, and `.github/workflows/release.yml` publishes it directly as the GitHub Release body.
+
 2026-11-05: The Android job also uploads `Phevere-x.y.z-android.apk.sha256` beside the APK, in the same sha256sum format. The phone's updater uses it the same way when the API is rate-limited, and a `targets=android` retry replaces it with the APK.
 
 2026-11-04: The Windows jobs and the Linux job also upload a `.sha256` file beside each installer and package, in sha256sum format (`<hash>  <file name>`). The in-app updater reads GitHub's own asset digest from the API, but GitHub allows 60 unauthenticated API requests an hour per IP address, and shared or VPN addresses often use them up. The updater then reads the latest version from the `releases/latest` redirect and checks the download against this file, so a release without it can only update through the API. A retry that replaces an installer replaces its `.sha256` as well.
@@ -24,13 +26,13 @@ flowchart LR
   D --> E[Upload replacement]
 ```
 
-Keep `package.json` `version`, the git tag, and `CHANGELOG.md` in sync.
+Keep `package.json` `version`, the git tag, `CHANGELOG.md`, and `docs/release-notes/vx.y.z.md` in sync.
 
 ## Unattended (GitHub Actions)
 
 After `.github/workflows/release.yml` is on `main`:
 
-1. Bump `"version"` in `package.json`, add a `## [x.y.z]` section to `CHANGELOG.md`, commit, push `main`.
+1. Bump `"version"` in `package.json` (and mobile/User-Agent version files), add a `## [x.y.z]` section to `CHANGELOG.md`, write `docs/release-notes/vx.y.z.md`, commit, and push `main`.
 
    2026-10-29: that push is enough. `.github/workflows/tag-release.yml` sees the new version, tags `vx.y.z` and starts the release workflow for it (step 2, done for you). Tagging by hand still works.
 2. Tag and push (this **builds** Windows Setup + macOS DMGs, **creates** the GitHub Release, and **attests** each file):

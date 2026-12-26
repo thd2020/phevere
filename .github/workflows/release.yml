@@ -136,6 +136,20 @@ jobs:
           ASSET: ${{ steps.ocr.outputs.name }}
         shell: pwsh
         run: ./scripts/gh-delete-release-asset.ps1
+      - name: Locate release notes
+        id: notes
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.attach_tag || github.ref_name }}
+        shell: pwsh
+        run: |
+          $f = "docs/release-notes/$env:TAG.md"
+          if ('${{ github.ref_type }}' -eq 'tag' -and (Test-Path -LiteralPath $f)) {
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "body_path=$f"
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "generate=false"
+          } else {
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "body_path="
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "generate=${{ github.ref_type == 'tag' }}"
+          }
       - name: Upload GitHub Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
@@ -145,7 +159,8 @@ jobs:
             ${{ steps.sum.outputs.file }}
             ${{ steps.ocr.outputs.file }}
           fail_on_unmatched_files: true
-          generate_release_notes: ${{ github.ref_type == 'tag' }}
+          body_path: ${{ steps.notes.outputs.body_path }}
+          generate_release_notes: ${{ steps.notes.outputs.generate }}
           make_latest: ${{ github.ref_type == 'tag' }}
       - name: Attest Setup.exe and OCR pack
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
