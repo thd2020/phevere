@@ -261,6 +261,8 @@ let voiceTimer: number | null = null;
 let lexiconPos = '';
 let lexiconWord = '';
 let paintedLexiconWord = '';
+let paintedTab: Tab = 'lookup';
+const tabScroll = new Map<Tab, number>();
 let etymologySource = '';
 let posJumpLock = false;
 let posJumpTimer: number | null = null;
@@ -896,7 +898,10 @@ function restorePlace(p: Place): void {
   if (p.tab !== 'lookup') {
     // The tab shows what it had at once and the latest once loaded.
     void loadTab(p.tab).then(() => {
-      if (here && samePlace(here, p)) paint();
+      if (here && samePlace(here, p)) {
+        paint();
+        scrollBack();
+      }
     });
   }
 }
@@ -1294,6 +1299,8 @@ function paintPage(): void {
   const entering = accountSheetEntering;
   accountSheetEntering = false;
   const settingsTabsScroll = document.querySelector<HTMLElement>('.settings-tabs')?.scrollLeft ?? 0;
+  const prevPageScroll =
+    paintedTab === tab && tab === 'notebook' ? (document.scrollingElement?.scrollTop ?? window.scrollY ?? 0) : 0;
   const prevLexPanel = document.querySelector<HTMLElement>('.lexicon-pos-panel');
   const prevLexScroll =
     prevLexPanel && tab === 'lookup' && resultTab === 'lexicon' && !!lexiconWord && lexiconWord === paintedLexiconWord
@@ -1369,6 +1376,7 @@ function paintPage(): void {
     if (typeof deleteCaret === 'number') deleteInput.setSelectionRange(deleteCaret, deleteCaret);
   }
   paintedLexiconWord = lexiconFill ? lexiconWord : '';
+  paintedTab = tab;
   bindLexiconPane(prevLexScroll);
   showSenseFigures();
   bindWikiReader();
@@ -1380,7 +1388,10 @@ function paintPage(): void {
   disposeNotebookMaps(true);
   if (tab === 'notebook' || tab === 'learn') revealWordsScope();
   if (tab === 'settings') revealSettingsTab(settingsTabsScroll);
-  if (tab === 'notebook') bindNotebookViews();
+  if (tab === 'notebook') {
+    bindNotebookViews();
+    if (prevPageScroll > 0) window.scrollTo?.({ top: prevPageScroll });
+  }
   if (tab === 'learn') bindLearn();
   lib.inspectorEntering = false;
   if (lib.highlightKey && tab === 'settings' && settingsSection === 'api') {
@@ -3196,13 +3207,19 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       undo?.();
       return;
     }
-    case 'tab':
+    case 'tab': {
+      tabScroll.set(tab, document.scrollingElement?.scrollTop ?? window.scrollY ?? 0);
       tab = (['notebook', 'learn', 'settings'] as const).find((id) => id === target.dataset.tab) || 'lookup';
       // A bar tab is not a step: the history starts afresh from it (see notePlace).
       barTab = tab;
       await loadTab(tab);
       paint();
+      if (tab === 'notebook') {
+        const savedY = tabScroll.get('notebook') || 0;
+        if (savedY > 0) window.requestAnimationFrame(() => window.scrollTo?.({ top: savedY }));
+      }
       return;
+    }
     case 'settings-section': {
       const next = target.dataset.section as SettingsSection | undefined;
       if (next === 'capture' || next === 'learn' || next === 'notifications' || next === 'sources' || next === 'offline' || next === 'api' || next === 'audio' || next === 'about') {

@@ -2232,12 +2232,24 @@ function wordImageFetcher(): WordImageFetcher | null {
   return (lemma, lang, gloss, pos, onPicture, signal, again, senses) => fetchWordImage(lemma, { lang, gloss, pos, senses, onUpdate: onPicture, signal, again });
 }
 
+/** Keeps the active scope chip visible in its horizontal switcher without scrolling the page vertically. */
+function revealWordsScope(bar: HTMLElement | null): void {
+  const chip = bar?.querySelector<HTMLElement>('.wb-scope.is-active');
+  if (!bar || !chip) return;
+  const left = chip.offsetLeft - bar.offsetLeft;
+  if (left < bar.scrollLeft || left + chip.offsetWidth > bar.scrollLeft + bar.clientWidth) {
+    bar.scrollLeft = Math.max(0, left - 16);
+  }
+}
+
 function renderVocabNotebook(entries: any[]): void {
   const list = document.getElementById('vocabList');
   const body = document.getElementById('nbViewBody');
   const wrap = document.getElementById('vocabListWrap');
   const sw = document.getElementById('nbViewSwitch');
   if (!list || !body || !wrap) return;
+  const shell = document.querySelector<HTMLElement>('.main-shell');
+  const prevScroll = shell?.scrollTop || 0;
   if (sw) sw.innerHTML = notebookViewSwitchHtml(nbView);
   document.getElementById('vocabSortGroup')?.toggleAttribute('hidden', nbView !== 'list');
   document.querySelector<HTMLElement>('#paneNotebook .nb-bar')?.removeAttribute('hidden');
@@ -2246,7 +2258,7 @@ function renderVocabNotebook(entries: any[]): void {
   const wbSwitch = document.getElementById('wbSwitch');
   if (wbSwitch) {
     wbSwitch.innerHTML = wbCtx ? wordsScopeSwitchHtml(wbScope, wbCtx, wbLibrary) : '';
-    wbSwitch.querySelector<HTMLElement>('.wb-scope.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    revealWordsScope(wbSwitch);
   }
   const wbHead = document.getElementById('wbHead');
   if (wbHead) wbHead.innerHTML = wbCtx && !wbLibrary ? wordbookHeaderHtml(wbScope, wbCtx) : '';
@@ -2255,6 +2267,7 @@ function renderVocabNotebook(entries: any[]): void {
   if (renderBookScope(body, wrap, list)) {
     syncVocabAzAvailability([]);
     syncVocabTimeline([]);
+    if (shell && prevScroll && nbView !== 'map') shell.scrollTop = prevScroll;
     return;
   }
   // Words saved in several languages: a chip per language, and every view shows the chosen one.
@@ -2304,6 +2317,7 @@ function renderVocabNotebook(entries: any[]): void {
         if (fetchImage) fillWordImages(body, fetchImage);
       },
     });
+    if (shell && prevScroll && nbView !== 'map') shell.scrollTop = prevScroll;
     if (fetchImage) fillWordImages(body, fetchImage);
     return;
   }
@@ -2321,11 +2335,9 @@ function renderVocabNotebook(entries: any[]): void {
   const CHUNK = 300;
   // Enough rows to cover where the reader is, so a re-render (a removal, a save from the
   // pop-up) keeps the scroll position instead of clamping it to the first screen.
-  const shell = document.querySelector<HTMLElement>('.main-shell');
-  const first = Math.max(120, Math.ceil(((shell?.scrollTop || 0) + (shell?.clientHeight || 800)) / 48) + 40);
-  const scrollTop = shell?.scrollTop || 0;
+  const first = Math.max(120, Math.ceil(((prevScroll) + (shell?.clientHeight || 800)) / 48) + 40);
   list.innerHTML = vocabListHtml(sorted.slice(0, first), { sort, expanded: nbExpanded, bookPick: hasOwnBooks() });
-  if (shell && scrollTop) shell.scrollTop = scrollTop;
+  if (shell && prevScroll) shell.scrollTop = prevScroll;
   let next = first;
   const appendChunk = (size: number) => {
     if (token !== vocabRenderToken || next >= sorted.length) return false;
@@ -2448,7 +2460,7 @@ function renderLearn(): void {
     history: answerHistory,
   });
   markLoadingSpeakers(pane);
-  pane.querySelector<HTMLElement>('.wb-scope.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  revealWordsScope(pane.querySelector<HTMLElement>('.wb-switch'));
   const body = pane.querySelector<HTMLElement>('.lrn-body');
   if (!body) return;
   attachLearnCharts(body);

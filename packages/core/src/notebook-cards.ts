@@ -199,7 +199,7 @@ export function cardsHtml(
     .join('');
   // The table keeps the height it had last time, so a repaint (the phone repaints the whole page)
   // does not shrink the page for a moment and pull the scroll position back to the top.
-  const kept = feltHeight.get(`${scope}|${l}`);
+  const kept = feltHeight.get(`${scope}|${l}`) ?? (opts.list ? feltHeightByList.get(`${opts.list}|${l}`) : undefined);
   const style = kept ? ` style="height:${Math.round(kept)}px"` : '';
   const corner = `<div class="nbv-table__corner"><button type="button" class="nbv-table__all" data-cards-all aria-pressed="${l === 'grid'}">${allButtonHtml(l === 'grid')}</button></div>`;
   const list = opts.list ? ` data-list="${esc(opts.list)}"` : '';
@@ -379,8 +379,12 @@ function tf(p: CardPos): string {
 
 /** Open piles of each list, which outlive a re-render (the phone repaints the whole page). */
 const openByScope = new Map<string, Set<string>>();
+/** Fallback open-pile memory keyed by list name so adding/refreshing a word keeps piles open. */
+const openByList = new Map<string, Set<string>>();
 /** The felt's last height per list and layout, written into the next render's markup. */
 const feltHeight = new Map<string, number>();
+/** Fallback height memory keyed by list name + layout so live refreshes never collapse scroll. */
+const feltHeightByList = new Map<string, number>();
 let detachTable: (() => void) | null = null;
 
 /** Hook registered by notebook-views.ts so pile open / Expand All directly pumps newly uncovered cards. */
@@ -414,6 +418,7 @@ export function attachCardTable(root: any, opts: CardTableOptions = {}): void {
   const doc = table.ownerDocument;
   const win: any = doc.defaultView || globalThis;
   const scope = table.dataset.scope || '';
+  const listName = table.dataset.list || '';
   const els = new Map<string, HTMLElement>();
   for (const c of Array.from(felt.querySelectorAll('.nbv-card')) as HTMLElement[]) els.set(c.dataset.id || '', c);
   if (!els.size) return;
@@ -440,8 +445,11 @@ export function attachCardTable(root: any, opts: CardTableOptions = {}): void {
     el.addEventListener(type, fn, { signal: ac.signal, ...o });
   const reduced = () => !!win.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const canSpring = !!win.CSS?.supports?.('transition-timing-function', 'linear(0, 1)');
-  const openPiles = openByScope.get(scope) || new Set<string>();
+  const openPiles =
+    openByScope.get(scope) ||
+    (listName && openByList.has(listName) ? new Set(openByList.get(listName)) : new Set<string>());
   openByScope.set(scope, openPiles);
+  if (listName) openByList.set(listName, openPiles);
   let layout = cardLayoutOf(table.dataset.layout);
   const allOpen = () => pileKeys.length > 0 && pileKeys.every((k) => openPiles.has(k));
   if (layout === 'grid') pileKeys.forEach((k) => openPiles.add(k));
@@ -670,6 +678,7 @@ export function attachCardTable(root: any, opts: CardTableOptions = {}): void {
       moveTimer = win.setTimeout(settle, longest + 60);
     } else settle();
     feltHeight.set(`${scope}|${layout}`, plan.height);
+    if (listName) feltHeightByList.set(`${listName}|${layout}`, plan.height);
     if (animate) {
       opts.onCards?.();
       cardImagePump?.();

@@ -925,6 +925,10 @@ assert.strictEqual(views.parseGoal('abc'), null);
   assert.match(mapH, /<aside class="nbv-map__panel" data-map-panel tabindex="-1"/, 'map focus panel is focusable with tabindex="-1"');
   const mapD = views.notebookMapData(homA, ['root']);
   assert.equal(mapD.nodes.find((n) => n.id === 'h2')?.lg, 'da', 'map word node carries lookup language');
+
+  // Card table scroll preservation: renderer must not call vertical scrollIntoView on #wbSwitch.
+  const rendererSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer.ts'), 'utf8');
+  assert.doesNotMatch(rendererSrc, /wb-scope\.is-active['"]\)?\?\.scrollIntoView\(/, 'renderer must scroll scope switcher horizontally without jumping .main-shell to top');
 }
 
 console.log('notebook-views: ok');
