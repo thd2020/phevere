@@ -51,23 +51,39 @@ function main() {
   spawnSync('ln', ['-s', '/Applications', path.join(staging, 'Applications')], { stdio: 'inherit' });
 
   console.log('[make-mac-dmg] hdiutil', dest);
-  const r = spawnSync(
-    'hdiutil',
-    [
-      'create',
-      '-volname',
-      'Phevere',
-      '-srcfolder',
-      staging,
-      '-ov',
-      '-format',
-      'ULMO',
-      dest,
-    ],
-    { stdio: 'inherit' }
-  );
-  fs.rmSync(staging, { recursive: true, force: true });
-  if (r.status !== 0) fail('hdiutil create failed');
+  // macOS 15 Spotlight (mds) intermittently locks newly staged folders with "Resource busy";
+  // retrying after a brief pause clears the race without weakening the DMG build.
+  const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  let status = 1;
+  try {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      if (fs.existsSync(dest)) fs.unlinkSync(dest);
+      const r = spawnSync(
+        'hdiutil',
+        [
+          'create',
+          '-volname',
+          'Phevere',
+          '-srcfolder',
+          staging,
+          '-ov',
+          '-format',
+          'ULMO',
+          dest,
+        ],
+        { stdio: 'inherit' }
+      );
+      status = r.status;
+      if (status === 0) break;
+      if (attempt < 3) {
+        console.warn(`[make-mac-dmg] hdiutil attempt ${attempt} failed (exit ${status}); retrying in 5s...`);
+        pause(5000);
+      }
+    }
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+  if (status !== 0) fail('hdiutil create failed');
   console.log('[make-mac-dmg] ok', dest);
 }
 
