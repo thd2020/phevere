@@ -716,16 +716,16 @@ function inlineTemplateText(t: RawTemplate): string {
       return p[0] ? `(${p[0]})` : '';
     case 'bce':
     case 'b.c.e.':
-      return p[0] ? `${p[0]} BCE` : 'BCE';
+      return p[0] ? `${p[0]} BCE` : 'BCE'; // i18n-ignore: Wiktionary English etymology template text
     case 'ce':
     case 'c.e.':
-      return p[0] ? `${p[0]} CE` : 'CE';
+      return p[0] ? `${p[0]} CE` : 'CE'; // i18n-ignore: Wiktionary English etymology template text
     case 'bc':
     case 'b.c.':
-      return p[0] ? `${p[0]} BC` : 'BC';
+      return p[0] ? `${p[0]} BC` : 'BC'; // i18n-ignore: Wiktionary English etymology template text
     case 'ad':
     case 'a.d.':
-      return p[0] ? `AD ${p[0]}` : 'AD';
+      return p[0] ? `AD ${p[0]}` : 'AD'; // i18n-ignore: Wiktionary English etymology template text
     case 'coin':
     case 'coined': {
       // {{coin|en|Horace Walpole|in=1754}}
@@ -768,11 +768,11 @@ function inlineTemplateText(t: RawTemplate): string {
     case 'redup':
     case 'reduplication': {
       const term = cleanWikiInline(p[1] || '');
-      return term ? `reduplication of ${term}` : 'reduplication';
+      return term ? `reduplication of ${term}` : 'reduplication'; // i18n-ignore: Wiktionary English etymology template text
     }
     case 'named-after': {
       const who = cleanWikiInline(p[1] || t.named.wplink || '');
-      return who ? `named after ${who}` : '';
+      return who ? `named after ${who}` : ''; // i18n-ignore: Wiktionary English etymology template text
     }
     case 'eponym': {
       const who = cleanWikiInline(p[1] || '');
