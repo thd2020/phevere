@@ -122,6 +122,73 @@ From Old English.
     ['uk tɪə', 'us tɪɚ', 'uk tɛə', 'us tɛɚ'],
     'level-4 Pronunciation sections across multiple etymologies are extracted without bleeding into other languages',
   );
+
+  // Partial Wiktionary shorthands (trailing `-zən`, `-məl`, `-tɹɪ`, `-siz`, leading `ˌɛ-`, `ˈɑn-`,
+  // `ˈɔː-`, `ˈpɹɛs-`) expand cleanly against their preceding full IPA, while affix headwords (`-ism`)
+  // keep their legitimate partial IPA.
+  const { expandPartialIpa, groupPronunciationChips } = core('pronunciation.ts');
+  assert.strictEqual(expandPartialIpa('baɪˈpɑɹ.tə.sən', '-zən'), 'baɪˈpɑɹ.tə.zən');
+  assert.strictEqual(expandPartialIpa('ˈkæɹəˌmɛl', '-məl'), 'ˈkæɹəməl');
+  assert.strictEqual(expandPartialIpa('ləˈbɔɹətɹe', '-tɹɪ'), 'ləˈbɔɹətɹɪ');
+  assert.strictEqual(expandPartialIpa('ˈdaɪ.ə.sɪs', '-siz'), 'ˈdaɪ.ə.siz');
+  assert.strictEqual(expandPartialIpa('ˈpɐː.tɪ.zæn', '-zən'), 'ˈpɐː.tɪ.zən');
+  assert.strictEqual(expandPartialIpa('vaz', '-s'), 'vas');
+  assert.strictEqual(expandPartialIpa('ˌiːkəˈnɒmɪk', 'ˌɛ-'), 'ˌɛkəˈnɒmɪk');
+  assert.strictEqual(expandPartialIpa('ˈɛnvə(ˌ)loʊp', 'ˈɑn-'), 'ˈɑnvə(ˌ)loʊp');
+  assert.strictEqual(expandPartialIpa('ˈɒfən', 'ˈɔː-'), 'ˈɔːfən');
+  assert.strictEqual(expandPartialIpa('ˈpɹiː.sɪ.dənt', 'ˈpɹɛs-'), 'ˈpɹɛsɪ.dənt');
+  assert.strictEqual(expandPartialIpa('pə(j).dʒɑ.mɑs', 'pɑː(j)-'), 'pɑː(j).dʒɑ.mɑs');
+
+  const bipartisanProns = extractIpaFromWikitext([
+    '==English==', '===Pronunciation===',
+    '* {{IPA|en|/ˌbaɪˈpɑː(ɹ).tɪ.zæn/|a=UK}}',
+    '* {{audio|en|LL-Q1860 (eng)-Vealhurl-bipartisan.wav|a=Southern England}}',
+    '* {{IPA|en|/baɪˈpɑɹ.tə.sən/|/-zən/|a=GA}}',
+  ].join('\n'));
+  assert.deepStrictEqual(
+    tidyPronunciations(bipartisanProns, 'en').map((p) => `${p.accent} ${p.ipa}`),
+    ['uk ˌbaɪˈpɑː(ɹ).tɪ.zæn', 'us baɪˈpɑɹ.tə.sən', 'us baɪˈpɑɹ.tə.zən'],
+    'bipartisan expands GA /-zən/ to full /baɪˈpɑɹ.tə.zən/',
+  );
+
+  // Cached raw partial IPA (`/-zən/`) also heals inside tidyPronunciations & groupPronunciationChips.
+  const cachedBipartisanChips = groupPronunciationChips([
+    { ipa: 'ˌbaɪˈpɑː(ɹ).tɪ.zæn', accent: 'uk' },
+    { ipa: 'baɪˈpɑɹ.tə.sən', accent: 'us' },
+    { ipa: '-zən', accent: 'us' },
+  ]);
+  assert.strictEqual(cachedBipartisanChips.length, 2, 'UK + single grouped US chip');
+  assert.strictEqual(cachedBipartisanChips[1].accent, 'us');
+  assert.strictEqual(cachedBipartisanChips[1].prefix, 'baɪˈpɑɹ.tə.');
+  assert.strictEqual(cachedBipartisanChips[1].suffix, '');
+  assert.deepStrictEqual(
+    cachedBipartisanChips[1].variants.map((v) => `${v.segment} => ${v.ipa}`),
+    ['sən => baɪˈpɑɹ.tə.sən', 'zən => baɪˈpɑɹ.tə.zən'],
+    'US trailer variants merge into one dynamic chip with full speakable IPAs',
+  );
+
+  // Affix entry (`-ism`) with no full base keeps its partial IPA intact.
+  const ismProns = extractIpaFromWikitext('==English==\n===Pronunciation===\n* {{IPA|en|/-ˌɪz(ə)m/|[ˌɪzm̩]}}');
+  assert.deepStrictEqual(ismProns.map((p) => p.ipa), ['-ˌɪz(ə)m'], 'affix entry keeps its leading hyphen');
+
+  // Same-accent stem variants like tincture (UK tʃə / tjə) and economic (UK ˌiː / ˌɛ) group cleanly.
+  const tinctureChips = groupPronunciationChips([
+    { ipa: 'ˈtɪŋk.tʃə', accent: 'uk' },
+    { ipa: 'ˈtɪŋk.tjə', accent: 'uk' },
+    { ipa: 'ˈtɪŋk.tʃɚ', accent: 'us' },
+  ]);
+  assert.strictEqual(tinctureChips.length, 2);
+  assert.strictEqual(tinctureChips[0].prefix, 'ˈtɪŋk.');
+  assert.deepStrictEqual(tinctureChips[0].variants.map((v) => v.segment), ['tʃə', 'tjə']);
+
+  const econChips = groupPronunciationChips([
+    { ipa: 'ˌiːkəˈnɒmɪk', accent: 'uk' },
+    { ipa: 'ˌɛkəˈnɒmɪk', accent: 'uk' },
+  ]);
+  assert.strictEqual(econChips.length, 1);
+  assert.strictEqual(econChips[0].prefix, '');
+  assert.strictEqual(econChips[0].suffix, 'kəˈnɒmɪk');
+  assert.deepStrictEqual(econChips[0].variants.map((v) => v.segment), ['ˌiː', 'ˌɛ']);
 }
 
 // Smart host priority ordering, accent-specific lookup, pure-JS MD5 Commons direct URL resolution, and capped recording wait.

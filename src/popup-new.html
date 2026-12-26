@@ -492,6 +492,54 @@
       .ipa-chip .tx-speak:hover { background: var(--tertiary-container); color: var(--on-tertiary-container); }
       .ipa-chip .tx-speak svg { width: 15px; height: 15px; }
       .ipa-sep { display: none; }
+      .ipa-chip__text { display: inline-flex; align-items: baseline; }
+      .ipa-var-track {
+        display: inline-flex;
+        align-items: baseline;
+        position: relative;
+        vertical-align: baseline;
+        padding: 1px 2px;
+        margin: 0 1px;
+        border-radius: 7px;
+        background: color-mix(in srgb, var(--tertiary) 8%, transparent);
+      }
+      .ipa-var-thumb {
+        position: absolute;
+        top: 1px;
+        bottom: 1px;
+        left: 0;
+        width: 0;
+        border-radius: 6px;
+        background: var(--tertiary-container);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tertiary) 28%, transparent);
+        pointer-events: none;
+        opacity: 0;
+        transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+        will-change: transform, width;
+      }
+      .ipa-var-track.has-thumb .ipa-var-thumb { opacity: 1; }
+      .ipa-var {
+        position: relative;
+        z-index: 1;
+        border: 0;
+        background: transparent;
+        padding: 0 5px;
+        border-radius: 6px;
+        font-family: inherit;
+        font-size: inherit;
+        line-height: inherit;
+        color: var(--on-surface-variant);
+        transition: color 180ms ease, opacity 180ms ease;
+      }
+      .ipa-var.is-active { color: var(--on-tertiary-container); font-weight: 500; }
+      .ipa-var-track:not(.has-thumb) .ipa-var.is-active { background: var(--tertiary-container); }
+      @media (hover: hover) {
+        .ipa-var:not(.is-active):hover { color: var(--on-surface); }
+        .ipa-var-track:has(.ipa-var:not(.is-active):hover) .ipa-var.is-active { opacity: 0.42; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .ipa-var-thumb, .ipa-var { transition: none; }
+      }
 
       .result-section { margin-bottom: 18px; }
       .result-section-title {
@@ -4015,34 +4063,89 @@ function startAutoCloseTimeout() {
           return /[<>{}|=]/.test(s) ? '' : s;
         }
 
-        function formatPronunciationHtml(result) {
-          const list = Array.isArray(result.pronunciations) ? result.pronunciations.slice() : [];
-          const chips = [];
+        function fallbackGroupPronunciationChips(list) {
+          const out = [];
           const used = new Set();
-          const accentSeen = Object.create(null);
-          const chip = function (p) {
+          (list || []).forEach(function (p) {
             const clean = displayIpa(p && p.ipa);
             if (!clean) return;
-            const accent = (p && p.accent) || 'other';
+            const accent = (p && (p.accent === 'us' || p.accent === 'uk')) ? p.accent : 'other';
             const key = accent + ':' + clean;
             if (used.has(key)) return;
             used.add(key);
+            out.push({ accent: accent, ipa: clean, prefix: '', suffix: '', variants: [{ segment: clean, ipa: clean }] });
+          });
+          return out;
+        }
+
+        function syncIpaVarThumbs(root) {
+          var scope = root || document;
+          var tracks = scope.querySelectorAll('.ipa-var-track');
+          tracks.forEach(function (track) {
+            var active = track.querySelector('.ipa-var.is-active') || track.querySelector('.ipa-var');
+            var thumb = track.querySelector('.ipa-var-thumb');
+            if (!active || !thumb) return;
+            var w = active.offsetWidth;
+            if (w <= 0) return;
+            thumb.style.width = w + 'px';
+            thumb.style.transform = 'translateX(' + active.offsetLeft + 'px)';
+            track.classList.add('has-thumb');
+          });
+        }
+
+        function scheduleIpaVarThumbs() {
+          requestAnimationFrame(function () { syncIpaVarThumbs(document); });
+          if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+            document.fonts.ready.then(function () { syncIpaVarThumbs(document); }).catch(function () {});
+          }
+        }
+
+        function formatPronunciationHtml(result) {
+          const list = Array.isArray(result.pronunciations) ? result.pronunciations.slice() : [];
+          const lx = window.phevereLexicon;
+          const grouped = list.length
+            ? (lx && typeof lx.groupPronunciationChips === 'function'
+                ? lx.groupPronunciationChips(list)
+                : fallbackGroupPronunciationChips(list))
+            : [];
+          const chips = [];
+          const accentSeen = Object.create(null);
+          grouped.forEach(function (g) {
+            const clean = displayIpa(g && g.ipa);
+            if (!clean) return;
+            const accent = (g && g.accent) || 'other';
             const variant = !!accentSeen[accent];
             accentSeen[accent] = 1;
             const tag = accent === 'us' ? 'US' : accent === 'uk' ? 'UK' : '';
             const label = TH(accent === 'us' ? 'popup.ipa.playUs' : accent === 'uk' ? 'popup.ipa.playUk' : 'popup.playPronunciation');
-            chips.push(
-              `<span class="ipa-chip">` +
-                `<span class="ipa-chip__text">${tag ? '<b>' + tag + '</b>' : ''}/${escapeHtml(clean)}/</span>` +
-                `<button type="button" class="tx-speak ipa-speak" data-accent="${escapeHtml(accent)}" data-ipa="${escapeHtml(clean)}"${variant ? ' data-variant="1"' : ''} title="${label}" aria-label="${label}">${speakIcon()}</button>` +
-              `</span>`
-            );
-          };
-          if (list.length) {
-            list.forEach(chip);
-            if (chips.length) {
-              return `<div class="result-pronunciation">${chips.join('<span class="ipa-sep">·</span>')}</div>`;
+            const vars = Array.isArray(g.variants) ? g.variants : [];
+            if (vars.length > 1) {
+              const buttons = vars.map(function (v, idx) {
+                const full = displayIpa(v.ipa) || clean;
+                const active = idx === 0;
+                const tip = (tag ? tag + ' ' : '') + '/' + full + '/';
+                return (
+                  `<button type="button" class="ipa-var${active ? ' is-active' : ''}" data-ipa="${escapeHtml(full)}" data-accent="${escapeHtml(accent)}" aria-pressed="${active ? 'true' : 'false'}" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">${escapeHtml(v.segment)}</button>`
+                );
+              }).join('');
+              chips.push(
+                `<span class="ipa-chip ipa-chip--variants">` +
+                  `<span class="ipa-chip__text">${tag ? '<b>' + tag + '</b>' : ''}/${escapeHtml(g.prefix || '')}<span class="ipa-var-track" role="group"><span class="ipa-var-thumb" aria-hidden="true"></span>${buttons}</span>${escapeHtml(g.suffix || '')}/</span>` +
+                  `<button type="button" class="tx-speak ipa-speak" data-accent="${escapeHtml(accent)}" data-ipa="${escapeHtml(clean)}"${variant ? ' data-variant="1"' : ''} title="${label}" aria-label="${label}">${speakIcon()}</button>` +
+                `</span>`
+              );
+            } else {
+              chips.push(
+                `<span class="ipa-chip">` +
+                  `<span class="ipa-chip__text">${tag ? '<b>' + tag + '</b>' : ''}/${escapeHtml(clean)}/</span>` +
+                  `<button type="button" class="tx-speak ipa-speak" data-accent="${escapeHtml(accent)}" data-ipa="${escapeHtml(clean)}"${variant ? ' data-variant="1"' : ''} title="${label}" aria-label="${label}">${speakIcon()}</button>` +
+                `</span>`
+              );
             }
+          });
+          if (chips.length) {
+            scheduleIpaVarThumbs();
+            return `<div class="result-pronunciation">${chips.join('<span class="ipa-sep">·</span>')}</div>`;
           }
           const line = String(result.pronunciation || '').replace(/<[\s\S]*$/, '').trim();
           if (!line) return '';
@@ -5398,6 +5501,30 @@ function startAutoCloseTimeout() {
            document.addEventListener('click', function(e) {
              var t = e.target || null;
              if (t && typeof t.closest === 'function') {
+               var ipaVar = t.closest('.ipa-var');
+               if (ipaVar) {
+                 e.preventDefault();
+                 e.stopPropagation();
+                 var track = ipaVar.closest('.ipa-var-track');
+                 var chip = ipaVar.closest('.ipa-chip');
+                 if (track) {
+                   track.querySelectorAll('.ipa-var').forEach(function (b) {
+                     var on = b === ipaVar;
+                     b.classList.toggle('is-active', on);
+                     b.setAttribute('aria-pressed', on ? 'true' : 'false');
+                   });
+                   syncIpaVarThumbs(track.parentNode || document);
+                 }
+                 var fullIpa = ipaVar.getAttribute('data-ipa') || '';
+                 var speakBtn = chip ? chip.querySelector('.ipa-speak') : null;
+                 if (speakBtn && fullIpa) {
+                   speakBtn.setAttribute('data-ipa', fullIpa);
+                   playIpaChip(speakBtn);
+                 } else if (fullIpa) {
+                   playIpaChip(ipaVar);
+                 }
+                 return;
+               }
                var ipaBtn = t.closest('.ipa-speak');
                if (ipaBtn) {
                  e.preventDefault();

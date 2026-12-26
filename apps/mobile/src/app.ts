@@ -1384,6 +1384,7 @@ function paintPage(): void {
   paintedTab = tab;
   if (tab === 'notebook') paintedNotebookKey = notebookKey;
   bindLexiconPane(prevLexScroll);
+  syncIpaVarThumbs(root);
   showSenseFigures();
   bindWikiReader();
   bindMockBar();
@@ -2100,8 +2101,31 @@ function paintScan(page: ScanPage, hit: string): void {
   view.querySelector<HTMLElement>('.scan-toast')!.innerHTML = toastHtml();
   paintedLexiconWord = scanSheet !== 'closed' && resultTab === 'lexicon' && !!result ? lexiconWord : '';
   bindLexiconPane(prevLexScroll);
+  syncIpaVarThumbs(root);
   showSenseFigures();
   bindWikiReader();
+}
+
+/** Position the sliding active-variant pill inside every grouped IPA chip. */
+function syncIpaVarThumbs(scope: ParentNode = document): void {
+  if (!scope || typeof scope.querySelectorAll !== 'function') return;
+  const position = () => {
+    scope.querySelectorAll<HTMLElement>('.ipa-var-track').forEach((track) => {
+      const active = track.querySelector<HTMLElement>('.ipa-var.is-active') || track.querySelector<HTMLElement>('.ipa-var');
+      const thumb = track.querySelector<HTMLElement>('.ipa-var-thumb');
+      if (!active || !thumb) return;
+      const w = active.offsetWidth;
+      if (w <= 0) return;
+      thumb.style.width = `${w}px`;
+      thumb.style.transform = `translateX(${active.offsetLeft}px)`;
+      track.classList.add('has-thumb');
+    });
+  };
+  position();
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(position);
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    void document.fonts.ready.then(position).catch(() => undefined);
+  }
 }
 
 /** Keep the looked-up words highlighted after the system selection goes away. */
@@ -3440,6 +3464,42 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
         if (press === speakPress) setSpeakerLoading(target, false);
       });
       await pulseSpeak(target, played);
+      return;
+    }
+    case 'pick-ipa-var': {
+      const track = target.closest('.ipa-var-track');
+      const chip = target.closest('.ipa-chip');
+      if (track) {
+        track.querySelectorAll<HTMLElement>('.ipa-var').forEach((b) => {
+          const on = b === target;
+          b.classList.toggle('is-active', on);
+          b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        syncIpaVarThumbs(track.parentElement || document);
+      }
+      const ipa = target.dataset.ipa || '';
+      if (!ipa) return;
+      const speakBtn = chip?.querySelector<HTMLElement>('[data-act="speak-ipa"]') || target;
+      if (speakBtn !== target) speakBtn.dataset.ipa = ipa;
+      if (soundOff()) return;
+      const press = cancelMobileAudio();
+      const generation = lookupGeneration;
+      const alive = () => press === speakPress && generation === lookupGeneration;
+      const entryLang = String(result?.detectedLanguage || '').toLowerCase();
+      const isEnglish = !entryLang || entryLang === 'auto' || /^en(?:$|[-_])/.test(entryLang);
+      if (!isEnglish) {
+        await pulseSpeak(speakBtn, playRecorded(result, prefs, undefined, alive).catch(() => {
+          if (!alive()) return;
+          throw new Error(t('mobile.toast.couldNotPlayIpa'));
+        }));
+        return;
+      }
+      const accent = target.dataset.accent;
+      const p: Pronunciation = { ipa, accent: accent === 'us' || accent === 'uk' ? accent : 'other' };
+      await pulseSpeak(speakBtn, speakIpa(p, prefs, result?.word, alive).catch(() => {
+        if (!alive()) return;
+        throw new Error(t('mobile.toast.couldNotPlayIpa'));
+      }));
       return;
     }
     case 'speak-ipa': {

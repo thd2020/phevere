@@ -67,6 +67,23 @@ app.whenReady().then(async () => {
       onLookupUpdate: (cb) => { updateCb = cb; ipcRenderer.on('fixture-update', (_, payload) => updateCb && updateCb(payload)); },
       lookup: async (word, targetLang, opts) => {
         ipcRenderer.send('fixture-lookup', { word, targetLang, opts });
+        if (word === 'bipartisan') {
+          return {
+            word: 'bipartisan',
+            detectedLanguage: 'en',
+            language: 'zh',
+            pronunciation: 'UK /ˌbaɪˈpɑː(ɹ).tɪ.zæn/ · US /baɪˈpɑɹ.tə.sən/',
+            pronunciations: [
+              { ipa: 'ˌbaɪˈpɑː(ɹ).tɪ.zæn', accent: 'uk', source: 'Wiktionary' },
+              { ipa: 'baɪˈpɑɹ.tə.sən', accent: 'us', source: 'Wiktionary' },
+              { ipa: '-zən', accent: 'us', source: 'Wiktionary' },
+            ],
+            definitions: [{ partOfSpeech: 'adjective', meaning: 'Relating to, or supported by two groups.', source: 'Wiktionary' }],
+            translations: [{ text: '两党合作的', language: 'zh', source: 'Google' }],
+            examples: [],
+            sources: ['Wiktionary'],
+          };
+        }
         if (word === 'friar') {
           return {
             word: 'friar',
@@ -129,6 +146,9 @@ app.whenReady().then(async () => {
     frame: false,
     webPreferences: { preload, contextIsolation: true, backgroundThrottling: false },
   });
+  win.webContents.on('console-message', (_e, level, msg, line) => {
+    if (level >= 3) console.error(`[popup:${line}]`, msg);
+  });
   await win.loadFile(path.join(root, 'src/popup-new.html'), { query: { lookup: 'panel' } });
   win.setPosition(-2000, 100);
   win.showInactive();
@@ -160,6 +180,51 @@ app.whenReady().then(async () => {
   await js(`document.getElementById('audioIcon').click()`);
   await sleep(150);
   assert.ok(clipCalls.length >= 1, 'top-bar speaker plays human recording');
+
+  // 1b) Dynamic inline variant switcher on "bipartisan": cached partial US /-zən/ heals and
+  //     merges with US /baɪˈpɑɹ.tə.sən/ into one interactive pill; clicking "zən" updates the chip
+  //     and synthesizes the full expanded /baɪˈpɑɹ.tə.zən/.
+  const esbuild = require('esbuild');
+  const pronCode = esbuild.buildSync({
+    entryPoints: [path.join(root, 'packages/core/src/pronunciation.ts')],
+    bundle: true,
+    format: 'iife',
+    globalName: '__pvPron',
+    write: false,
+  }).outputFiles[0].text;
+  await js(`${pronCode}
+;window.phevereLexicon = Object.assign({
+  inflectionsHtml: () => '',
+  wordFamilyHtml: () => '',
+  phrasesHtml: () => '',
+}, window.phevereLexicon || {}, { groupPronunciationChips: __pvPron.groupPronunciationChips }); undefined;`);
+  synthCalls.length = 0;
+  await js(`lookupText('bipartisan', { force: true }); undefined;`);
+  await sleep(300);
+  const biState = await js(`({
+    chips: document.querySelectorAll('.ipa-chip').length,
+    varLabels: [...document.querySelectorAll('.ipa-var')].map(b => b.textContent),
+    varIpas: [...document.querySelectorAll('.ipa-var')].map(b => b.getAttribute('data-ipa')),
+    activeBefore: document.querySelector('.ipa-var.is-active')?.textContent,
+    speakIpaBefore: document.querySelector('.ipa-chip--variants .ipa-speak')?.getAttribute('data-ipa'),
+  })`);
+  assert.equal(biState.chips, 2, 'bipartisan renders 2 chips (UK + merged US), never a 3rd raw /-zən/ chip');
+  assert.deepEqual(biState.varLabels, ['sən', 'zən']);
+  assert.deepEqual(biState.varIpas, ['baɪˈpɑɹ.tə.sən', 'baɪˈpɑɹ.tə.zən']);
+  assert.equal(biState.activeBefore, 'sən');
+  assert.equal(biState.speakIpaBefore, 'baɪˈpɑɹ.tə.sən');
+
+  await js(`document.querySelectorAll('.ipa-var')[1].click()`);
+  await sleep(150);
+  const biAfter = await js(`({
+    activeAfter: document.querySelector('.ipa-var.is-active')?.textContent,
+    speakIpaAfter: document.querySelector('.ipa-chip--variants .ipa-speak')?.getAttribute('data-ipa'),
+  })`);
+  assert.equal(biAfter.activeAfter, 'zən');
+  assert.equal(biAfter.speakIpaAfter, 'baɪˈpɑɹ.tə.zən');
+  assert.equal(synthCalls.length, 1, 'clicking variant segment speaks the full variant IPA');
+  assert.equal(synthCalls[0].ipa, 'baɪˈpɑɹ.tə.zən');
+  assert.equal(synthCalls[0].accent, 'us');
 
   // 2) Switching to Translation tab with To: 中文 (zh) while a Lexicon preload (auto -> en) is in flight
   //    must request zh and render 米尔科维奇 — never ENGLISH: Milkovich.

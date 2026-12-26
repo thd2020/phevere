@@ -10,6 +10,7 @@ import {
   stripGlossText,
   exampleKey as coreExampleKey,
   tidyExample,
+  groupPronunciationChips,
   type Definition,
   type DictionaryResult,
   type Pronunciation,
@@ -224,16 +225,32 @@ function ipaChip(ipa: string, accent: string, shown: string): string {
 }
 
 function ipaChips(list: Pronunciation[] | undefined, fallback: string): string {
-  const used = new Set<string>();
+  const grouped = groupPronunciationChips(list);
   const chips: string[] = [];
-  for (const p of list || []) {
-    const clean = displayIpa(p?.ipa);
+  for (const g of grouped) {
+    const clean = displayIpa(g.ipa);
     if (!clean) continue;
-    const accent = p.accent || 'other';
-    const key = `${accent}:${clean}`;
-    if (used.has(key)) continue;
-    used.add(key);
-    chips.push(ipaChip(clean, accent, `/${clean}/`));
+    const accent = g.accent || 'other';
+    if (g.variants.length > 1) {
+      const tag = accent === 'us' ? 'US' : accent === 'uk' ? 'UK' : '';
+      const label = accent === 'us' ? tHtml('mobile.ipa.playUs') : accent === 'uk' ? tHtml('mobile.ipa.playUk') : tHtml('mobile.ipa.play');
+      const varsHtml = g.variants
+        .map((v, idx) => {
+          const full = displayIpa(v.ipa) || clean;
+          const active = idx === 0;
+          const tip = `${tag ? `${tag} ` : ''}/${full}/`;
+          return `<button type="button" class="ipa-var${active ? ' is-active' : ''}" data-act="pick-ipa-var" data-ipa="${esc(full)}" data-accent="${esc(accent)}" aria-pressed="${active ? 'true' : 'false'}" title="${esc(tip)}" aria-label="${esc(tip)}">${esc(v.segment)}</button>`;
+        })
+        .join('');
+      chips.push(
+        `<span class="ipa-chip ipa-chip--variants">` +
+          `<span class="ipa-chip__text">${tag ? `<b>${tag}</b>` : ''}/${esc(g.prefix)}<span class="ipa-var-track" role="group"><span class="ipa-var-thumb" aria-hidden="true"></span>${varsHtml}</span>${esc(g.suffix)}/</span>` +
+          `<button type="button" data-act="speak-ipa" data-ipa="${esc(clean)}" data-accent="${esc(accent)}" aria-label="${label}" title="${label}">${ICO.speaker}</button>` +
+        `</span>`,
+      );
+    } else {
+      chips.push(ipaChip(clean, accent, `/${clean}/`));
+    }
   }
   if (chips.length) return `<div class="ipa-chips">${chips.join('')}</div>`;
   const line = String(fallback || '').replace(/<[\s\S]*$/, '').trim();

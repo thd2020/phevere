@@ -12,7 +12,251 @@ export interface Pronunciation {
   audioUrl?: string;
 }
 
-const IPA_LETTER = /[ˈˌəɚɝɨʉɪɛæɑɒɔʊʌɐɜɵɘʔθðʃʒŋː‿.ᵻᵿãẽĩõũɡɹɾɫ]/;
+export interface PronunciationVariant {
+  /** Varying portion rendered inside the interactive inline switcher (e.g. "sən", "zən"). */
+  segment: string;
+  /** Full expanded IPA spoken when this variant is selected (e.g. "baɪˈpɑɹ.tə.sən"). */
+  ipa: string;
+  audioUrl?: string;
+}
+
+export interface PronunciationChip {
+  accent: AccentTag;
+  /** Default full IPA shown and spoken initially. */
+  ipa: string;
+  /** Static shared stem before the variant slot (empty for plain chips). */
+  prefix: string;
+  /** Static shared stem after the variant slot (empty for plain chips). */
+  suffix: string;
+  /** 1 entry for a plain chip; 2+ entries for a dynamic inline variant switcher chip. */
+  variants: PronunciationVariant[];
+}
+
+const IPA_LETTER = /[ˈˌəɚɝɨʉɪɛæɑɒɔʊʌɐɜɵɘʔθðʃʒŋː‿.ᵻᵿãẽĩõũɡɹɾɫʁʏœøɲɥçχβɣʎʋʐʂɕʑʲʰʷ͡¹²³⁴⁵˥˦˧˨˩]/;
+
+const PARTIAL_HYPHEN_RE = /^[-–‑]|[-–‑]$/;
+
+export function isPartialIpa(ipa?: string): boolean {
+  const s = String(ipa || '').trim();
+  return s.length >= 2 && PARTIAL_HYPHEN_RE.test(s);
+}
+
+interface IpaToken {
+  raw: string;
+  start: number;
+  end: number;
+  kind: 'C' | 'V' | 'S' | 'B' | 'O';
+  norm: string;
+}
+
+const IPA_VOWEL_CHAR = /[aeiouyæɑɒɔəɚɛɜɝɪʊʌɐɜɵɘʉɨøœɤɯᵻᵿ]/;
+const IPA_TOKEN_RE =
+  /\([^)]+\)|\.|[ˈˌ]|t[͡‿]?ʃ|d[͡‿]?ʒ|t[͡‿]?s|d[͡‿]?z|.\u0361.|(?:aɪ|aʊ|eɪ|oʊ|ɔɪ|əʊ|ɪə|ɛə|ʊə|əɹ|ɜɹ)[ːˑ]?|[aeiouyæɑɒɔəɚɛɜɝɪʊʌɐɜɵɘʉɨøœɤɯᵻᵿ][ːˑ̯̃]*|[^\s.ˈˌ()ːˑ][ʰʷʲ̩̯̃ːˑ]?/gu;
+
+function normalizeIpaPhone(raw: string): string {
+  return raw
+    .replace(/[ːˑ̯̃ʰʷʲ̩͡‿]/g, '')
+    .replace(/r/g, 'ɹ')
+    .replace(/g/g, 'ɡ')
+    .replace(/əɹ/g, 'ɚ')
+    .replace(/ɜɹ/g, 'ɝ');
+}
+
+function tokenizeIpa(ipa: string): IpaToken[] {
+  const out: IpaToken[] = [];
+  IPA_TOKEN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = IPA_TOKEN_RE.exec(ipa))) {
+    const raw = m[0];
+    let kind: IpaToken['kind'] = 'C';
+    if (raw.startsWith('(')) kind = 'O';
+    else if (raw === '.') kind = 'B';
+    else if (raw === 'ˈ' || raw === 'ˌ') kind = 'S';
+    else if (IPA_VOWEL_CHAR.test(raw[0])) kind = 'V';
+    out.push({ raw, start: m.index, end: m.index + raw.length, kind, norm: normalizeIpaPhone(raw) });
+  }
+  return out;
+}
+
+const VOICING_GROUPS = ['sz', 'tdɾ', 'pb', 'kɡ', 'fv', 'θð', 'ʃʒ'];
+const MANNER_GROUPS = ['mnŋ', 'lɫɹrɾ', 'jwh'];
+
+function phoneSimilarity(a: IpaToken, b: IpaToken): number {
+  if (a.kind === 'O' && b.kind === 'O') return a.norm === b.norm ? 4 : 2;
+  if (a.kind === 'O' || b.kind === 'O') return 0;
+  if (a.kind !== b.kind) return -5;
+  if (a.norm === b.norm) return 4;
+  if (a.kind === 'V') return 2.5;
+  if ((a.norm === 'tʃ' && b.norm === 'dʒ') || (a.norm === 'dʒ' && b.norm === 'tʃ')) return 3;
+  if ((a.norm === 'ts' && b.norm === 'dz') || (a.norm === 'dz' && b.norm === 'ts')) return 3;
+  if (a.norm.length === 1 && b.norm.length === 1) {
+    if (VOICING_GROUPS.some((g) => g.includes(a.norm) && g.includes(b.norm))) return 3;
+    if (MANNER_GROUPS.some((g) => g.includes(a.norm) && g.includes(b.norm))) return 1;
+  }
+  return -1;
+}
+
+function alignPhoneticScore(a: IpaToken[], b: IpaToken[]): number {
+  const n = a.length;
+  const m = b.length;
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = 1; i <= n; i++) dp[i][0] = dp[i - 1][0] + (a[i - 1].kind === 'O' ? -0.5 : -2);
+  for (let j = 1; j <= m; j++) dp[0][j] = dp[0][j - 1] + (b[j - 1].kind === 'O' ? -0.5 : -2);
+  for (let i = 1; i <= n; i++) {
+    for (let j = 1; j <= m; j++) {
+      const sub = dp[i - 1][j - 1] + phoneSimilarity(a[i - 1], b[j - 1]);
+      const del = dp[i - 1][j] + (a[i - 1].kind === 'O' ? -0.5 : -2);
+      const ins = dp[i][j - 1] + (b[j - 1].kind === 'O' ? -0.5 : -2);
+      dp[i][j] = Math.max(sub, del, ins);
+    }
+  }
+  return dp[n][m];
+}
+
+function phoneticOnly(tokens: IpaToken[]): IpaToken[] {
+  return tokens.filter((t) => t.kind === 'C' || t.kind === 'V' || t.kind === 'O');
+}
+
+/**
+ * Expand a Wiktionary partial IPA shorthand (`-zən`, `-məl`, `ˌɛ-`, `ˈpɹɛs-`, `-ma-`) against the
+ * full IPA it modifies (`baɪˈpɑɹ.tə.sən` + `-zən` → `baɪˈpɑɹ.tə.zən`). Returns null if the partial
+ * cannot be aligned reliably onto `base`.
+ */
+export function expandPartialIpa(base: string, partial: string): string | null {
+  const b = String(base || '').trim();
+  const p = String(partial || '').trim();
+  if (!b || !p || isPartialIpa(b)) return null;
+  const lead = /^[-–‑]/.test(p);
+  const trail = /[-–‑]$/.test(p);
+  if (!lead && !trail) return null;
+  const frag = p.replace(/^[-–‑]+|[-–‑]+$/g, '').trim();
+  if (!frag) return null;
+
+  const baseToks = tokenizeIpa(b);
+  const fragToks = tokenizeIpa(frag);
+  const fragPhon = phoneticOnly(fragToks);
+  const basePhon = phoneticOnly(baseToks);
+  if (!fragPhon.length || !basePhon.length) return null;
+
+  const joinClean = (left: string, mid: string, right: string): string =>
+    `${left}${mid}${right}`.replace(/\.{2,}/g, '.').replace(/^\.+|\.+$/g, '').trim();
+
+  // Trailing shorthand: `-zən` replaces the tail of `base`.
+  if (lead && !trail) {
+    let bestScore = -Infinity;
+    let bestCut = -1;
+    for (let i = 1; i < baseToks.length; i++) {
+      if (baseToks[i].kind === 'B') continue;
+      // Avoid leaving a dangling stress mark right before the cut.
+      const leftStr = b.slice(0, baseToks[i].start);
+      if (/[ˈˌ]$/.test(leftStr)) continue;
+      const leftPhon = phoneticOnly(baseToks.slice(0, i));
+      const rightPhon = phoneticOnly(baseToks.slice(i));
+      if (!leftPhon.length || !rightPhon.length) continue;
+      if (Math.abs(rightPhon.length - fragPhon.length) > 2) continue;
+      const raw = alignPhoneticScore(rightPhon, fragPhon);
+      const prev = baseToks[i - 1];
+      const cur = baseToks[i];
+      let bonus = 0;
+      if (prev.kind === 'B' || cur.kind === 'S') bonus += 1.5;
+      else if (cur.kind === 'C' && i + 1 < baseToks.length && baseToks[i + 1].kind === 'V') bonus += 0.6;
+      // Extra preference when the fragment begins with the same stress class as the replaced span.
+      if (fragToks[0]?.kind === 'S' && cur.kind === 'S') bonus += 1;
+      const score = raw + bonus;
+      if (score > bestScore) {
+        bestScore = score;
+        bestCut = baseToks[i].start;
+      }
+    }
+    if (bestCut < 0 || bestScore < fragPhon.length * 1.2) return null;
+    const candidate = joinClean(b.slice(0, bestCut), frag, '');
+    return candidate && ipaKey(candidate) !== ipaKey(b) ? candidate : null;
+  }
+
+  // Leading shorthand: `ˌɛ-` or `ˈpɹɛs-` replaces the head of `base`.
+  if (trail && !lead) {
+    let bestScore = -Infinity;
+    let bestCut = -1;
+    for (let i = 1; i < baseToks.length; i++) {
+      if (baseToks[i - 1].kind === 'B' || baseToks[i - 1].kind === 'S') continue;
+      const leftPhon = phoneticOnly(baseToks.slice(0, i));
+      const rightPhon = phoneticOnly(baseToks.slice(i));
+      if (!leftPhon.length || !rightPhon.length) continue;
+      if (Math.abs(leftPhon.length - fragPhon.length) > 2) continue;
+      const raw = alignPhoneticScore(leftPhon, fragPhon);
+      const cur = baseToks[i];
+      let bonus = 0;
+      if (cur.kind === 'B' || cur.kind === 'S') bonus += 1.5;
+      else if (cur.kind === 'C' && i + 1 < baseToks.length && baseToks[i + 1].kind === 'V') bonus += 0.6;
+      if (fragToks[0]?.kind === 'S' && baseToks[0]?.kind === 'S') bonus += 1;
+      const score = raw + bonus;
+      if (score > bestScore) {
+        bestScore = score;
+        bestCut = baseToks[i].start;
+      }
+    }
+    if (bestCut < 0 || bestScore < fragPhon.length * 1.2) return null;
+    const candidate = joinClean('', frag, b.slice(bestCut));
+    return candidate && ipaKey(candidate) !== ipaKey(b) ? candidate : null;
+  }
+
+  // Medial shorthand: `-ma-` replaces an internal span of `base`.
+  let bestScore = -Infinity;
+  let bestStart = -1;
+  let bestEnd = -1;
+  for (let i = 1; i < baseToks.length - 1; i++) {
+    if (baseToks[i].kind === 'B' || /[ˈˌ]$/.test(b.slice(0, baseToks[i].start))) continue;
+    for (let j = i + 1; j < baseToks.length; j++) {
+      if (baseToks[j - 1].kind === 'B' || baseToks[j - 1].kind === 'S') continue;
+      const midPhon = phoneticOnly(baseToks.slice(i, j));
+      if (!midPhon.length || Math.abs(midPhon.length - fragPhon.length) > 2) continue;
+      const raw = alignPhoneticScore(midPhon, fragPhon);
+      const bonus =
+        (baseToks[i - 1].kind === 'B' || baseToks[i].kind === 'S' ? 1.5 : 0) +
+        (baseToks[j].kind === 'B' || baseToks[j].kind === 'S' ? 1.5 : 0);
+      if (raw + bonus > bestScore) {
+        bestScore = raw + bonus;
+        bestStart = baseToks[i].start;
+        bestEnd = baseToks[j].start;
+      }
+    }
+  }
+  if (bestStart < 0 || bestScore < fragPhon.length * 1.5) return null;
+  const candidate = joinClean(b.slice(0, bestStart), frag, b.slice(bestEnd));
+  return candidate && ipaKey(candidate) !== ipaKey(b) ? candidate : null;
+}
+
+/** Expand cached or raw partial shorthands against full entries of the same accent (or any full entry). */
+function resolvePartialPronunciations(list: Pronunciation[]): Pronunciation[] {
+  const hasAnyFull = list.some((p) => p.ipa && !isPartialIpa(p.ipa));
+  if (!hasAnyFull) return list; // Affix headword (e.g. "-ism"): keep its legitimate partial IPA.
+  const lastFullByAccent = new Map<AccentTag, string>();
+  let lastFullAny = '';
+  const out: Pronunciation[] = [];
+  for (const p of list) {
+    if (!p.ipa) {
+      out.push(p);
+      continue;
+    }
+    const accent: AccentTag = p.accent === 'us' || p.accent === 'uk' ? p.accent : 'other';
+    if (!isPartialIpa(p.ipa)) {
+      lastFullByAccent.set(accent, p.ipa);
+      lastFullAny = p.ipa;
+      out.push(p);
+      continue;
+    }
+    const base =
+      lastFullByAccent.get(accent) ||
+      list.find((x) => x.ipa && !isPartialIpa(x.ipa) && (x.accent || 'other') === accent)?.ipa ||
+      lastFullAny ||
+      list.find((x) => x.ipa && !isPartialIpa(x.ipa))?.ipa ||
+      '';
+    const expanded = base ? expandPartialIpa(base, p.ipa) : null;
+    if (expanded) out.push({ ...p, ipa: expanded });
+    // Drop unexpandable malformed partials when a full IPA already exists for this entry.
+  }
+  return out;
+}
 
 export function cleanIpa(raw?: string): string {
   if (!raw) return '';
@@ -205,9 +449,19 @@ export function extractIpaFromWikitext(wikitext: string): Pronunciation[] {
           ipas.push(arg);
         }
       }
+      let lastFull = '';
       for (const raw of ipas) {
-        const ipa = cleanIpa(raw);
+        let ipa = cleanIpa(raw);
         if (!ipa) continue;
+        if (isPartialIpa(ipa)) {
+          if (lastFull) {
+            const expanded = expandPartialIpa(lastFull, ipa);
+            if (!expanded) continue;
+            ipa = expanded;
+          }
+        } else {
+          lastFull = ipa;
+        }
         for (const accent of accents) {
           const key = `${accent}:${ipa}`;
           if (seen.has(key)) continue;
@@ -362,7 +616,7 @@ export function ipaKey(ipa: string): string {
  * the speaker.
  */
 export function tidyPronunciations(list: Pronunciation[] | undefined, lang?: string): Pronunciation[] {
-  const all = list || [];
+  const all = resolvePartialPronunciations(list || []);
   const english = !lang || lang === 'auto' || /^en(?:$|[-_])/i.test(lang);
   const groups = new Map<string, { p: Pronunciation; count: number; first: number; accent: AccentTag }>();
   all.forEach((p, i) => {
@@ -585,7 +839,8 @@ export function recordedPronunciationUrlsForAccent(list?: Pronunciation[], accen
 }
 
 export function formatPronunciationLine(list?: Pronunciation[]): string {
-  if (!list || !list.length) return '';
+  const resolved = resolvePartialPronunciations(list || []);
+  if (!resolved.length) return '';
   const parts: string[] = [];
   const used = new Set<string>();
   const push = (label: string, ipa: string) => {
@@ -593,19 +848,185 @@ export function formatPronunciationLine(list?: Pronunciation[]): string {
     used.add(ipa);
     parts.push(label ? `${label} /${ipa}/` : `/${ipa}/`);
   };
-  const us = list.find((p) => p.accent === 'us' && p.ipa);
-  const uk = list.find((p) => p.accent === 'uk' && p.ipa);
+  const us = resolved.find((p) => p.accent === 'us' && p.ipa);
+  const uk = resolved.find((p) => p.accent === 'uk' && p.ipa);
   if (us && uk && us.ipa === uk.ipa) {
     push('', us.ipa);
   } else {
     if (uk) push('UK', uk.ipa);
     if (us) push('US', us.ipa);
   }
-  for (const p of list) {
+  for (const p of resolved) {
     if (!p.ipa) continue;
     if (p === us || p === uk) continue;
     if (used.has(p.ipa)) continue;
     push(p.accent === 'us' ? 'US' : p.accent === 'uk' ? 'UK' : '', p.ipa);
   }
   return parts.join('  ·  ');
+}
+
+/**
+ * Split two or more full same-accent IPAs into `{ prefix, segments, suffix }` when they share a
+ * substantial phonological stem (≥3 phonetic segments and ≥55% of the shorter IPA), snapping cuts
+ * to syllable/stress/affricate boundaries so every segment reads naturally (e.g. `baɪˈpɑɹ.tə.` +
+ * `sən` / `zən`, `ˈtɪŋk.` + `tʃə` / `tjə`, `ˈkæɹə` + `ˌmɛl` / `məl`, `ˌiː` / `ˌɛ` + `kəˈnɒmɪk`).
+ * Returns null if the pronunciations are too short or diverge too much to share one chip.
+ */
+function splitSharedStem(ipas: string[]): { prefix: string; segments: string[]; suffix: string } | null {
+  if (ipas.length < 2) return null;
+  const tokLists = ipas.map(tokenizeIpa);
+  const minToks = Math.min(...tokLists.map((t) => t.length));
+  const minPhon = Math.min(...tokLists.map((t) => phoneticOnly(t).length));
+  if (minPhon < 3) return null;
+
+  // Common token prefix and suffix (token-level prevents splitting affricates, diphthongs, (ɹ), length marks).
+  let preTok = 0;
+  while (preTok < minToks && tokLists.every((t) => t[preTok].raw === tokLists[0][preTok].raw)) {
+    preTok += 1;
+  }
+  let sufTok = 0;
+  while (
+    sufTok < minToks - preTok &&
+    tokLists.every((t) => t[t.length - 1 - sufTok].raw === tokLists[0][tokLists[0].length - 1 - sufTok].raw)
+  ) {
+    sufTok += 1;
+  }
+
+  // Never leave a bare stress mark dangling at the end of the shared prefix (e.g. `ˈ` before `[iː|ɛ]`).
+  while (preTok > 0 && tokLists[0][preTok - 1].kind === 'S') preTok -= 1;
+
+  // If the difference is in the final syllable and only a short coda (≤2 phonetic tokens, no dot/stress)
+  // follows it, fold that coda into the varying tail so `baɪˈpɑɹ.tə.[s|z]ən` becomes `baɪˈpɑɹ.tə.[sən|zən]`
+  // and `ˈkæɹə[ˌmɛ|mə]l` becomes `ˈkæɹə[ˌmɛl|məl]`.
+  const sufSlice = sufTok > 0 ? tokLists[0].slice(tokLists[0].length - sufTok) : [];
+  const preSlice = tokLists[0].slice(0, preTok);
+  const prePhonCount = phoneticOnly(preSlice).length;
+  const sufPhonCount = phoneticOnly(sufSlice).length;
+  if (sufTok > 0 && prePhonCount >= 3 && sufPhonCount <= 2 && !sufSlice.some((t) => t.kind === 'B' || t.kind === 'S')) {
+    sufTok = 0;
+  }
+  // If we cut right after a single onset consonant following a syllable dot (e.g. `ˈdaɪ.ə.s` + `[ɪs|iz]`),
+  // pull back to the dot so the whole final syllable (`sɪs` / `siz`) sits cleanly in the switcher.
+  if (
+    sufTok === 0 &&
+    preTok >= 2 &&
+    tokLists[0][preTok - 1].kind === 'C' &&
+    tokLists[0][preTok - 2].kind === 'B' &&
+    phoneticOnly(tokLists[0].slice(0, preTok - 1)).length >= 3
+  ) {
+    preTok -= 1;
+  }
+
+  // Symmetric cleanup for leading variations: if prefix is tiny (≤1 non-syllable token) and suffix is the
+  // real shared stem (≥3 phonetic tokens), fold the tiny prefix into the leading switcher.
+  if (preTok > 0 && phoneticOnly(tokLists[0].slice(0, preTok)).length <= 1 && phoneticOnly(tokLists[0].slice(tokLists[0].length - sufTok)).length >= 3) {
+    preTok = 0;
+  }
+
+  const sharedPhon =
+    phoneticOnly(tokLists[0].slice(0, preTok)).length +
+    phoneticOnly(tokLists[0].slice(tokLists[0].length - sufTok)).length;
+  if (sharedPhon < 3 || sharedPhon / minPhon < 0.55) return null;
+
+  const prefix = preTok > 0 ? ipas[0].slice(0, tokLists[0][preTok - 1].end) : '';
+  const suffix = sufTok > 0 ? ipas[0].slice(tokLists[0][tokLists[0].length - sufTok].start) : '';
+  const segments = ipas.map((ipa) => ipa.slice(prefix.length, suffix ? ipa.length - suffix.length : ipa.length));
+  if (segments.some((s) => !s)) return null;
+  if (new Set(segments).size < 2) return null;
+  // Exact round-trip safety check.
+  if (!ipas.every((ipa, idx) => `${prefix}${segments[idx]}${suffix}` === ipa)) return null;
+  return { prefix, segments, suffix };
+}
+
+/**
+ * Group pronunciation entries into display chips, collapsing close same-accent stem variants
+ * (such as US `/baɪˈpɑɹ.tə.sən/` and `/baɪˈpɑɹ.tə.zən/`) into a single interactive chip while
+ * healing any cached partial shorthands (`/-zən/`) on the fly.
+ */
+export function groupPronunciationChips(list?: Pronunciation[]): PronunciationChip[] {
+  const cleaned: Pronunciation[] = [];
+  for (const p of list || []) {
+    const raw = String(p?.ipa || '')
+      .replace(/<[\s\S]*$/, '')
+      .replace(/\{\{[\s\S]*$/, '')
+      .trim()
+      .replace(/^\/+|\/+$/g, '')
+      .trim();
+    if (!raw || /[<>{}|=]/.test(raw)) continue;
+    const accent: AccentTag = p?.accent === 'us' || p?.accent === 'uk' ? p.accent : 'other';
+    cleaned.push({ ...p, ipa: raw, accent });
+  }
+  const resolved = resolvePartialPronunciations(cleaned);
+  const unique: Pronunciation[] = [];
+  const seen = new Set<string>();
+  for (const p of resolved) {
+    const accent: AccentTag = p.accent === 'us' || p.accent === 'uk' ? p.accent : 'other';
+    const key = `${accent}:${p.ipa}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push({ ...p, accent });
+  }
+
+  const chips: PronunciationChip[] = [];
+  let i = 0;
+  while (i < unique.length) {
+    const accent: AccentTag = unique[i].accent === 'us' || unique[i].accent === 'uk' ? unique[i].accent! : 'other';
+    let j = i + 1;
+    while (j < unique.length && (unique[j].accent || 'other') === accent && j - i < 3) {
+      j += 1;
+    }
+    const run = unique.slice(i, j);
+    if (run.length >= 2) {
+      const split = splitSharedStem(run.map((p) => p.ipa));
+      if (split) {
+        chips.push({
+          accent,
+          ipa: run[0].ipa,
+          prefix: split.prefix,
+          suffix: split.suffix,
+          variants: run.map((p, idx) => ({
+            segment: split.segments[idx],
+            ipa: p.ipa,
+            ...(p.audioUrl ? { audioUrl: p.audioUrl } : {}),
+          })),
+        });
+        i = j;
+        continue;
+      }
+      // If 3 entries didn't all share one stem, try pairing the first 2.
+      if (run.length === 3) {
+        const pair = splitSharedStem([run[0].ipa, run[1].ipa]);
+        if (pair) {
+          chips.push({
+            accent,
+            ipa: run[0].ipa,
+            prefix: pair.prefix,
+            suffix: pair.suffix,
+            variants: [0, 1].map((idx) => ({
+              segment: pair.segments[idx],
+              ipa: run[idx].ipa,
+              ...(run[idx].audioUrl ? { audioUrl: run[idx].audioUrl } : {}),
+            })),
+          });
+          i += 2;
+          continue;
+        }
+      }
+    }
+    chips.push({
+      accent,
+      ipa: unique[i].ipa,
+      prefix: '',
+      suffix: '',
+      variants: [
+        {
+          segment: unique[i].ipa,
+          ipa: unique[i].ipa,
+          ...(unique[i].audioUrl ? { audioUrl: unique[i].audioUrl } : {}),
+        },
+      ],
+    });
+    i += 1;
+  }
+  return chips;
 }

@@ -261,11 +261,16 @@ export {
 } from './etymology-view';
 export {
   type Pronunciation,
+  type PronunciationChip,
+  type PronunciationVariant,
   parseFreeDictionaryPhonetics,
   extractIpaFromWikitext,
   mergePronunciations,
   tidyPronunciations,
   formatPronunciationLine,
+  isPartialIpa,
+  expandPartialIpa,
+  groupPronunciationChips,
   recordedPronunciationUrls,
   recordedPronunciationUrlsForAccent,
   commonsDirectUploadUrl,
