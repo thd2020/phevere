@@ -248,7 +248,16 @@ export {
 } from './sense-frequency';
 export { datamusePosOrder } from './form-of';
 
-export { buildEtymology, extractLanguageSection, scanTemplates, templateToLink, type EtymologyLink } from './etymology';
+export { buildEtymology, extractLanguageSection, scanTemplates, templateToLink, templateToLinks, type EtymologyLink } from './etymology';
+export { groupYoudaoEtymologies, sameHeadword, serializeEtymologySources, filterSerializedYoudaoEtymologies, type EtymologySource } from './etymology-sources';
+export {
+  splitEtymologySources,
+  formatEtymologyBody,
+  formatEtymologyChain,
+  type SplitEtymologySource,
+  type EtymologyBodyOptions,
+  type EtymologyChainOptions,
+} from './etymology-view';
 export {
   type Pronunciation,
   parseFreeDictionaryPhonetics,

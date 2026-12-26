@@ -1040,8 +1040,20 @@ async function interactiveUiAndStateRegressions() {
 
 function viewsSettingsAndNativeContractChecks() {
   // views.ts: morphSections DOM order matches rail order, etymology chain uses detectedLanguage, swap enabled on auto+detected, no dead credit figcaption.
+  const coreEtyView = (() => {
+    const code = esbuild.buildSync({
+      entryPoints: [path.join(__dirname, '..', 'packages/core/src/etymology-view.ts')],
+      bundle: true, platform: 'node', format: 'cjs', write: false,
+    }).outputFiles[0].text;
+    const mod = { exports: {} };
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, require);
+    return mod.exports;
+  })();
   const viewsCore = new Proxy({
     ...i18n,
+    splitEtymologySources: coreEtyView.splitEtymologySources,
+    formatEtymologyBody: coreEtyView.formatEtymologyBody,
+    formatEtymologyChain: coreEtyView.formatEtymologyChain,
     abbreviatePos: (p) => p,
     canonicalPos: (p) => p || 'unknown',
     picturableSense: () => false,

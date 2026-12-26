@@ -592,12 +592,18 @@ export function buildMorphemeEntry(
         groups.push({ ...emptyGroup(), id: e.property.replace(/[()]/g, ''), senses: e.gloss ? [{ text: e.gloss, examples: [] }] : [], derived: e.formsPartOf, sourceOf: e.sourceOf });
       }
     }
-    if (ety.length) entry.sources.push('Etymonline');
+    if (ety.length) {
+      entry.sources.push('Etymonline');
+      const blocks = ety.map((e) => {
+        const head = [e.word, e.property].filter(Boolean).join(' ');
+        return head ? `### ${head}\n\n${e.text}` : e.text;
+      });
+      etymologyParts.push(`[Etymonline]\n${blocks.join('\n\n')}`);
+    }
     // Homographs (*bʰeh₂- "shine" and "speak") each give their meaning.
     const glosses = ety.map((e) => e.gloss).filter((g, i, all) => g && all.indexOf(g) === i);
     entry.gloss = glosses.join('; ') || groups.map((g) => g.senses[0]?.text || '').filter(Boolean).join('; ');
     entry.groups = groups;
-    for (const e of ety) etymologyParts.push(`[Etymonline]\n${[e.word, e.property].filter(Boolean).join(' ')}: ${e.text}`);
   } else if (q.kind === 'root') {
     const group = emptyGroup();
     const lemma = src.lemma?.wikitext ? parseLemmaPage(src.lemma.wikitext, src.lemma.title) : null;
@@ -618,7 +624,11 @@ export function buildMorphemeEntry(
     group.derived = rankDerived(src.frequent || [], listed, keep);
     if (ety.length) {
       entry.sources.push('Etymonline');
-      for (const e of ety) etymologyParts.push(`[Etymonline]\n${[e.word, e.property].filter(Boolean).join(' ')}: ${e.text}`);
+      const blocks = ety.map((e) => {
+        const head = [e.word, e.property].filter(Boolean).join(' ');
+        return head ? `### ${head}\n\n${e.text}` : e.text;
+      });
+      etymologyParts.push(`[Etymonline]\n${blocks.join('\n\n')}`);
     }
     if (group.senses.length || group.derived.length) entry.groups.push(group);
   } else {

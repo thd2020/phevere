@@ -42,6 +42,9 @@ import {
   morphemeSections,
   morphemeOfferHtml,
   morphemeOf,
+  splitEtymologySources as coreSplitEtymologySources,
+  formatEtymologyBody as coreFormatEtymologyBody,
+  formatEtymologyChain as coreFormatEtymologyChain,
   type OwnWords,
   analyzeNotebook,
   cardsHtml,
@@ -742,50 +745,20 @@ function wikiPane(
 }
 
 function splitEtymologySources(etymologyText: string): Array<{ label: string; body: string }> {
-  if (!etymologyText) return [];
-  return etymologyText
-    .split(/\n\n--- Alternative etymology ---\n\n/)
-    .map((chunk, i) => {
-      let body = chunk.trim();
-      const labelMatch = body.match(/^\[([^\]]+)\]\s*\n([\s\S]*)$/);
-      let label = i === 0 ? t('mobile.etymology.primary') : t('mobile.etymology.alternative', { n: String(i + 1) });
-      if (labelMatch) {
-        label = labelMatch[1].trim() || label;
-        body = labelMatch[2].trim();
-      }
-      // Older cached Wiktionary text opens with the reversed "English ← …" line the chain now shows.
-      body = body.replace(/^English ← [^\n]*(\n\n|$)/, '').trim();
-      return { label, body: stripGlossText(body) };
-    })
-    .filter((s) => {
-      if (!s.body) return false;
-      if (/go-to source|internet'?s go-to|quick and reliable accounts of the origin/i.test(s.body)) return false;
-      return true;
-    });
+  return coreSplitEtymologySources(etymologyText, {
+    primary: t('mobile.etymology.primary'),
+    alternative: (n) => t('mobile.etymology.alternative', { n: String(n) }),
+  });
 }
 
 function formatEtymologyBody(body: string, entryLang = ''): string {
-  const plain = stripGlossText(body || '');
-  const sentences = plain.split(/(?<=[.!?。！？])\s+/).filter((s) => s.trim().length > 2);
-  const paint = (sentence: string): string =>
-    esc(sentence)
-      .replace(
-        /\b(Root|Origin|Etymology|Cognate with|Doublet of|来自|引申|词源)\b/gi,
-        '<span class="etymology-keyword">$1</span>',
-      )
-      .replace(
-        /\b(Proto-Indo-European|Proto-Germanic|Proto-Italic|Proto-Hellenic|Proto-Celtic|Ancient Greek|Late Latin|Medieval Latin|Old English|Middle English|Old French|Middle French|Anglo-Norman|Old Norse|Old High German|Middle Dutch|Old Occitan|Old Provençal|Anglo-Saxon|Latin|Greek|French|German|Italian|Spanish|Portuguese|Dutch|Arabic|Persian|Sanskrit|Gothic)\b/gi,
-        '<span class="etymology-language">$1</span>',
-      )
-      .replace(/\*[\p{L}\p{M}\u02b0-\u02ff\u2080-\u2089-]+/gu, '<span class="etymology-reconstructed">$&</span>')
-      .replace(/(\d+)(st|nd|rd|th)\s+century/gi, '<span class="etymology-century">$&</span>')
-      .replace(/\b(BCE?|CE|AD|BC)\b/g, '<span class="etymology-era">$1</span>');
-  const inner = (sentences.length ? sentences : [plain])
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((s) => `<div class="etymology-sentence">${linkHtml(paint(s), 'act')}</div>`)
-    .join('');
-  return `<div class="etymology-text"${contentLangAttr(plain, entryLang)}>${inner}</div>`;
+  const text = String(body || '').trim();
+  const attr = contentLangAttr(text.replace(/<[^>]+>/g, ''), entryLang);
+  return coreFormatEtymologyBody(text, {
+    entryLang,
+    linkMode: 'act',
+    contentLangAttr: attr,
+  });
 }
 
 /** How each older form reached the next, read left to right: the message for each relation. */
@@ -799,42 +772,16 @@ const ETYMOLOGY_STEP: Record<string, MessageKey> = {
   root: 'mobile.etymology.relation.root',
 };
 
-/** The first sense of a gloss, so one long gloss does not stretch the line. */
-function shortGloss(gloss?: string): string {
-  const first = String(gloss || '').split(/[,;]/)[0].trim();
-  return first.length > 28 ? '' : first;
-}
-
-/** Oldest ancestor first, ending at the headword, as on desktop. */
+/** Oldest ancestor first, ending at the headword, using the shared chain renderer. */
 function formatEtymologyChain(result: DictionaryResult): string {
-  const found = (result.etymologyChain || []).slice(0, 8).filter((l) => l && (l.term || l.language || l.languageCode));
-  if (!found.length) return '';
-  // A root names the oldest ancestor wherever Wiktionary placed its template.
-  const links = [...found.filter((l) => l.relation !== 'root'), ...found.filter((l) => l.relation === 'root')];
-  // Language names and glosses are Wiktionary's English; a term is in its own language.
-  const node = (lang: string, term: string, gloss: string, isHead: boolean, termLang: string): string =>
-    `<span class="etymology-chain__node${isHead ? ' is-head' : ''}"><span class="etymology-chain__lang" lang="en">${esc(lang)}</span>${
-      term
-        ? isHead
-          ? `<span class="etymology-chain__term"${langAttr(termLang)}>${esc(term)}</span>`
-          : `<span class="etymology-chain__term lx-w" role="link" tabindex="0"${langAttr(termLang)} data-act="lookup" data-q="${esc(term)}">${esc(term)}</span>`
-        : ''}${
-      gloss ? `<span class="etymology-chain__gloss" lang="en">“${esc(gloss)}”</span>` : ''}</span>`;
-  const step = (rel: string): string => {
-    const key = ETYMOLOGY_STEP[rel];
-    return `<span class="etymology-chain__step" aria-hidden="true">${key ? `<span class="etymology-chain__rel">${tHtml(key)}</span>` : ''}<span class="etymology-chain__arrow">→</span></span>`;
-  };
-  const parts: string[] = [];
-  for (let i = links.length - 1; i >= 0; i--) {
-    const l = links[i];
-    parts.push(node(l.language || l.languageCode || '', l.term || '', shortGloss(l.gloss), false, l.languageCode || ''));
-    parts.push(step(l.relation));
-  }
-  const headLang = result.detectedLanguage && result.detectedLanguage !== 'auto' ? result.detectedLanguage : 'en';
-  const headBase = headLang.toLowerCase().split('-')[0] || 'en';
-  const headLangLabel = (typeof languageName === 'function' ? languageName(headBase) : '') || headLang;
-  parts.push(node(headLangLabel, result.word || '', '', true, headLang));
-  return `<div class="etymology-chain" role="list" aria-label="${tHtml('mobile.etymology.chain')}">${parts.join('')}</div>`;
+  return coreFormatEtymologyChain(result.etymologyChain, result.word || '', result.detectedLanguage || '', {
+    linkMode: 'act',
+    ariaLabel: t('mobile.etymology.chain'),
+    relationLabel: (rel) => {
+      const key = ETYMOLOGY_STEP[rel];
+      return key ? t(key) : '';
+    },
+  });
 }
 
 export function etymologyEntryUrl(raw: string): string | null {

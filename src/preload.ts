@@ -59,6 +59,15 @@ interface DictionaryResult {
   synonyms?: string[];
   antonyms?: string[];
   etymology?: string;
+  etymologyChain?: Array<{
+    relation: string;
+    languageCode?: string;
+    language?: string;
+    term?: string;
+    transliteration?: string;
+    gloss?: string;
+    parts?: string[];
+  }>;
   wordFamily?: Array<{ relation: string; items?: Array<{ word: string; label?: string }>; words?: string[] }>;
   language?: string;
   detectedLanguage?: string;

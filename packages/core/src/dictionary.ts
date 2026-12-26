@@ -105,7 +105,7 @@ import { alignSenseNotes, alignWikiSenses, extractInlineSenseNotes, glossLabelMa
 import { datamuseEntry, datamusePosOrder, formLine, formOfGlossLemma, formOfLemmaFromGlosses, hasOwnFormEntry, isCitationGloss, isOwnNounGloss, isRegularInflection, resolveFormOf } from './form-of';
 import { buildEtymology, extractLanguageSection, EtymologyLink } from './etymology';
 import { lookupMorpheme, morphemeOffers, parseMorphemeQuery } from './morpheme';
-import { groupYoudaoEtymologies, sameHeadword, serializeEtymologySources } from './etymology-sources';
+import { groupYoudaoEtymologies, sameHeadword, serializeEtymologySources, filterSerializedYoudaoEtymologies } from './etymology-sources';
 import { languageDisplayName, t } from './i18n/runtime';
 import { mergeSimilarDefinitions, dedupeExamples, exampleKey, tidyExample, canonicalPos, sortDefinitionsByReadingOrder, stripCrossLemmaSenses, formOfSensesLast } from './definition-merge';
 import { tidySenseHtml } from './sense-text';
@@ -1765,6 +1765,7 @@ export class DictionaryService extends BaseService {
       (r.synonyms || []).length,
       (r.antonyms || []).length,
       (r.etymology || '').length,
+      (r.etymologyChain || []).length,
       JSON.stringify(r.metadata?.etymologyUnavailable || []),
       // A later family source or the frequencies can add words or reorder them in the same groups.
       (r.wordFamily || []).map((g) => `${g.relation}:${g.items.length}:${g.items.slice(0, 3).map((i) => i.word).join(',')}`).join('|'),
@@ -4625,6 +4626,10 @@ export class DictionaryService extends BaseService {
     const youdaoEtymology = youdaoWrapped.data;
     const oxfordEtymology = oxfordWrapped.data;
 
+    const filteredYoudao = filterSerializedYoudaoEtymologies(youdaoEtymology, {
+      hasWiktionary: !!wiktionaryEtymology?.text,
+      hasEtymonline: !!etymonlineEtymology?.text,
+    });
     if (wiktionaryEtymology?.text) {
       labeled.push(`[Wiktionary]\n${wiktionaryEtymology.text}`);
       chain = wiktionaryEtymology.chain;
@@ -4632,8 +4637,8 @@ export class DictionaryService extends BaseService {
     if (etymonlineEtymology?.text) {
       labeled.push(`[Etymonline]\n${etymonlineEtymology.text}`);
     }
-    if (youdaoEtymology) {
-      labeled.push(youdaoEtymology);
+    if (filteredYoudao) {
+      labeled.push(filteredYoudao);
     }
     if (oxfordEtymology) {
       labeled.push(`[Oxford]\n${oxfordEtymology}`);
@@ -4707,27 +4712,12 @@ export class DictionaryService extends BaseService {
       if (pageWord && !sameHeadword(safeDecode(pageWord), cleanWord)) return undefined;
       let raw = '';
 
-      const htmlToPlain = (s: string) =>
-        s
-          .replace(/&quot;/g, '"')
-          .replace(/&#39;/g, "'")
-          .replace(/&amp;/g, '&')
-          .replace(/&lt;/g, '<')
-          .replace(/&gt;/g, '>')
-          .replace(/&#x([0-9a-f]+);/gi, (_: string, h: string) => String.fromCharCode(parseInt(h, 16)))
-          .replace(/&#(\d+);/g, (_: string, n: string) => String.fromCharCode(parseInt(n, 10)))
-          .replace(/<[^>]*>/g, ' ')
-          .replace(/\s+/g, ' ')
-          .replace(/\s*See origin and meaning of .+$/i, '')
-          .trim();
-
-      // Full entry lives in prose-lg paragraphs. og:description is truncated with "…".
-      const prose = html.match(/<section[^>]*class="[^"]*prose-lg[^"]*"[\s\S]{0,12000}?<\/section>/i);
-      if (prose) {
-        const paras = Array.from(prose[0].matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi))
-          .map((m) => htmlToPlain(m[1]))
+      const proseBlocks = Array.from(html.matchAll(/<section[^>]*class="[^"]*prose-lg[^"]*"[^>]*>([\s\S]{0,16000}?)<\/section>/gi));
+      if (proseBlocks.length) {
+        const sections = proseBlocks
+          .map((m) => this.etymonlineHtmlToStructured(m[1]))
           .filter((p) => p.length > 24 && !/go-to source|internet'?s go-to/i.test(p));
-        if (paras.length) raw = paras.slice(0, 5).join('\n\n');
+        if (sections.length) raw = sections.slice(0, 8).join('\n\n');
       }
 
       if (!raw) {
@@ -4735,26 +4725,26 @@ export class DictionaryService extends BaseService {
           html.match(/property=["']og:description["']\s+content=["']([^"']+)["']/i) ||
           html.match(/content=["']([^"']+)["']\s+property=["']og:description["']/i) ||
           html.match(/name=["']description["']\s+content=["']([^"']+)["']/i);
-        if (og?.[1]) raw = og[1];
+        if (og?.[1]) raw = this.etymonlineHtmlToStructured(og[1]);
       }
 
       if (!raw) {
         const jsonLd = html.match(
           /"@type"\s*:\s*"DefinedTerm"[\s\S]{0,400}?"description"\s*:\s*"((?:\\.|[^"\\])*)"/i,
         );
-        if (jsonLd?.[1]) raw = jsonLd[1];
+        if (jsonLd?.[1]) raw = this.etymonlineHtmlToStructured(jsonLd[1]);
       }
 
       if (!raw) {
         const legacy =
           html.match(/<dd[^>]*>([\s\S]*?)<\/dd>/i) ||
           html.match(/<section[^>]*class="[^"]*word__defination[^"]*"[^>]*>([\s\S]*?)<\/section>/i);
-        if (legacy?.[1]) raw = legacy[1];
+        if (legacy?.[1]) raw = this.etymonlineHtmlToStructured(legacy[1]);
       }
 
       if (!raw) return undefined;
 
-      const etymology = htmlToPlain(raw).replace(/\u2026/g, '...');
+      const etymology = raw.replace(/\u2026/g, '...').trim();
 
       // Site-wide marketing / miss-page meta — not a word etymology.
       if (
@@ -4776,6 +4766,98 @@ export class DictionaryService extends BaseService {
   }
 
   /**
+   * Convert Etymonline semantic HTML (`<p>`, `<blockquote>`, `<span class="foreign">`,
+   * `<strong>`, `<a href="/word/...">`) into our structured plain-text representation
+   * without collapsing paragraph breaks, breaking adjacent inline spans, or using
+   * lossy `String.fromCharCode` on astral code points.
+   */
+  private etymonlineHtmlToStructured(html: string): string {
+    if (!html) return '';
+    const decodeEntities = (s: string) =>
+      s
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&apos;/gi, "'")
+        .replace(/&mdash;/gi, '—')
+        .replace(/&ndash;/gi, '–')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&#x([0-9a-f]+);/gi, (_: string, h: string) => {
+          const cp = parseInt(h, 16);
+          return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+        })
+        .replace(/&#(\d+);/g, (_: string, n: string) => {
+          const cp = parseInt(n, 10);
+          return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+        });
+
+    const cleanInline = (fragment: string): string => {
+      // Preserve only our safe inline subset (<i>, <b>, <a data-ref="...">) with placeholder tokens
+      // so stripping arbitrary tags never strips or injects HTML.
+      const tokens: string[] = [];
+      const stash = (tag: string) => {
+        const id = `\uE000${tokens.length}\uE001`;
+        tokens.push(tag);
+        return id;
+      };
+
+      let s = fragment
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(
+          /<a\b[^>]*href=["'](?:https?:\/\/(?:www\.)?etymonline\.com)?\/word\/([^"'?#]+)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi,
+          (_m, rawTarget: string, inner: string) => {
+            const target = safeDecode(rawTarget).replace(/_/g, ' ').trim();
+            const label = decodeEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+            if (!target || !label) return label;
+            return stash(`<a data-ref="${target.replace(/"/g, '')}">${label}</a>`);
+          },
+        )
+        .replace(
+          /<span\b[^>]*class=["'][^"']*\bforeign\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/gi,
+          (_m, inner: string) => {
+            const text = decodeEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+            return text ? stash(`<i>${text}</i>`) : '';
+          },
+        )
+        .replace(/<(?:em|i)\b[^>]*>([\s\S]*?)<\/(?:em|i)>/gi, (_m, inner: string) => {
+          const text = decodeEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+          return text ? stash(`<i>${text}</i>`) : '';
+        })
+        .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, (_m, inner: string) => {
+          const text = decodeEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+          return text ? stash(`<b>${text}</b>`) : '';
+        });
+
+      // Strip remaining tags WITHOUT inserting stray spaces between adjacent inline spans.
+      s = decodeEntities(s.replace(/<[^>]+>/g, ''))
+        .replace(/[ \t\r\n]+/g, ' ')
+        .replace(/\s*See origin and meaning of .+$/i, '')
+        .trim();
+
+      return s.replace(/\uE000(\d+)\uE001/g, (_m, idx: string) => tokens[Number(idx)] || '');
+    };
+
+    const hasBlocks = /<(?:p|blockquote)\b/i.test(html);
+    if (!hasBlocks) return cleanInline(html);
+
+    const blocks: string[] = [];
+    // Walk top-level <blockquote ...>...</blockquote> and <p ...>...</p> in document order.
+    const blockRe = /<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>|<p\b[^>]*>([\s\S]*?)<\/p>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = blockRe.exec(html)) !== null) {
+      if (m[1] !== undefined) {
+        const inner = cleanInline(m[1].replace(/<\/?p\b[^>]*>/gi, ' '));
+        if (inner) blocks.push(`> ${inner}`);
+      } else if (m[2] !== undefined) {
+        const inner = cleanInline(m[2]);
+        if (inner) blocks.push(inner);
+      }
+    }
+    return blocks.length ? blocks.join('\n\n') : cleanInline(html);
+  }
+
+  /**
    * Etymonline's `/api/etymology?word=` JSON. Returns `{}` for a confirmed miss,
    * `undefined` when the response is not usable so the caller can try the page.
    */
@@ -4787,7 +4869,18 @@ export class DictionaryService extends BaseService {
     if (!response.ok) return undefined;
     let payload: {
       code?: number;
-      data?: { items?: Array<{ replaced?: string; vocabularies?: Array<{ word?: string; property?: string; etymology_plain?: string }> }> };
+      data?: {
+        items?: Array<{
+          replaced?: string;
+          vocabularies?: Array<{
+            word?: string;
+            property?: string;
+            first_recorded?: string;
+            etymology?: string;
+            etymology_plain?: string;
+          }>;
+        }>;
+      };
     };
     try {
       payload = JSON.parse(response.text);
@@ -4803,12 +4896,18 @@ export class DictionaryService extends BaseService {
     for (const item of payload.data.items) {
       if (typeof item.replaced === 'string' && item.replaced) replaced = item.replaced;
       for (const v of item.vocabularies || []) {
-        const body = String(v.etymology_plain || '').replace(/\s+/g, ' ').trim();
+        if (v.word && !sameHeadword(v.word, word)) continue;
+        const body = v.etymology
+          ? this.etymonlineHtmlToStructured(v.etymology)
+          : String(v.etymology_plain || '').replace(/\s+/g, ' ').trim();
         if (body.length < 12) continue;
-        const head = [v.word, v.property].filter(Boolean).join(' ');
-        entries.push(head ? `${head}: ${body}` : body);
-        if (entries.length >= 4) break;
+        const baseHead = [v.word, v.property].filter(Boolean).join(' ').trim();
+        const recorded = String(v.first_recorded || '').trim();
+        const head = baseHead && recorded ? `${baseHead} · ${recorded}` : baseHead;
+        entries.push(head ? `### ${head}\n\n${body}` : body);
+        if (entries.length >= 8) break;
       }
+      if (entries.length >= 8) break;
     }
     if (entries.length) return { text: entries.join('\n\n') };
     // "café" comes back as { replaced: "cafe" } with no entries. Etymonline also "replaces" a word
@@ -4917,34 +5016,41 @@ export class DictionaryService extends BaseService {
   }
 
   /**
-   * Fetches and parses raw Wiktionary wikitext for etymology
+   * Fetches and parses raw Wiktionary wikitext for etymology.
+   * Preserves original casing and tries Title-case fallback so capitalized Wiktionary
+   * entries (proper names like "Solomon", "Bible", or German nouns) find their page
+   * even when the user looked up "solomon".
    */
   private async fetchEtymologyFromWikitext(
     text: string,
     language?: string,
   ): Promise<{ text: string; chain?: EtymologyLink[] } | undefined> {
-    const cleanWord = this.cleanWordForEtymology(text);
-    if (!cleanWord) return undefined;
+    const exact = trimEdges(sanitize(text));
+    const lower = exact.toLocaleLowerCase();
+    if (!lower) return undefined;
 
-    let { text: wikitext, failed } = await this.getWiktionaryWikitextWithStatus(cleanWord);
-    if (failed) {
-      throw new DictionaryError(`Wiktionary wikitext failed for "${cleanWord}"`, 'NETWORK', true);
-    }
-    if (!wikitext) {
-      const stripped = stripDiacritics(cleanWord);
-      if (stripped && stripped !== cleanWord) {
-        const alt = await this.getWiktionaryWikitextWithStatus(stripped);
-        if (alt.failed) {
-          throw new DictionaryError(`Wiktionary wikitext failed for "${stripped}"`, 'NETWORK', true);
-        }
-        wikitext = alt.text;
+    const candidates: string[] = [];
+    const add = (w: string) => {
+      if (w && !candidates.includes(w)) candidates.push(w);
+    };
+    add(exact);
+    add(lower);
+    const titleCase = lower.charAt(0).toLocaleUpperCase() + lower.slice(1);
+    add(titleCase);
+    const stripped = stripDiacritics(lower);
+    add(stripped);
+    if (stripped) add(stripped.charAt(0).toLocaleUpperCase() + stripped.slice(1));
+
+    for (const candidate of candidates) {
+      const { text: wikitext, failed } = await this.getWiktionaryWikitextWithStatus(candidate);
+      if (failed) {
+        throw new DictionaryError(`Wiktionary wikitext failed for "${candidate}"`, 'NETWORK', true);
       }
+      if (!wikitext) continue;
+      const parsed = this.parseEtymology(wikitext, language);
+      if (parsed) return parsed;
     }
-    if (!wikitext) {
-      return undefined;
-    }
-
-    return this.parseEtymology(wikitext, language);
+    return undefined;
   }
 
   private extractEtymologyFromWikitext(wikitext: string, language?: string): string | undefined {
@@ -4952,9 +5058,7 @@ export class DictionaryService extends BaseService {
   }
 
   /**
-   * Template-aware parse first: it handles numbered Etymology sections and
-   * renders {{inh}}/{{bor}}/{{der}}/{{root}} into an ancestry chain. Falls back
-   * to the older regex scraper when the templates yield nothing.
+   * Structured template-aware Wiktionary etymology parser.
    */
   private parseEtymology(wikitext: string, language?: string): { text: string; chain?: EtymologyLink[] } | undefined {
     try {
@@ -4963,255 +5067,9 @@ export class DictionaryService extends BaseService {
         return { text: parsed.text, chain: parsed.chain.length > 0 ? parsed.chain : undefined };
       }
     } catch (error) {
-      console.warn('Structured etymology parse failed, falling back:', error);
-    }
-
-    const langCode = (language || '').toLowerCase().split('-')[0];
-    if (langCode && langCode !== 'en' && langCode !== 'auto') return undefined;
-    const legacy = this.extractEtymologyFromWikitextLegacy(wikitext);
-    return legacy ? { text: legacy } : undefined;
-  }
-
-  private extractEtymologyFromWikitextLegacy(wikitext: string): string | undefined {
-    const englishSectionIndex = wikitext.indexOf('==English==');
-    if (englishSectionIndex !== -1) {
-      const englishContent = wikitext.substring(englishSectionIndex);
-      const englishEtymologyMatch = englishContent.match(/===Etymology===([\s\S]*?)(?====|$)/);
-      if (englishEtymologyMatch) {
-        return this.processEtymologyText(englishEtymologyMatch[1]);
-      }
-    }
-
-    const etymologyPatterns = [
-      /===\s*Etymology\s*===\s*\n(.+?)(?=\n===|$)/,
-      /==\s*Etymology\s*==\s*\n(.+?)(?=\n==|$)/,
-      /=\s*Etymology\s*=\s*\n(.+?)(?=\n=|$)/,
-      /Etymology\s*\n(.+?)(?=\n==|$)/,
-      /Origin\s*\n(.+?)(?=\n==|$)/,
-      /History\s*\n(.+?)(?=\n==|$)/,
-      /Derivation\s*\n(.+?)(?=\n==|$)/,
-      /===\s*Etymology\s*\d*\s*===\s*\n(.+?)(?=\n===|$)/,
-      /==\s*Etymology\s*\d*\s*==\s*\n(.+?)(?=\n==|$)/,
-    ];
-
-    for (const pattern of etymologyPatterns) {
-      const match = wikitext.match(pattern);
-      if (match && match[1]) {
-        return this.processEtymologyText(match[1]);
-      }
-    }
-
-    const etymologyKeywords = ['etymology', 'origin', 'from', 'derived from', 'comes from', 'root'];
-    const etymologyLines: string[] = [];
-    for (const line of wikitext.split('\n')) {
-      const lowerLine = line.toLowerCase();
-      if (etymologyKeywords.some((keyword) => lowerLine.includes(keyword)) && !line.includes('==') && line.trim().length > 10) {
-        etymologyLines.push(line);
-      }
-    }
-    if (etymologyLines.length > 0) {
-      return this.processEtymologyText(etymologyLines.slice(0, 3).join(' '));
+      console.warn('Structured etymology parse failed:', error);
     }
     return undefined;
-  }
-
-  /**
-   * Process and clean etymology text with enhanced formatting
-   */
-  private processEtymologyText(etymologyText: string): string | undefined {
-    if (!etymologyText || etymologyText.trim().length < 10) {
-      return undefined;
-    }
-
-    // Enhanced cleanup of wikitext with better formatting
-    let cleanedText = etymologyText
-      // Handle multiple etymology entries (numbered sections)
-      .replace(/===\s*Etymology\s+(\d+)\s*===\s*\n/g, '\n\n=== Etymology $1 ===\n')
-      // Handle complex templates with multiple parameters
-      .replace(/\{\{([^|]+)\|([^}]+)\}\}/g, (match, template, params) => {
-        const paramList = params.split('|');
-        const templateLower = template.toLowerCase();
-
-        // Handle different template types intelligently
-        if (templateLower === 'inh' || templateLower === 'inherited') {
-          // {{inh|en|enm|primitif}} -> "Middle English primitif"
-          if (paramList.length >= 3) {
-            const targetLang = paramList[0];
-            const sourceLang = paramList[1];
-            const word = paramList[2];
-            // Simplify language codes to readable names
-            const langNames: Record<string, string> = {
-              'en': 'English', 'enm': 'Middle English', 'fro': 'Old French',
-              'la': 'Latin', 'grc': 'Ancient Greek', 'de': 'German',
-              'fr': 'French', 'it': 'Italian', 'es': 'Spanish'
-            };
-            const readableSource = langNames[sourceLang] || sourceLang;
-            return `${readableSource} ${word}`;
-          }
-        } else if (templateLower === 'der' || templateLower === 'derived') {
-          // {{der|en|fro|primitif}} -> "Old French primitif"
-          if (paramList.length >= 3) {
-            const targetLang = paramList[0];
-            const sourceLang = paramList[1];
-            const word = paramList[2];
-            const langNames: Record<string, string> = {
-              'en': 'English', 'enm': 'Middle English', 'fro': 'Old French',
-              'la': 'Latin', 'grc': 'Ancient Greek', 'de': 'German',
-              'fr': 'French', 'it': 'Italian', 'es': 'Spanish'
-            };
-            const readableSource = langNames[sourceLang] || sourceLang;
-            return `${readableSource} ${word}`;
-          }
-        } else if (templateLower === 'bor' || templateLower === 'borrowed') {
-          // {{bor|en|fr|sibérien}} -> "borrowed from French sibérien"
-          if (paramList.length >= 3) {
-            const targetLang = paramList[0];
-            const sourceLang = paramList[1];
-            const word = paramList[2];
-            const langNames: Record<string, string> = {
-              'en': 'English', 'enm': 'Middle English', 'fro': 'Old French',
-              'la': 'Latin', 'grc': 'Ancient Greek', 'de': 'German',
-              'fr': 'French', 'it': 'Italian', 'es': 'Spanish'
-            };
-            const readableSource = langNames[sourceLang] || sourceLang;
-            return `borrowed from ${readableSource} ${word}`;
-          }
-        } else if (templateLower === 'af' || templateLower === 'affix') {
-          // {{af|en|base|-al}} -> "base + -al"
-          if (paramList.length >= 3) {
-            const lang = paramList[0];
-            const root = paramList[1];
-            const suffix = paramList[2];
-            return `${root} + ${suffix}`;
-          }
-        } else if (templateLower === 'root') {
-          // {{root|en|ine-pro|*gʷem-}} -> "from Proto-Indo-European *gʷem-"
-          if (paramList.length >= 3) {
-            const lang = paramList[0];
-            const family = paramList[1];
-            const rootWord = paramList[2];
-
-            // Map common language families to readable names
-            const familyNames: Record<string, string> = {
-              'ine-pro': 'Proto-Indo-European',
-              'gem-pro': 'Proto-Germanic',
-              'itc-pro': 'Proto-Italic',
-              'grk-pro': 'Proto-Hellenic',
-              'cel-pro': 'Proto-Celtic',
-              'enm': 'Middle English',
-              'ang': 'Old English',
-              'fro': 'Old French',
-              'la': 'Latin',
-              'grc': 'Ancient Greek',
-              'sa': 'Sanskrit',
-              'got': 'Gothic',
-              'xno': 'Old Norse'
-            };
-
-            const readableFamily = familyNames[family] || family.replace('-', ' ').replace(/\b\w/g, (l: string) => l.toUpperCase());
-            return `from ${readableFamily} ${rootWord}`;
-          }
-        } else if (templateLower === 'm' || templateLower === 'mention') {
-          // {{m|la|prīmits|t=first}} -> "Latin prīmits ("first")"
-          if (paramList.length >= 2) {
-            const lang = paramList[0];
-            const word = paramList[1];
-            let gloss = '';
-            // Look for gloss parameter (t=...)
-            for (const param of paramList.slice(2)) {
-              if (param.startsWith('t=')) {
-                gloss = param.substring(2);
-                break;
-              }
-            }
-            const langNames: Record<string, string> = {
-              'en': 'English', 'enm': 'Middle English', 'fro': 'Old French',
-              'la': 'Latin', 'grc': 'Ancient Greek', 'de': 'German',
-              'fr': 'French', 'it': 'Italian', 'es': 'Spanish'
-            };
-            const readableLang = langNames[lang] || lang;
-            return gloss ? `${readableLang} ${word} ("${gloss}")` : `${readableLang} ${word}`;
-          }
-        } else if (templateLower === 'doublet') {
-          // {{doublet|en|primitivo}} -> "doublet of primitivo"
-          if (paramList.length >= 2) {
-            const lang = paramList[0];
-            const doubletWord = paramList[1];
-            return `doublet of ${doubletWord}`;
-          }
-        } else if (templateLower === 'cog' || templateLower === 'cognate') {
-          // {{cog|fr|base}} -> "cognate with French base"
-          if (paramList.length >= 2) {
-            const lang = paramList[0];
-            const cognateWord = paramList[1];
-            const langNames: Record<string, string> = {
-              'en': 'English', 'enm': 'Middle English', 'fro': 'Old French',
-              'la': 'Latin', 'grc': 'Ancient Greek', 'de': 'German',
-              'fr': 'French', 'it': 'Italian', 'es': 'Spanish'
-            };
-            const readableLang = langNames[lang] || lang;
-            return `cognate with ${readableLang} ${cognateWord}`;
-          }
-        }
-
-        // For other templates, try to extract the most meaningful content
-        // Filter out parameters that look like language codes or metadata
-        const meaningfulParams = paramList.filter((param: string) =>
-          !param.match(/^(en|fr|de|la|grc|fro|enm|ang)$/) && // Not just language codes
-          !param.startsWith('t=') && // Not gloss parameters
-          param.length > 1 // Not single characters
-        );
-
-        return meaningfulParams.length > 0 ? meaningfulParams[meaningfulParams.length - 1] : '';
-      })
-      .replace(/\{\{[^}]*\}\}/g, '') // Remove any remaining unprocessed templates
-      // Convert wikilinks to readable format
-      .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '<strong>$2</strong>') // [[target|display]] -> bold display
-      .replace(/\[\[([^\]]+)\]\]/g, '<strong>$1</strong>') // [[word]] -> bold word
-      // Preserve emphasis
-      .replace(/'''([^']*)'''/g, '<strong>$1</strong>')
-      .replace(/''([^']*)''/g, '<em>$1</em>')
-      // Remove references and other markup
-      .replace(/<ref[^>]*>.*?<\/ref>/g, '')
-      .replace(/<[^>]*>/g, '') // Remove any remaining HTML tags
-      // Clean up whitespace and formatting
-      .replace(/\s+/g, ' ')
-      .replace(/\n\s*\n/g, '\n\n') // Preserve paragraph breaks
-      .trim();
-
-
-
-    if (cleanedText.length < 10) {
-      return undefined;
-    }
-
-    // For etymology, we want to preserve the full derivation chain
-    // Only truncate if it's extremely long (>1000 chars)
-    if (cleanedText.length > 1000) {
-      // Try to find a good breaking point
-      const truncatedAtSentence = cleanedText.substring(0, 800);
-      const lastSentenceEnd = Math.max(
-        truncatedAtSentence.lastIndexOf('.'),
-        truncatedAtSentence.lastIndexOf(';'),
-        truncatedAtSentence.lastIndexOf(',')
-      );
-
-      if (lastSentenceEnd > 600) {
-        return cleanedText.substring(0, lastSentenceEnd + 1).trim() + '...';
-      } else {
-        return cleanedText.substring(0, 800).trim() + '...';
-      }
-    }
-
-    // Clean up redundant "from" keywords that might appear from the original text structure
-    let finalText = cleanedText
-      // Fix duplicate "from" patterns: "from from" -> "from"
-      .replace(/\bfrom\s+from\b/gi, 'from')
-      // Clean up any awkward spacing
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    return finalText;
   }
 
   /**

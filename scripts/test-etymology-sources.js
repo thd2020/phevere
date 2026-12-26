@@ -112,6 +112,107 @@ From {{der|la|itc-pro|*tengō}}.
   assert.ok(frEty && /bon \+ jour/.test(frEty.text) && !/French bonjour/.test(frEty.text), 'French section etymology extracted');
   const laEty = buildEtymology(multiLang, 'la');
   assert.ok(laEty && /Proto-Italic \*tengō/.test(laEty.text), 'Latin section etymology extracted');
+
+  // Solomon: hbo -> Biblical Hebrew, transliteration preserved, inline `from {{m}}` in chain,
+  // parenthetical `(variant of {{m}})` excluded from chain.
+  const solomonEty = buildEtymology(`==English==
+===Etymology===
+From {{bor|en|la|Solomōn}} (variant of {{m|la|Salomon}}), from {{der|en|grc|Σολομών}}, from {{der|en|hbo|שְׁלֹמֹה|tr=Šĕlōmō}}, from {{m|he|שָׁלוֹם|tr=šālōm|t=peace}}. {{dbt|en|Shlomo|Suleiman}}.
+`);
+  assert.ok(solomonEty, 'Solomon etymology parsed');
+  assert.match(solomonEty.text, /Biblical Hebrew שְׁלֹמֹה \(Šĕlōmō\)/, 'hbo renders as Biblical Hebrew with transliteration');
+  assert.match(solomonEty.text, /Hebrew שָׁלוֹם \(šālōm, “peace”\)/, 'Hebrew transliteration and gloss rendered together');
+  assert.ok(!solomonEty.chain.some((l) => l.term === 'Salomon'), 'parenthetical variant excluded from chain');
+  assert.ok(solomonEty.chain.some((l) => l.term === 'שָׁלוֹם' && l.transliteration === 'šālōm' && l.gloss === 'peace'), 'inline from {{m}} included in chain with transliteration and gloss');
+
+  // ascetic: {{etymon|...|tree=1}} without text=+ does NOT duplicate prose, and `c. 1646` stays lowercase `c.`.
+  const asceticEty = buildEtymology(`==English==
+===Etymology===
+{{etymon|en|:bor|la-med:asceticus<ety:der<grc:ἀσκητῐκός>>|tree=1}}
+First use appears {{circa|1646}}. From {{bor|en|la-med|asceticus}}, from {{der|en|grc|ἀσκητικός}}, from {{m|grc|ἀσκητής|t=monk, hermit}}, from {{m|grc|ἀσκέω|t=to exercise}}.
+`);
+  assert.ok(asceticEty, 'ascetic etymology parsed');
+  assert.equal((asceticEty.text.match(/Medieval Latin asceticus/g) || []).length, 1, '{{etymon|...|tree=1}} must not duplicate prose');
+  assert.ok(asceticEty.text.includes('c. 1646.'), 'circa abbreviation preserved without false capitalization');
+  assert.ok(asceticEty.chain.some((l) => l.term === 'ἀσκέω' && l.gloss === 'to exercise'), 'inline from {{m}} extends ascetic chain to ἀσκέω');
+
+  // bank: [[File:...]] stripped cleanly, lng -> Lombardic, numbered Etymology sections keep headings.
+  const bankEty = buildEtymology(`==English==
+===Etymology 1===
+[[File:Bank of England.jpg|thumb|The [[Bank of England]] in London.]]
+{{etymon|en|id=institution|:der|frm:banque<id:bank>|tree=1}}
+From {{inh|en|enm|banke}}, from {{der|en|lng|bank}}.
+===Etymology 2===
+From {{inh|en|enm|banke}}, from {{der|en|non|bakki}}.
+`);
+  assert.ok(bankEty, 'bank etymology parsed');
+  assert.ok(!/thumb|Bank of England/i.test(bankEty.text), '[[File:...]] with nested links stripped completely');
+  assert.match(bankEty.text, /Lombardic bank/, 'lng maps to Lombardic');
+  assert.match(bankEty.text, /### Etymology 1[\s\S]*### Etymology 2/, 'multiple etymologies render structured headings');
+  assert.equal(bankEty.chain[0].term, 'banke', 'prose chronological order beats leading {{etymon}}');
+
+  // bear multi-root, serendipity {{coin}}, radar {{acronym}}, goodbye {{etymon}} non-ancestry.
+  const bearEty = buildEtymology(`==English==\n===Etymology===\n{{root|en|ine-pro|*bʰer-|*ǵʰwer-}}\nFrom {{inh|en|enm|bere}}.\n`);
+  const bearRoots = bearEty.chain.filter((l) => l.relation === 'root');
+  assert.equal(bearRoots.length, 2, 'multi-root {{root}} emits both PIE roots');
+  assert.equal(bearRoots[0].gloss, undefined, 'second root must not leak into first root gloss');
+
+  const serendEty = buildEtymology(`==English==\n===Etymology===\n{{coin|en|Horace Walpole|in=1754}}.\n`);
+  assert.match(serendEty.text, /Coined by Horace Walpole in 1754/, '{{coin}} renders author and year');
+
+  const radarEty = buildEtymology(`==English==\n===Etymology===\n{{etymon|en|RADAR|tree=1}}\n{{acronym|en|radio detection and ranging}}.\n`);
+  assert.match(radarEty.text, /Acronym of radio detection and ranging/, '{{acronym}} renders cleanly');
+  assert.equal(radarEty.chain.length, 0, 'radar {{etymon|en|RADAR}} does not fabricate an ancestry chain');
+
+  const goodbyeEty = buildEtymology(`==English==\n===Etymology===\n{{etymon|en|:from<conj:and>|God|be<id:is>|with<id:preposition>|you<id:pronoun>|:influence|good<id:positive>|tree=1}}\nContraction of {{m|en|God be with you}}.\n`);
+  assert.equal(goodbyeEty.chain.length, 0, 'goodbye :from/:influence does not fabricate an ancestry chain');
+
+  // Youdao mirror suppression: drop Wiktionary · English when live Wiktionary succeeded, keep when absent.
+  const { filterSerializedYoudaoEtymologies } = moduleFixture.exports;
+  const ydSerial = serializeEtymologySources(groups);
+  const pruned = filterSerializedYoudaoEtymologies(ydSerial, { hasWiktionary: true });
+  assert.ok(!pruned.includes('[Wiktionary · English]'), 'Youdao Wiktionary mirror suppressed when live Wiktionary succeeded');
+  assert.ok(pruned.includes('[童理民 · 中文]'), 'non-Wiktionary Youdao authors stay');
+  const kept = filterSerializedYoudaoEtymologies(ydSerial, { hasWiktionary: false });
+  assert.ok(kept.includes('[Wiktionary · English]'), 'Youdao Wiktionary mirror kept as fallback when live Wiktionary absent');
+
+  // Shared rich renderer (packages/core/src/etymology-view.ts): paragraphs, abbreviations, blockquotes,
+  // collapsible cognate lists, XSS safety, and linguistic `<` / `>` preservation.
+  const textLinksSrc = fs.readFileSync(path.join(__dirname, '../packages/core/src/text-links.ts'), 'utf8');
+  const textLinksMod = { exports: {} };
+  vm.runInNewContext(ts.transpileModule(textLinksSrc, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText, {
+    module: textLinksMod,
+    exports: textLinksMod.exports,
+    require: (id) => (id === './etymology' ? etyMod.exports : id === './lookup-policy' ? { stripSisterProjects: (s) => s } : require(id)),
+  });
+  const viewSrc = fs.readFileSync(path.join(__dirname, '../packages/core/src/etymology-view.ts'), 'utf8');
+  const viewMod = { exports: {} };
+  vm.runInNewContext(ts.transpileModule(viewSrc, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText, {
+    module: viewMod,
+    exports: viewMod.exports,
+    require: (id) => (id === './etymology' ? etyMod.exports : id === './text-links' ? textLinksMod.exports : require(id)),
+  });
+  const { formatEtymologyBody, formatEtymologyChain } = viewMod.exports;
+
+  const solHtml = formatEtymologyBody('### Solomon\n\nmasc. proper name, c. 1646, from <i>shelomo</i> (see <a data-ref="amend">amend (v.)</a>).\n\n> Quoted historical note.\n\n- Scots watter\n- Dutch water\n- German Wasser\n- Gothic watō');
+  assert.ok(!/<p[^>]*>[^<]*masc\.<\/p>/i.test(solHtml), 'masc. must not trigger a paragraph/line break');
+  assert.ok(!/<p[^>]*>[^<]*c\.<\/p>/i.test(solHtml), 'c. must not trigger a paragraph/line break');
+  assert.ok(solHtml.includes('<blockquote class="etymology-quote">'), 'blockquote renders semantically');
+  assert.ok(solHtml.includes('<details class="etymology-details">'), '4+ cognates fold into <details>');
+  assert.ok(solHtml.includes('data-lookup="amend"'), 'Etymonline cross-reference stays clickable');
+  const xssHtml = formatEtymologyBody('A < B & <img src=x onerror=alert(1)> <script>alert(1)</script>');
+  assert.ok(!xssHtml.includes('<script>') && !xssHtml.includes('<img'), 'unsafe HTML tags are strictly escaped');
+  assert.ok(xssHtml.includes('&lt; B'), 'linguistic < arrows are preserved, not eaten as HTML');
+  const longChain = Array.from({ length: 9 }, (_, i) => ({ relation: 'derived', languageCode: 'la', language: 'Latin', term: `step${i}` }))
+    .concat([{ relation: 'root', languageCode: 'ine-pro', language: 'Proto-Indo-European', term: '*mend-', gloss: 'a very long gloss that exceeds thirty-two characters' }]);
+  const chainHtml = formatEtymologyChain(longChain, 'mendicant', 'en');
+  assert.ok(chainHtml.includes('*mend-'), 'PIE root is never clipped off by 8-node cap');
+  assert.ok(chainHtml.includes('role="listitem"'), 'chain nodes have role="listitem"');
+  assert.ok(chainHtml.includes('…'), 'long glosses truncate with ellipsis instead of disappearing');
 }
 
 console.log('Etymology source grouping passed: authors, languages, full-text deduplication, serialization and rows about another word.');

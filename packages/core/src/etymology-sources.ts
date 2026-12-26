@@ -17,6 +17,8 @@ export interface EtymologySource {
   body: string;
 }
 
+const BIDI_CTRL_RE = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
 /**
  * Youdao transports contributions from several authors and dictionaries. Each row names the word
  * it is about; given `word`, a row about another word is left out.
@@ -33,9 +35,11 @@ export function groupYoudaoEtymologies(etyms: unknown, word?: string): Etymology
       if (!row || typeof row !== 'object') continue;
       const item = row as Record<string, unknown>;
       if (word && typeof item.word === 'string' && item.word.trim() && !sameHeadword(item.word, word)) continue;
-      const value = typeof item.value === 'string' ? item.value.trim() : '';
+      const value = typeof item.value === 'string'
+        ? item.value.replace(BIDI_CTRL_RE, '').replace(/\r\n?/g, '\n').trim()
+        : '';
       if (value.length < 8) continue;
-      const attribution = typeof item.source === 'string' ? item.source.trim() : '';
+      const attribution = typeof item.source === 'string' ? item.source.replace(BIDI_CTRL_RE, '').trim() : '';
       const source = !attribution || /^(有道|youdao)$/i.test(attribution)
         ? 'Youdao'
         : /^wiktionary$/i.test(attribution) ? 'Wiktionary'
@@ -65,4 +69,27 @@ export function serializeEtymologySources(sources: EtymologySource[]): string | 
   return sources.length
     ? sources.map(({ label, body }) => `[${label}]\n${body}`).join('\n\n--- Alternative etymology ---\n\n')
     : undefined;
+}
+
+/**
+ * Drop redundant scraped mirrors inside a serialized Youdao etymology block when the live
+ * authoritative source already answered (e.g. drop `Wiktionary · English` once live `[Wiktionary]`
+ * succeeded, while keeping it as fallback whenever live Wiktionary is absent).
+ */
+export function filterSerializedYoudaoEtymologies(
+  serialized: string | undefined,
+  opts: { hasWiktionary?: boolean; hasEtymonline?: boolean },
+): string | undefined {
+  if (!serialized) return undefined;
+  if (!opts.hasWiktionary && !opts.hasEtymonline) return serialized;
+  const chunks = serialized.split(/\n\n--- Alternative etymology ---\n\n/);
+  const kept = chunks.filter((chunk) => {
+    const m = /^\[([^\]]+)\]\s*\n/.exec(chunk.trim());
+    if (!m) return true;
+    const provider = m[1].split(' · ')[0].trim().toLowerCase();
+    if (opts.hasWiktionary && provider === 'wiktionary') return false;
+    if (opts.hasEtymonline && provider === 'etymonline') return false;
+    return true;
+  });
+  return kept.length ? kept.join('\n\n--- Alternative etymology ---\n\n') : undefined;
 }

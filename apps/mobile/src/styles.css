@@ -772,6 +772,11 @@ html:not([data-mode="strip"]) .shell-lexicon .lexicon-pos-layout {
   line-height: 1.3;
   color: var(--md-sys-color-on-surface);
 }
+.etymology-chain__tr {
+  font-size: 0.7rem;
+  font-style: italic;
+  color: var(--md-sys-color-on-surface-variant);
+}
 .etymology-chain__gloss { font-size: 0.7rem; color: var(--md-sys-color-on-surface-variant); }
 .etymology-chain__node.is-head .etymology-chain__term { font-style: normal; font-weight: 600; color: var(--md-sys-color-tertiary); }
 .etymology-chain__step { display: inline-flex; flex-direction: column; align-items: center; padding: 0 2px 1px; }
@@ -822,25 +827,111 @@ html:not([data-mode="strip"]) .shell-lexicon .lexicon-pos-layout {
   color: var(--md-sys-color-on-surface);
   font-family: var(--md-font-display);
 }
-.etymology-sentence { margin-bottom: 10px; }
-.etymology-keyword { color: #14212b; font-weight: 700; }
+.etymology-entry-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+.etymology-entry-title {
+  font-family: var(--md-font-display);
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--md-sys-color-on-surface);
+}
+.etymology-entry-head.is-section .etymology-entry-title {
+  font-family: var(--md-font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--md-sys-color-tertiary);
+}
+.etymology-entry-pos {
+  font-family: var(--md-font-display);
+  font-style: italic;
+  font-size: 0.86rem;
+  color: var(--md-sys-color-primary);
+}
+.etymology-entry-date {
+  font-family: var(--md-font-mono);
+  font-size: 0.66rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.etymology-entry-rule {
+  border: 0;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  margin: 14px 0 12px;
+  opacity: 0.6;
+}
+.etymology-para,
+.etymology-sentence { margin: 0 0 10px; }
+.etymology-para:last-child,
+.etymology-sentence:last-child { margin-bottom: 0; }
+.etymology-quote {
+  margin: 8px 0 12px;
+  padding: 6px 12px;
+  border-left: 2.5px solid var(--md-sys-color-outline-variant);
+  background: color-mix(in srgb, var(--md-sys-color-surface-container) 50%, transparent);
+  border-radius: 0 6px 6px 0;
+  font-size: 0.88rem;
+  font-style: italic;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.etymology-list {
+  margin: 6px 0 10px;
+  padding-left: 18px;
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+.etymology-list__item { margin: 0 0 4px; }
+.etymology-details {
+  margin: 8px 0 10px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--md-sys-color-surface-container) 40%, transparent);
+}
+.etymology-details__sum {
+  cursor: pointer;
+  font-family: var(--md-font-sans);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+  list-style-position: inside;
+}
+.etymology-details[open] .etymology-details__sum { margin-bottom: 6px; }
+.etymology-foreign { font-style: italic; color: var(--md-sys-color-on-surface); }
+.etymology-strong { font-weight: 700; color: var(--md-sys-color-on-surface); }
+.etymology-xref {
+  color: var(--md-sys-color-primary);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--md-sys-color-primary) 40%, transparent);
+  text-underline-offset: 2px;
+}
+.etymology-gloss { color: var(--md-sys-color-on-surface-variant); }
+.etymology-keyword { color: var(--md-sys-color-on-surface); font-weight: 600; }
 .etymology-language {
   color: var(--md-sys-color-tertiary);
   font-weight: 600;
   font-style: italic;
-  font-family: var(--md-font-mono);
-  font-size: 0.92em;
 }
 .etymology-reconstructed {
-  color: #14212b;
+  color: var(--md-sys-color-on-surface);
   font-family: var(--md-font-mono);
   font-style: italic;
+  font-size: 0.9em;
 }
+.etymology-date,
 .etymology-century,
 .etymology-era {
-  color: #44403c;
+  color: var(--md-sys-color-on-surface-variant);
   font-weight: 600;
-  font-family: var(--md-font-mono);
+  font-variant-numeric: oldstyle-nums;
 }
 
 select, .field {

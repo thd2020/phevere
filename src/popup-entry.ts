@@ -29,6 +29,7 @@ import {
 import { linkHtml, linkText, pruneGlossLinks, wikiLinkLookup } from '@phevere/core/text-links';
 import { exampleKey, tidyExample } from '@phevere/core/example-text';
 import { morphemeOfferHtml, morphemeSections } from '@phevere/core/morpheme-view';
+import { splitEtymologySources, formatEtymologyBody, formatEtymologyChain } from '@phevere/core/etymology-view';
 import { loadWordbook } from '@phevere/core/wordbooks';
 import { wirePictureZoom } from '@phevere/core/picture-zoom';
 import '@phevere/core/popover-menu.css';
@@ -89,6 +90,9 @@ import { windowLanguageReady } from './ui-language';
   pruneGlossLinks,
   morphemeSections,
   morphemeOfferHtml,
+  splitEtymologySources,
+  formatEtymologyBody,
+  formatEtymologyChain,
   loadWordbook,
   openMenu,
   bookPickItems,
