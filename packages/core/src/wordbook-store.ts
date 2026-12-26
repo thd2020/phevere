@@ -388,19 +388,24 @@ export async function cacheBookWordMeaning(
   if (!key || (!nextDef && !nextReading)) return false;
   const prev = await getBookWord(key);
   const prevDef = String(prev?.definition || '').trim();
-  const prevCorrupted = !prevDef || isCorruptedVocabDefinition({ definition: prevDef });
-  const incomingCorrupted = !!nextDef && isCorruptedVocabDefinition({ definition: nextDef });
+  const prevCorrupted = !prevDef || isCorruptedVocabDefinition({ definition: prevDef, partOfSpeech: prev?.partOfSpeech });
+  const incomingCorrupted = !!nextDef && isCorruptedVocabDefinition({ definition: nextDef, partOfSpeech: nextPos });
 
   let finalDef: string | null = prevDef || null;
+  let replacedDef = false;
   if (nextDef) {
     if (!prev || prevCorrupted) {
-      if (!prevDef || !incomingCorrupted || opts.replace) finalDef = nextDef;
+      if (!prevDef || !incomingCorrupted || opts.replace) {
+        finalDef = nextDef;
+        replacedDef = finalDef !== prevDef;
+      }
     } else if (opts.replace && !incomingCorrupted) {
       finalDef = nextDef;
+      replacedDef = finalDef !== prevDef;
     }
   }
   const finalReading = opts.replace || !prev?.reading ? nextReading || prev?.reading || null : prev?.reading || null;
-  const finalPos = opts.replace || !prev?.partOfSpeech ? nextPos || prev?.partOfSpeech || null : prev?.partOfSpeech || null;
+  const finalPos = opts.replace || replacedDef || !prev?.partOfSpeech ? nextPos || prev?.partOfSpeech || null : prev?.partOfSpeech || null;
 
   if (
     prev &&

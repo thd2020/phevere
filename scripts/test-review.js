@@ -1279,6 +1279,48 @@ async function main() {
       'Great and impressive power or strength.',
     );
 
+    // Regression (Shot 1 monogram & Shot 6 helix): primary 180-char meanings are never skipped to secondary/circular senses,
+    // circular self-referential verb glosses yield to main noun glosses, and meaning distractors never mix Chinese & English.
+    const monogram = {
+      id: 'm1',
+      lemma: 'monogram',
+      sourceLang: 'en',
+      partOfSpeech: 'noun',
+      definition:
+        'A design or motif composed of one or more letters, often intertwined, used as an identifying mark of an individual or institution; the letters are usually the initials of their names.\n(transitive) To mark something with a monogram.',
+    };
+    assert.match(core.bestSense(monogram), /^A design or motif/, 'monogram keeps its 183-char primary noun meaning');
+    const monogramInverted = {
+      ...monogram,
+      definition:
+        '(transitive) To mark something with a monogram.\nA design or motif composed of one or more letters, often intertwined, used as an identifying mark of an individual or institution.',
+    };
+    assert.match(core.bestSense(monogramInverted), /^A design or motif/, 'circular denominative verb yields to non-circular noun meaning');
+    assert.equal(core.isCorruptedVocabDefinition(monogramInverted), true, 'noun row starting with (transitive) is flagged for refresh');
+
+    const helix = {
+      id: 'h1',
+      lemma: 'helix',
+      sourceLang: 'en',
+      partOfSpeech: 'noun',
+      definition:
+        'A curve on the surface of a cylinder or cone such that its angle to a plane perpendicular to the axis is constant; the three-dimensional curve seen in a screw or a spiral staircase.\nA small volute under the abacus of a Corinthian capital.\n螺旋',
+    };
+    assert.match(core.bestSense(helix), /^A curve on the surface/, 'helix keeps its 181-char primary spiral meaning');
+    const mixedPool = [
+      helix,
+      { id: 'zh1', lemma: 'cryoablation', sourceLang: 'en', partOfSpeech: 'noun', definition: '冷冻消融' },
+      { id: 'en1', lemma: 'balsa', sourceLang: 'en', partOfSpeech: 'noun', definition: 'A large tree native to tropical America.' },
+      { id: 'en2', lemma: 'carotenoid', sourceLang: 'en', partOfSpeech: 'noun', definition: 'Any of a class of yellow to red organic pigments.' },
+      { id: 'en3', lemma: 'prism', sourceLang: 'en', partOfSpeech: 'noun', definition: 'A transparent optical element with flat polished surfaces.' },
+    ];
+    const helixLures = core.pickDistractors(helix, mixedPool, 'meaning', 3, core.seededRandom(1));
+    assert.equal(helixLures.length, 3);
+    assert.ok(!helixLures.some((e) => e.id === 'zh1'), 'English meaning quiz must never include a Chinese-glossed distractor like 冷冻消融');
+    const zhTarget = { id: 'zh2', lemma: 'ablation', sourceLang: 'en', partOfSpeech: 'noun', definition: '消融术' };
+    const zhLures = core.pickDistractors(zhTarget, [...mixedPool, zhTarget], 'meaning', 3, core.seededRandom(1));
+    assert.deepEqual(zhLures.map((e) => e.id), ['zh1'], 'Chinese-glossed target matches only Chinese-glossed distractors');
+
     // vocabPayloadFromResult and savedSenses drop stubs and prefer modern senses over obsolete/archaic/[Obs.].
     const payload = core.vocabPayloadFromResult(
       {

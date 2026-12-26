@@ -52,13 +52,17 @@ const now = Date.UTC(2026, 10, 5, 1);
 
 /* ------------------------------------------------- prompts are never cut */
 {
-  const long =
+  const long190 =
     'A utensil in the shape of an inverted hollow cone terminating in a narrow pipe, for channeling liquids or granular material; typically used when pouring into a container with a small opening.';
-  const funnel = { id: 'f', lemma: 'funnel', sourceLang: 'en', definition: `${long}\nA passage or avenue for a fluid or flowing substance.\nThe chimney of a steamship.` };
-  const sense = core.bestSense(funnel);
-  assert.equal(sense, 'A passage or avenue for a fluid or flowing substance.', 'a long first sense gives way to a shorter real one');
-  const only = { id: 'g', lemma: 'funnel', sourceLang: 'en', definition: long };
-  assert.equal(core.questionMeaning(only), long, 'with no shorter sense, the long one is shown whole');
+  // A primary meaning under PROMPT_CHARS (260) is kept as sense #1 instead of jumping to a secondary sense.
+  const funnel = { id: 'f', lemma: 'funnel', sourceLang: 'en', definition: `${long190}\nA passage or avenue for a fluid or flowing substance.\nThe chimney of a steamship.` };
+  assert.equal(core.bestSense(funnel), long190, 'primary everyday sense #1 under 260 chars is never demoted');
+  // Only an extraordinarily long (>260 char) first sense gives way to a shorter everyday one.
+  const veryLong = `${long190} Often made of metal, glass, or plastic and found in kitchens, workshops, and chemistry laboratories everywhere.`;
+  const funnelHuge = { id: 'fh', lemma: 'funnel', sourceLang: 'en', definition: `${veryLong}\nA passage or avenue for a fluid or flowing substance.` };
+  assert.equal(core.bestSense(funnelHuge), 'A passage or avenue for a fluid or flowing substance.', 'a >260 char first sense gives way to a shorter real one');
+  const only = { id: 'g', lemma: 'funnel', sourceLang: 'en', definition: veryLong };
+  assert.equal(core.questionMeaning(only), veryLong, 'with no shorter sense, the long one is shown whole');
   assert.ok(!core.questionMeaning(only).endsWith('…'));
   // The quiz shows it whole too.
   const pool = [only, ...['a', 'b', 'c'].map((x, i) => ({ id: x, lemma: `other${x}`, sourceLang: 'en', definition: `another thing number ${i}` }))];

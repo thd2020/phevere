@@ -189,9 +189,10 @@ export async function addVocab(raw: VocabAddInput): Promise<VocabEntry> {
 
   if (existing) {
     const id = String(existing.id);
+    const fillingDef = !String(existing.definition || '').trim() && !!String(input.definition || '').trim();
     await db.runWrite(
       `UPDATE vocab SET lemma = ?, definition = COALESCE(NULLIF(definition, ''), NULLIF(?, ''), definition),
-       part_of_speech = COALESCE(NULLIF(part_of_speech, ''), NULLIF(?, ''), part_of_speech),
+       part_of_speech = CASE WHEN ? = 1 AND NULLIF(?, '') IS NOT NULL THEN ? ELSE COALESCE(NULLIF(part_of_speech, ''), NULLIF(?, ''), part_of_speech) END,
        sources = COALESCE(NULLIF(sources, ''), NULLIF(?, ''), sources),
        note = COALESCE(NULLIF(note, ''), NULLIF(?, ''), note),
        reading = COALESCE(NULLIF(reading, ''), NULLIF(?, ''), reading),
@@ -202,6 +203,9 @@ export async function addVocab(raw: VocabAddInput): Promise<VocabEntry> {
       [
         lemma,
         input.definition || null,
+        fillingDef ? 1 : 0,
+        input.partOfSpeech || null,
+        input.partOfSpeech || null,
         input.partOfSpeech || null,
         input.sources ? JSON.stringify(input.sources) : null,
         input.note || null,

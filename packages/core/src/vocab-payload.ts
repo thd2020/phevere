@@ -56,7 +56,11 @@ function usableVocabDef(d: Definition): boolean {
  * form-of/placeholder or GCIDE `[Obs.]` gloss, or backed solely by Webster 1913 (GCIDE) so that
  * online modern dictionaries should upgrade it.
  */
-export function isCorruptedVocabDefinition(entry: { definition?: string | null; sources?: string[] | null }): boolean {
+export function isCorruptedVocabDefinition(entry: {
+  definition?: string | null;
+  sources?: string[] | null;
+  partOfSpeech?: string | null;
+}): boolean {
   const raw = String(entry?.definition || '').trim();
   if (!raw) return true;
   const lines = raw
@@ -69,6 +73,10 @@ export function isCorruptedVocabDefinition(entry: { definition?: string | null; 
   if (isStubOrCrossRefGloss(first)) return true;
   if (isGrammaticalFormOfGloss(first) && first.length <= 64 && !/\[[^\]]{16,}\]/.test(first)) return true;
   if (GCIDE_OBS_MARKER.test(first)) return true;
+  // Stale rows where a verb sense like "(transitive) To mark ..." was saved under POS "noun".
+  if (/^n(?:oun)?\.?$/i.test(String(entry?.partOfSpeech || '').trim()) && /^\((?:in|ambi)?transitive\b/i.test(first)) {
+    return true;
+  }
   const srcs = (entry?.sources || []).map((s) => String(s || '').trim()).filter(Boolean);
   if (srcs.length > 0 && srcs.every((s) => GCIDE_ONLY_SOURCE.test(s))) return true;
   if (LEADING_OBSOLETE.test(first) && (!srcs.length || lines.slice(1).some((l) => !OBSOLETE_OR_ARCHAIC.test(l)))) {

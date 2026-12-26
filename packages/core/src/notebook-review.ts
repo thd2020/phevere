@@ -13,6 +13,7 @@ import {
   countdownWaiting,
   ensureReviewQuestion,
   extraRoundIds,
+  glossScript,
   hintsLeft,
   isLearnable,
   shownLetters,
@@ -355,6 +356,18 @@ const ASK: Record<ReviewQuestion['kind'], MessageKey> = {
   flash: 'notebook.review.ask.flash',
 };
 
+/** Reconcile displayed POS with the actual quiz prompt so a verb gloss never prints "noun". */
+function promptPos(e: NotebookEntry, prompt: string): string {
+  const stored = clean(e.partOfSpeech);
+  const p = clean(prompt);
+  const looksVerb =
+    /^\((?:(?:in|ambi)?transitive\b[^)]*)\)\s*to\s+/i.test(p) ||
+    /^\((?:in|ambi)?transitive\)/i.test(p) ||
+    /^to\s+[a-z]{2,}\b/i.test(p);
+  if (looksVerb && stored && /^n(?:oun)?\.?$/i.test(stored)) return 'verb';
+  return stored;
+}
+
 function promptHtml(q: ReviewQuestion, e: NotebookEntry, answered: boolean): string {
   const reading = entryReadings(e)[0];
   switch (q.kind) {
@@ -365,8 +378,10 @@ function promptHtml(q: ReviewQuestion, e: NotebookEntry, answered: boolean): str
       return `<div class="nbv-quiz__word"><h3>${esc(q.lemma)}</h3>${reading ? `<p class="nbv-card__ipa">${esc(reading.ipa)}</p>` : ''}${playButton(q.lemma, false, e.sourceLang)}</div>`;
     case 'word-choice':
     case 'recall':
-    case 'spell-tiles':
-      return `<p class="nbv-quiz__meaning">${esc(q.prompt)}</p>${clean(e.partOfSpeech) ? `<p class="nbv-quiz__pos">${esc(clean(e.partOfSpeech))}</p>` : ''}`;
+    case 'spell-tiles': {
+      const pos = promptPos(e, q.prompt);
+      return `<p class="nbv-quiz__meaning">${esc(q.prompt)}</p>${pos ? `<p class="nbv-quiz__pos">${esc(pos)}</p>` : ''}`;
+    }
     case 'cloze':
     case 'cloze-choice':
     case 'word-form': {
@@ -539,11 +554,15 @@ function markHtml(q: ReviewQuestion, state: ReviewState, now: number): string {
   return `<div class="nbv-wash is-${mark}" aria-hidden="true"></div><div class="nbv-ink is-${mark}" aria-hidden="true"><svg viewBox="0 0 240 200" preserveAspectRatio="xMidYMid meet">${strokes}</svg></div>`;
 }
 
-/** The senses an answer shows: the one the question used first, then other usable ones; never citations. */
+/** The senses an answer shows: the primary sense in canonical order, same gloss script, never citations. */
 function shownSenses(e: NotebookEntry, max = 3): string[] {
   const lemma = clean(e.lemma);
   const best = bestSense(e);
-  const rest = vocabSenses(e.definition).filter((s) => s !== best && usableSense(s, lemma));
+  const script = best ? glossScript(best) : '';
+  const all = vocabSenses(e.definition).filter((s) => usableSense(s, lemma));
+  const sameScript = script && script !== 'other' ? all.filter((s) => glossScript(s) === script) : all;
+  const pool = sameScript.length ? sameScript : all;
+  const rest = pool.filter((s) => s !== best);
   return [best, ...rest].filter(Boolean).slice(0, max);
 }
 

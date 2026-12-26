@@ -524,11 +524,12 @@ const GLOSS_SOURCE_LANG: Record<string, string> = {
   'Chinese Wiktionary': 'zh',
   'Russian Wiktionary': 'ru',
   'Japanese Wiktionary': 'ja',
+  'Youdao API': 'zh',
 };
 
 /**
  * The language a sense is explained in: the edition's own (Chinese Wiktionary explains in
- * Chinese), else what its script says (Han or kana without Latin words), else English.
+ * Chinese), else what its script says (Han or kana without mostly Latin text), else English.
  */
 export function glossLanguage(d: { source?: string; sources?: string[]; meaning?: string; definition?: string }): string {
   const cites = Array.isArray(d.sources) && d.sources.length ? d.sources : String(d.source || '').split(/\s*·\s*/);
@@ -537,8 +538,12 @@ export function glossLanguage(d: { source?: string; sources?: string[]; meaning?
     if (lang) return lang;
   }
   const text = String(d.meaning || d.definition || '').replace(/<[^>]*>/g, '');
-  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) && !/[A-Za-z]{3,}/.test(text)) {
-    return /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? 'ja' : 'zh';
+  const cjk = (text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu) || []).length;
+  if (cjk > 0) {
+    const latinWords = (text.match(/[A-Za-z]{3,}/g) || []).join('').length;
+    if (latinWords === 0 || (cjk >= 2 && cjk * 3 >= latinWords)) {
+      return /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? 'ja' : 'zh';
+    }
   }
   return 'en';
 }

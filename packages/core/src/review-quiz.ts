@@ -821,13 +821,62 @@ export function usableSense(text: string, lemma = ''): boolean {
   return /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}/u.test(rest) ? letters >= 2 : letters >= 3;
 }
 
-/** A first sense longer than this gives way to a shorter one among the next two everyday senses. */
-export const PROMPT_CHARS = 160;
+/** Dominant script family of a gloss, used so review quizzes and answer cards never mix English and Chinese meanings. */
+export function glossScript(text: string): string {
+  const s = clean(text);
+  const han = (s.match(/\p{Script=Han}/gu) || []).length;
+  const kana = (s.match(/[\p{Script=Hiragana}\p{Script=Katakana}]/gu) || []).length;
+  const hangul = (s.match(/\p{Script=Hangul}/gu) || []).length;
+  const cyrillic = (s.match(/\p{Script=Cyrillic}/gu) || []).length;
+  const arabic = (s.match(/\p{Script=Arabic}/gu) || []).length;
+  const greek = (s.match(/\p{Script=Greek}/gu) || []).length;
+  const latin = (s.match(/\p{Script=Latin}/gu) || []).length;
+  if (kana >= 2 || (kana > 0 && kana + han >= latin)) return 'kana';
+  if (han >= 2 && han * 3 >= latin) return 'cjk';
+  if (han > 0 && latin === 0) return 'cjk';
+  if (hangul >= 2 && hangul >= latin) return 'hangul';
+  if (cyrillic >= 3 && cyrillic > latin) return 'cyrillic';
+  if (arabic >= 3 && arabic > latin) return 'arabic';
+  if (greek >= 3 && greek > latin) return 'greek';
+  return latin > 0 ? 'latin' : 'other';
+}
 
 /**
- * The sense a question shows: the first usable one, an everyday sense before a dialect or obsolete
- * one, and a shorter everyday sense when the first runs past PROMPT_CHARS. A sense is never cut:
- * when no shorter one exists the long one is shown whole.
+ * Whether a gloss is circular / denominative — defining the word mainly in terms of itself
+ * (e.g. "(transitive) To mark something with a monogram." → "To mark something with a ….").
+ * Such a sense cannot introduce the word before its main non-circular meaning.
+ */
+function isCircularQuizGloss(sense: string, lemma: string): boolean {
+  if (!lemma || lemma.length < 3) return false;
+  const masked = maskWord(sense, lemma);
+  if (!masked.includes('…')) return false;
+  // Strip parenthetical labels, punctuation, and function words; if almost no defining content remains, it's circular.
+  const stripped = masked
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/…/g, ' ')
+    .replace(/[^\p{L}\s]/gu, ' ')
+    .trim();
+  const words = stripped
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(
+      (w) =>
+        w.length >= 3 &&
+        !/^(?:the|and|for|with|from|into|onto|that|this|those|these|one|ones|some|something|someone|person|thing|make|made|mark|form|cause|give|put|add|use|using|having|having|being|relating|pertaining|belonging|characterized|consisting|like|such|into|over|under|about|through)$/.test(
+          w,
+        ),
+    );
+  return words.length <= 1;
+}
+
+/** Kept exported for callers; primary everyday sense #1 is never demoted solely for length up to this bound. */
+export const PROMPT_CHARS = 260;
+
+/**
+ * The sense a question shows: the primary everyday sense first (never demoting sense #1 to a
+ * secondary/technical/cross-POS sense just because sense #1 is 160–260 chars), skipping obsolete,
+ * dialect, or circular self-referential senses when a real non-circular everyday sense exists,
+ * and keeping the same gloss script as the entry's primary sense.
  */
 export function bestSense(e: NotebookEntry): string {
   const lemma = clean(e.lemma);
@@ -838,10 +887,17 @@ export function bestSense(e: NotebookEntry): string {
     .map((s) => s.replace(/^(?:(?:alternative|obsolete|archaic|dated)\s+(?:form|spelling)|misspelling)\s+of\s+[^.[]+\.?\s*\[(.+)\]\s*$/i, '$1'))
     .filter((s) => usableSense(s, lemma));
   const everyday = senses.filter((s) => !MARGINAL.test(s));
-  const list = everyday.length ? everyday : senses;
-  const first = list[0] || '';
+  const rawList = everyday.length ? everyday : senses;
+  if (!rawList.length) return '';
+  const primaryScript = glossScript(rawList[0]);
+  const sameScript = rawList.filter((s) => glossScript(s) === primaryScript);
+  const list = sameScript.length ? sameScript : rawList;
+  const nonCircular = list.filter((s) => !isCircularQuizGloss(s, lemma));
+  const candidates = nonCircular.length ? nonCircular : list;
+  const first = candidates[0] || '';
   if (first.length <= PROMPT_CHARS) return first;
-  return list.slice(1, 3).find((s) => s.length <= PROMPT_CHARS) || first;
+  // Only fall back from an extraordinarily long sense (>260 chars) to another same-script non-circular sense.
+  return candidates.slice(1, 3).find((s) => s.length <= PROMPT_CHARS) || first;
 }
 
 const meaningCache = new Map<string, string>();
@@ -901,6 +957,11 @@ export function clozeFrom(e: NotebookEntry, examples: string[] = []): { sentence
  * similar-looking words preferred when the options are words. Never the word itself, another form
  * or spelling of it, two forms of one other word, or a duplicate meaning.
  */
+function normLangCode(lang: unknown): string {
+  const base = clean(lang).toLowerCase().split(/[-_]/)[0] || '';
+  return base === 'auto' ? '' : base;
+}
+
 export function pickDistractors(
   target: NotebookEntry,
   pool: NotebookEntry[],
@@ -910,8 +971,10 @@ export function pickDistractors(
 ): NotebookEntry[] {
   const lemma = clean(target.lemma).toLowerCase();
   const pos = normPos(target.partOfSpeech);
-  const lang = clean(target.sourceLang).toLowerCase();
-  const meaning = questionMeaning(target).toLowerCase();
+  const lang = normLangCode(target.sourceLang);
+  const rawMeaning = questionMeaning(target);
+  const meaning = rawMeaning.toLowerCase();
+  const targetScript = mode === 'meaning' ? glossScript(rawMeaning) : '';
   const latin = isLatin(lemma);
   const seenText = new Set<string>([mode === 'meaning' ? meaning : lemma]);
   const scored: Array<{ e: NotebookEntry; score: number }> = [];
@@ -921,12 +984,14 @@ export function pickDistractors(
     if (isLatin(l) !== latin) continue;
     if (sameLemma(l, lemma)) continue;
     let score = rand() * 1.5;
-    const elang = clean(e.sourceLang).toLowerCase();
-    if (lang && elang && elang !== lang) score -= 6;
+    const elang = normLangCode(e.sourceLang);
+    if (lang && elang && elang !== lang) score -= 12;
     if (pos && normPos(e.partOfSpeech) === pos) score += 3;
     if (mode === 'meaning') {
       const m = questionMeaning(e);
       if (!m || m === '…') continue;
+      // Never mix Chinese and English glosses (or other mismatched scripts) in the same meaning choices.
+      if (targetScript && targetScript !== 'other' && glossScript(m) !== targetScript) continue;
       if (formPattern(lemma).test(m)) continue;
     } else {
       if (Math.abs(l.length - lemma.length) <= 2) score += 1;
