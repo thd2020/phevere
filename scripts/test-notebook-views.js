@@ -929,6 +929,10 @@ assert.strictEqual(views.parseGoal('abc'), null);
   // Card table scroll preservation: renderer must not call vertical scrollIntoView on #wbSwitch.
   const rendererSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer.ts'), 'utf8');
   assert.doesNotMatch(rendererSrc, /wb-scope\.is-active['"]\)?\?\.scrollIntoView\(/, 'renderer must scroll scope switcher horizontally without jumping .main-shell to top');
+
+  // Flipped card back layout: source line & context must not shrink to a clipped sliver above Look up.
+  const cardsCss = fs.readFileSync(path.join(coreDir, 'notebook-cards.css'), 'utf8');
+  assert.match(cardsCss, /\.nbv-card__src\s*\{[^}]*flex:\s*0\s+0\s+auto/, '.nbv-card__src must have flex: 0 0 auto so long definition lists never crush it');
 }
 
 console.log('notebook-views: ok');

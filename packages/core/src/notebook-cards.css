@@ -187,7 +187,10 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.nbv-card__back { transform: rotateY(180deg); gap: 10px; padding: 16px 14px 44px; background: #fbf6ee; }
+.nbv-card__back { transform: rotateY(180deg); gap: 8px; padding: 14px 14px 48px; background: #fbf6ee; }
+.nbv-card__back > .nbv-card__word,
+.nbv-card__back .vocab-context,
+.nbv-card__back .nbv-card__src { flex: 0 0 auto; }
 .nbv-card__back ol {
   flex: 1 1 auto;
   min-height: 0;
@@ -203,9 +206,20 @@
   scrollbar-width: thin;
 }
 .nbv-card__back p { margin: 0; font: 14px/1.4 var(--nbv-serif); color: var(--nbv-soft); }
-.nbv-card__back .vocab-context { margin: 0; padding: 3px 8px; border-left: 2px solid var(--nbv-line); font: italic 12.5px/1.4 var(--nbv-serif); color: var(--nbv-soft); max-height: 4.5em; overflow: hidden; }
+.nbv-card__back .vocab-context {
+  margin: 0;
+  padding: 3px 8px;
+  border-left: 2px solid var(--nbv-line);
+  font: italic 12.5px/1.4 var(--nbv-serif);
+  color: var(--nbv-soft);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  max-height: 3.1em;
+  overflow: hidden;
+}
 .nbv-card__back .vocab-context mark { background: color-mix(in srgb, var(--nbv-ember) 14%, transparent); color: var(--nbv-ink); font-style: normal; padding: 0 2px; border-radius: 3px; }
-.nbv-card__src { font: 500 11px/1.25 var(--nbv-ui) !important; color: var(--nbv-stone) !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nbv-card__src { flex: 0 0 auto; font: 500 11px/1.3 var(--nbv-ui) !important; color: var(--nbv-stone) !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nbv-card__src a { color: inherit; text-decoration: none; }
 
 /* Look up, in the back's bottom-left corner opposite the turn button. */
