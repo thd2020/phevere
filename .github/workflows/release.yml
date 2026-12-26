@@ -150,7 +150,7 @@ jobs:
             Add-Content -Path $env:GITHUB_OUTPUT -Value "generate=${{ github.ref_type == 'tag' }}"
           }
       - name: Upload GitHub Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.attach_tag || github.ref_name }}
           files: |
@@ -248,7 +248,7 @@ jobs:
         shell: pwsh
         run: ./scripts/gh-delete-release-asset.ps1
       - name: Upload GitHub Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.attach_tag || github.ref_name }}
           files: |
@@ -314,7 +314,7 @@ jobs:
             ASSET="$(basename "$f")" pwsh ./scripts/gh-delete-release-asset.ps1
           done <<< "$FILES"
       - name: Upload GitHub Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.attach_tag || github.ref_name }}
           files: ${{ steps.pkg.outputs.files }}
@@ -407,7 +407,7 @@ jobs:
             ASSET="$(basename "$f").sha256" pwsh ./scripts/gh-delete-release-asset.ps1
           done <<< "$FILES"
       - name: Upload GitHub Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.attach_tag || github.ref_name }}
           files: |
@@ -618,7 +618,7 @@ jobs:
         shell: pwsh
         run: ./scripts/gh-delete-release-asset.ps1
       - name: Upload GitHub Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.attach_tag || github.ref_name }}
           files: |
@@ -704,7 +704,7 @@ jobs:
         shell: pwsh
         run: ./scripts/gh-delete-release-asset.ps1
       - name: Upload GitHub Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.attach_tag || github.ref_name }}
           files: ${{ steps.pkg.outputs.file }}
