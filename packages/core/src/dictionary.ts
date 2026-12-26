@@ -1144,14 +1144,37 @@ export class DictionaryService extends BaseService {
     holder: LookupHolder | undefined,
     opts: LookupOpts | undefined,
     lemmaFallback: boolean,
+    guardOut?: { mute: () => void },
   ): Promise<DictionaryResult | null> {
     let acc: DictionaryResult | null = null;
     let matchedCandidate = '';
+    let activeGuard: { active: boolean } | null = null;
+    if (guardOut) {
+      guardOut.mute = () => {
+        if (activeGuard) activeGuard.active = false;
+      };
+    }
 
     for (const candidate of candidates) {
       if (acc && this.hasRealDefinitions(acc) && sameLookupFold(matchedCandidate || acc.word, candidate)) {
         continue;
       }
+
+      if (activeGuard) activeGuard.active = false;
+      const candGuard = { active: true };
+      activeGuard = candGuard;
+      const candOpts: LookupOpts | undefined = opts?.onUpdate
+        ? {
+            ...opts,
+            onUpdate: (r) => {
+              if (!candGuard.active) return;
+              if (this.hasRealDefinitions(r)) {
+                this.decorateMatchedResult(r, query, candidate, lemmaFallback);
+              }
+              opts.onUpdate!(r);
+            },
+          }
+        : opts;
 
       const result = await this.aggregateDictionaryDataParallel(
         candidate,
@@ -1159,7 +1182,7 @@ export class DictionaryService extends BaseService {
         detectedLanguage,
         enabledSources,
         holder,
-        opts,
+        candOpts,
       );
 
       if (!this.hasRealDefinitions(result)) {
@@ -1292,9 +1315,19 @@ export class DictionaryService extends BaseService {
     /** Set once the tagged page said the word is a word in its own right, so its cached result is not checked again. */
     let notAForm = false;
     let emitted = 0;
+    // Endings a form usually has; -er, -en and -a are left out, as most such words are lemmas (kitchen).
+    const mayBeInflected = /(?:s|ed|ing|est|i|ae)$/i.test(headword);
+    // Irregular English inflections (ran, was, mice, oxen, went, brought, thought, children) are short;
+    // longer non-inflected lemmas that already have real definitions should never stall on Kaikki.
+    const mayBeIrregularForm = !mayBeInflected && headword.length <= 8;
+    const alreadyRedirected = (r: DictionaryResult): boolean =>
+      Boolean(
+        r.metadata?.formFrom ||
+          (r.metadata?.matchedQuery && exactLookupKey(String(r.metadata.matchedQuery)) !== exactLookupKey(query.trimmed)),
+      );
     /** `final`: the lookup's last result, which waits for the page's answer when one was asked for. */
     const checkForm = (r: DictionaryResult, final = false): Promise<DictionaryResult | null> | null => {
-      if (formCheck || opts?.noFormRedirect || depth >= 2) return formCheck;
+      if (formCheck || opts?.noFormRedirect || depth >= 2 || alreadyRedirected(r)) return formCheck;
       if (earlyAnswer && !earlyAnswer.lemma) {
         notAForm = true;
         return null;
@@ -1302,6 +1335,8 @@ export class DictionaryService extends BaseService {
       // The last result waits for the page only when Wiktionary has not ruled the word out.
       // When no dictionary found any definitions at all, do not block "Did you mean …" on an
       // unsettled Kaikki check (keep instant redirects if Kaikki already answered or is very fast).
+      // When we already have real definitions and no form-of clue, never stall a non-inflected lemma
+      // on a slow Kaikki request; bound speculative Kaikki waits for short/inflected words too.
       const unruled = !wiktionarySenses(r).length;
       const hasDefs = this.hasRealDefinitions(r);
       const datamuseForm =
@@ -1309,13 +1344,20 @@ export class DictionaryService extends BaseService {
         !!r.metadata?.datamuseHeadword &&
         isRegularInflection(r.word, r.metadata.datamuseHeadword) &&
         !(r.definitions || []).some((d) => d?.ownSense);
-      if (
-        !mayBeFormOf(r) &&
-        !earlyAnswer?.lemma &&
-        !datamuseForm &&
-        !(final && early && unruled && (hasDefs || (!earlyFailed && Date.now() - started < 300)))
-      ) return null;
-      const decision = this.decideForm(r, hasLocal(r) ? earlyForLocal : early);
+      const speculativeCheck =
+        final &&
+        !!early &&
+        unruled &&
+        !earlyFailed &&
+        ((hasDefs && (mayBeInflected || mayBeIrregularForm)) || (!hasDefs && Date.now() - started < 300));
+      if (!mayBeFormOf(r) && !earlyAnswer?.lemma && !datamuseForm && !speculativeCheck) return null;
+      let formEarly = hasLocal(r) ? earlyForLocal : early;
+      if (speculativeCheck && !mayBeFormOf(r) && !earlyAnswer?.lemma && !datamuseForm && formEarly) {
+        const capMs = hasDefs ? (mayBeInflected ? 900 : 750) : 300;
+        const left = Math.max(0, capMs - (Date.now() - started));
+        formEarly = left === 0 ? null : withTimeout(formEarly, left, 'form-of.speculative');
+      }
+      const decision = this.decideForm(r, formEarly);
       if (!early) this.noteFormDecision(decisionKey, decision.then((d) => d.lemma));
       const promise = decision.then(({ lemma, sure }) => {
         if (lemma && exactLookupKey(lemma) !== exactLookupKey(query.trimmed)) {
@@ -1339,21 +1381,28 @@ export class DictionaryService extends BaseService {
       if (notAForm) r.metadata = { ...(r.metadata || {}), formChecked: true };
       return r;
     };
-    // Endings a form usually has; -er, -en and -a are left out, as most such words are lemmas (kitchen).
-    const mayBeInflected = /(?:s|ed|ing|est|i|ae)$/i.test(headword);
     let held: DictionaryResult | null = null;
     let releasing = false;
     let waitingCheck = false;
     let checkDone = false;
     const handle = (r: DictionaryResult): void => {
       if (movedOn || !opts?.onUpdate) return;
+      if (alreadyRedirected(r)) {
+        emitted += 1;
+        opts.onUpdate!(stamp(r));
+        return;
+      }
       // Wiktionary calling the word a form keeps it back until the page answers; a word that may be
-      // inflected, or a result Wiktionary has not reached yet, waits a shorter while.
+      // inflected, or a short unruled word while Wiktionary is still in flight, waits a short cap
+      // (without stretching to Kaikki's slow RTO on non-form lookups).
       const formLike = mayBeFormOf(r);
       const local = hasLocal(r);
-      const rawLimit = formLike ? budgetMs(FORM_CHECK_MS, [KAIKKI, WIKTIONARY], 2, local) : budgetMs(FORM_HOLD_MS, [KAIKKI, WIKTIONARY], 1, local);
-      const limit = Math.min(rawLimit, local ? MAX_FORM_HOLD_LOCAL_MS : MAX_FORM_HOLD_MS);
-      const unsure = formLike || mayBeInflected || (!local && !wiktionarySenses(r).length);
+      const rawLimit = formLike
+        ? budgetMs(FORM_CHECK_MS, [KAIKKI, WIKTIONARY], 2, local)
+        : budgetMs(FORM_HOLD_MS, [WIKTIONARY], 1, local);
+      const speculativeCap = local ? MAX_FORM_HOLD_LOCAL_MS : mayBeInflected ? 1200 : 750;
+      const limit = Math.min(rawLimit, formLike ? (local ? MAX_FORM_HOLD_LOCAL_MS : MAX_FORM_HOLD_MS) : speculativeCap);
+      const unsure = formLike || mayBeInflected || (!local && !wiktionarySenses(r).length && mayBeIrregularForm);
       if (!formCheck && early && !earlyAnswer && !earlyFailed && Date.now() - started < limit && unsure) {
         held = r;
         if (!releasing) {
@@ -1484,6 +1533,7 @@ export class DictionaryService extends BaseService {
         }
       : opts;
 
+    const surfaceGuard = { mute: () => {} };
     const surfaceHit = await this.lookupCandidateList(
       surface,
       query,
@@ -1493,17 +1543,14 @@ export class DictionaryService extends BaseService {
       holder,
       own,
       false,
+      surfaceGuard,
     );
     if (surfaceHit && this.hasRealDefinitions(surfaceHit)) {
       return surfaceHit;
     }
+    if (lemma.length) surfaceGuard.mute();
 
-    // Start spelling suggestions in parallel as soon as the surface form misses so lemma/diacritic
-    // fallbacks do not serialize on top of Datamuse/Wiktionary opensearch.
-    const suggestionsPromise = connectionSilent()
-      ? Promise.resolve([] as string[])
-      : this.fetchSpellingSuggestions(query.trimmed).catch((): string[] => []);
-
+    const lemmaGuard = { mute: () => {} };
     const lemmaHit = await this.lookupCandidateList(
       lemma,
       query,
@@ -1513,10 +1560,17 @@ export class DictionaryService extends BaseService {
       holder,
       own,
       true,
+      lemmaGuard,
     );
     if (lemmaHit && this.hasRealDefinitions(lemmaHit)) {
       return lemmaHit;
     }
+
+    // Start spelling suggestions as soon as surface + lemma miss (overlapping diacritic fallback
+    // without stealing Wiktionary slots from inflected lemma lookups like "reconciles" -> "reconcile").
+    const suggestionsPromise = connectionSilent()
+      ? Promise.resolve([] as string[])
+      : this.fetchSpellingSuggestions(query.trimmed).catch((): string[] => []);
 
     // Automatic diacritic/macron fallback (e.g. Latin "tīnctūra" -> "tinctura", phrases with macrons)
     // when neither surface nor lemma candidates produced real definitions.
@@ -1526,6 +1580,8 @@ export class DictionaryService extends BaseService {
     const diacriticFallbacks = [stripped, strippedLower].filter((c, i, arr) => c && c !== query.trimmed && arr.indexOf(c) === i && !alreadyTried.has(c));
     let diacriticHit: DictionaryResult | null = null;
     if (diacriticFallbacks.length) {
+      surfaceGuard.mute();
+      lemmaGuard.mute();
       diacriticHit = await this.lookupCandidateList(
         diacriticFallbacks,
         query,
@@ -3078,8 +3134,15 @@ export class DictionaryService extends BaseService {
 
     // Everything that lands after the first paint goes out as it arrives, coalesced,
     // instead of waiting for the slowest piece (translation engines, etymology hosts).
+    const hasInitialDefs = this.hasRealDefinitions(result);
+    if (!skipEtymology && !hasInitialDefs && remainingRealPrimary === 0) {
+      pendingEtymology = false;
+      result.metadata = { ...(result.metadata || {}), pendingEtymology: false };
+    }
     let lastSent = this.updateSignature(result);
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    let etymologyStarted = false;
+    let startEtymology: (() => Promise<void>) | null = null;
     const flush = () => {
       if (flushTimer) {
         clearTimeout(flushTimer);
@@ -3089,6 +3152,11 @@ export class DictionaryService extends BaseService {
       const next = buildResult();
       // Never flash a Fallback "No definition available." update while primary sources are still in flight.
       if (remainingPrimary > 0 && !this.hasRealDefinitions(next)) return;
+      if (!skipEtymology && !etymologyStarted && this.hasRealDefinitions(next) && startEtymology) {
+        pendingEtymology = true;
+        next.metadata = { ...(next.metadata || {}), pendingEtymology: true };
+        void startEtymology();
+      }
       const sig = this.updateSignature(next);
       if (sig === lastSent) return;
       lastSent = sig;
@@ -3191,21 +3259,39 @@ export class DictionaryService extends BaseService {
       wikiActualLang ||
       fallbackLang ||
       sourceLanguage;
-    const etymologyDone = (skipEtymology
-      ? Promise.resolve(undefined)
-      : this.fetchEtymologyFromMultipleSources(text, bucketWord, markMiss, etyLang).catch((error: unknown): undefined => {
+    startEtymology = () => {
+      if (etymologyStarted) return Promise.resolve();
+      etymologyStarted = true;
+      return this.fetchEtymologyFromMultipleSources(
+        text,
+        bucketWord,
+        markMiss,
+        etyLang,
+        (partial) => {
+          if (partial.text) etymology = partial.text;
+          if (partial.chain) etymologyChain = partial.chain;
+          if (partial.unavailable) etymologyUnavailableSources = partial.unavailable;
+          schedule();
+        },
+      )
+        .catch((error: unknown): undefined => {
           console.warn('[ETY] multi-source etymology skipped', error);
           return undefined;
         })
-    ).then((fetched) => {
-      pendingEtymology = false;
-      etymologyUnavailableSources = fetched?.unavailable;
-      if (fetched?.text) {
-        etymology = fetched.text;
-        if (fetched.chain) etymologyChain = fetched.chain;
-      }
-      schedule();
-    });
+        .then((fetched) => {
+          pendingEtymology = false;
+          etymologyUnavailableSources = fetched?.unavailable;
+          if (fetched?.text) {
+            etymology = fetched.text;
+            if (fetched.chain) etymologyChain = fetched.chain;
+          }
+          schedule();
+        });
+    };
+    const etymologyDone =
+      skipEtymology || (!hasInitialDefs && remainingRealPrimary === 0)
+        ? Promise.resolve()
+        : startEtymology();
 
     const cleanEty = this.cleanWordForEtymology(text);
     const etyLangCode = (etyLang || '').toLowerCase().split('-')[0];
@@ -3686,6 +3772,15 @@ export class DictionaryService extends BaseService {
         4500,
         { text: '', timedOut: true },
       );
+    const typed = text.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    const capitalised = term.charAt(0).toLocaleUpperCase() + term.slice(1);
+    const hasCapitalProbe = language === 'en' && typed !== term && /^\p{Lu}/u.test(typed);
+    // Enqueue the fast REST definition request(s) BEFORE wikitext so wikitext never steals the
+    // last MAX_PER_HOST slot on en.wiktionary.org ahead of first-paint definitions.
+    const restPairPromise = hasCapitalProbe
+      ? Promise.all([this.wiktionaryDefinitions(typed), this.wiktionaryDefinitions(term)])
+      : null;
+    const restSinglePromise = hasCapitalProbe ? null : this.wiktionaryDefinitions(term);
     const wikiTextPromise = fetchWikitext(term);
     const ipaPromise =
       language === 'en'
@@ -3696,12 +3791,10 @@ export class DictionaryService extends BaseService {
       // typed, and its page comes first: "Paris" is the city before "paris", the plural of pari.
       // A page Wiktionary keeps only capitalised (the taxon "Whippomorpha", typed in lower case)
       // is asked for capitalised when the lower-case page does not exist.
-      const typed = text.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-      const capitalised = term.charAt(0).toLocaleUpperCase() + term.slice(1);
       let response: any = null;
       let wikiPageTitle = term;
-      if (language === 'en' && typed !== term && /^\p{Lu}/u.test(typed)) {
-        const [own, lower] = await Promise.all([this.wiktionaryDefinitions(typed), this.wiktionaryDefinitions(term)]);
+      if (restPairPromise) {
+        const [own, lower] = await restPairPromise;
         if (hasProperNoun(own)) {
           this.properNouns.add(typed);
           // The lower-case word's "plural of pari" says nothing about the city.
@@ -3717,7 +3810,7 @@ export class DictionaryService extends BaseService {
           response = mergeWiktionaryPages(lower, own);
         }
       } else {
-        response = await this.wiktionaryDefinitions(term);
+        response = await restSinglePromise!;
         if (!response && (language === 'en' || language === 'de') && capitalised !== term) {
           response = await this.wiktionaryDefinitions(capitalised);
           if (response) wikiPageTitle = capitalised;
@@ -4001,10 +4094,12 @@ export class DictionaryService extends BaseService {
         };
 
         const targetWtPromise = wikiPageTitle !== term ? fetchWikitext(wikiPageTitle) : wikiTextPromise;
-        // Never hold up REST definitions & language chips for seconds on slow wikitext: give
-        // wikitext a brief grace (150ms on explicit language switches, 650ms on English lookups),
-        // then paint REST immediately and enrich in the background when wikitext lands.
-        const wtGraceMs = chosen && shownKey !== 'en' ? 150 : 650;
+        // Never hold up REST definitions & language chips behind slow wikitext: when a caller
+        // accepts progressive enrichment (`onWikitextEnriched`), give wikitext a brief 40ms
+        // grace (it already started in parallel with REST, so REST lands comfortably inside
+        // FIRST_PAINT_GRACE_MS and avoids unnecessary form checks), then stream wikitext
+        // labels/IPA/etymology as soon as it lands.
+        const wtGraceMs = onWikitextEnriched ? 40 : 650;
         let graceTimer: ReturnType<typeof setTimeout> | undefined;
         const settledWt = await Promise.race([
           targetWtPromise.then((r) => {
@@ -4160,6 +4255,9 @@ export class DictionaryService extends BaseService {
             error?: { code?: string };
           }>(parseUrl, {
             headers: { 'User-Agent': DictionaryService.WIKIMEDIA_USER_AGENT },
+            // Run in the 'first' lane so primary /page/definition/ ('now') always takes priority
+            // when en.wiktionary.org is at MAX_PER_HOST, while still staying ahead of images ('later').
+            slot: 'first',
           });
           if (response?.error) return '';
           return response?.parse?.wikitext?.['*'] || '';
@@ -4707,7 +4805,12 @@ export class DictionaryService extends BaseService {
     const wkP = this.withTimeout(
       this.request<any[]>(
         `https://en.wiktionary.org/w/api.php?action=opensearch&format=json&limit=6&search=${encoded}`,
-        { headers: { 'User-Agent': DictionaryService.WIKIMEDIA_USER_AGENT } },
+        {
+          headers: { 'User-Agent': DictionaryService.WIKIMEDIA_USER_AGENT },
+          slot: 'later',
+          hedge: false,
+          timeoutMs: 2500,
+        },
       ).catch((): any[] => []),
       2000,
       [] as any[],
@@ -4768,18 +4871,58 @@ export class DictionaryService extends BaseService {
     bucketWord?: string,
     onMiss?: () => void,
     language?: string,
+    onPartial?: (partial: EtymologyResult) => void,
   ): Promise<EtymologyResult | undefined> {
-    const labeled: string[] = [];
-    let chain: EtymologyLink[] | undefined;
     const cleanWord = this.cleanWordForEtymology(text);
     const cacheKey = cleanWord || text;
     const langCode = (language || '').toLowerCase().split('-')[0];
     const wiktKey = langCode && langCode !== 'en' && langCode !== 'auto' ? `${cacheKey}@${langCode}` : cacheKey;
     const bucket = bucketWord || cacheKey;
 
+    let wiktionaryEtymology: { text: string; chain?: EtymologyLink[] } | undefined;
+    let etymonlineEtymology: EtymonlineResult | undefined;
+    let youdaoEtymology: string | undefined;
+    let oxfordEtymology: string | undefined;
+
+    const assemble = (): EtymologyResult | undefined => {
+      const labeled: string[] = [];
+      let chain: EtymologyLink[] | undefined;
+      const filteredYoudao = filterSerializedYoudaoEtymologies(youdaoEtymology, {
+        hasWiktionary: !!wiktionaryEtymology?.text,
+        hasEtymonline: !!etymonlineEtymology?.text,
+      });
+      if (wiktionaryEtymology?.text) {
+        labeled.push(`[Wiktionary]\n${wiktionaryEtymology.text}`);
+        chain = wiktionaryEtymology.chain;
+      }
+      if (etymonlineEtymology?.text) {
+        labeled.push(`[Etymonline]\n${etymonlineEtymology.text}`);
+      }
+      if (filteredYoudao) {
+        labeled.push(filteredYoudao);
+      }
+      if (oxfordEtymology) {
+        labeled.push(`[Oxford]\n${oxfordEtymology}`);
+      }
+      const unavailable = etymonlineEtymology?.unavailable ? [etymonlineEtymology.unavailable] : undefined;
+      if (labeled.length === 0 && !unavailable?.length) return undefined;
+      return {
+        text: labeled.length ? labeled.join('\n\n--- Alternative etymology ---\n\n') : undefined,
+        chain,
+        unavailable,
+      };
+    };
+
+    const emitPartial = () => {
+      if (!onPartial) return;
+      const partial = assemble();
+      if (partial?.text) onPartial(partial);
+    };
+
     // Per-source budgets: a 502 on Etymonline must not discard Wiktionary/Youdao.
-    // Never store failures in the cache so failed etymology sources retry immediately.
-    const [wiktWrapped, etymonlineWrapped, youdaoWrapped, oxfordWrapped] = await Promise.all([
+    // Stream each source as it lands so fast Wiktionary/Youdao etymologies render immediately
+    // while slower Etymonline finishes in the background.
+    await Promise.all([
       this.cachedSource(
         'ety-wiktionary',
         wiktKey,
@@ -4787,7 +4930,10 @@ export class DictionaryService extends BaseService {
         (d) => !!(d && d.text),
         bucket,
         onMiss,
-      ),
+      ).then((w) => {
+        wiktionaryEtymology = w.data;
+        if (wiktionaryEtymology?.text) emitPartial();
+      }),
       this.cachedSource(
         'ety-etymonline',
         cacheKey,
@@ -4799,7 +4945,15 @@ export class DictionaryService extends BaseService {
         (d) => !!(d && d.text),
         bucket,
         onMiss,
-      ),
+      ).then((w) => {
+        etymonlineEtymology =
+          w.status === 'fail'
+            ? w.error instanceof EtymologyUnavailableError
+              ? { unavailable: w.error.info }
+              : etymonlineUnavailable(cleanWord, etymologyErrorCode(w.error))
+            : w.data;
+        if (etymonlineEtymology?.text) emitPartial();
+      }),
       this.cachedSource(
         'ety-youdao',
         cacheKey,
@@ -4807,7 +4961,10 @@ export class DictionaryService extends BaseService {
         (d) => typeof d === 'string' && d.length > 0,
         bucket,
         onMiss,
-      ),
+      ).then((w) => {
+        youdaoEtymology = w.data;
+        if (youdaoEtymology) emitPartial();
+      }),
       this.oxfordAppId && this.oxfordAppKey
         ? this.cachedSource(
             'ety-oxford',
@@ -4816,46 +4973,14 @@ export class DictionaryService extends BaseService {
             (d) => typeof d === 'string' && d.length > 0,
             bucket,
             onMiss,
-          )
-        : Promise.resolve({ type: 'ety-oxford', status: 'skip' as const, data: undefined }),
+          ).then((w) => {
+            oxfordEtymology = w.data;
+            if (oxfordEtymology) emitPartial();
+          })
+        : Promise.resolve(),
     ]);
 
-    const wiktionaryEtymology = wiktWrapped.data;
-    const etymonlineEtymology: EtymonlineResult | undefined =
-      etymonlineWrapped.status === 'fail'
-        ? etymonlineWrapped.error instanceof EtymologyUnavailableError
-          ? { unavailable: etymonlineWrapped.error.info }
-          : etymonlineUnavailable(cleanWord, etymologyErrorCode(etymonlineWrapped.error))
-        : etymonlineWrapped.data;
-    const youdaoEtymology = youdaoWrapped.data;
-    const oxfordEtymology = oxfordWrapped.data;
-
-    const filteredYoudao = filterSerializedYoudaoEtymologies(youdaoEtymology, {
-      hasWiktionary: !!wiktionaryEtymology?.text,
-      hasEtymonline: !!etymonlineEtymology?.text,
-    });
-    if (wiktionaryEtymology?.text) {
-      labeled.push(`[Wiktionary]\n${wiktionaryEtymology.text}`);
-      chain = wiktionaryEtymology.chain;
-    }
-    if (etymonlineEtymology?.text) {
-      labeled.push(`[Etymonline]\n${etymonlineEtymology.text}`);
-    }
-    if (filteredYoudao) {
-      labeled.push(filteredYoudao);
-    }
-    if (oxfordEtymology) {
-      labeled.push(`[Oxford]\n${oxfordEtymology}`);
-    }
-
-    const unavailable = etymonlineEtymology?.unavailable ? [etymonlineEtymology.unavailable] : undefined;
-    if (labeled.length === 0 && !unavailable?.length) return undefined;
-
-    return {
-      text: labeled.length ? labeled.join('\n\n--- Alternative etymology ---\n\n') : undefined,
-      chain,
-      unavailable,
-    };
+    return assemble();
   }
 
   /**

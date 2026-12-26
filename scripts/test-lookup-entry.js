@@ -775,6 +775,135 @@ configureCore({ ...coreConfig, lookupCache: { get: () => null, set: () => {} } }
     assert.ok(elapsed < 1500, `misspelled word must not block on slow Kaikki/opensearch (${elapsed}ms)`);
   }
 
+  // Inflected form redirected via lemma fallback ("reconciles" -> "reconcile") must neither block on
+  // slow Kaikki nor emit streaming etymology updates under the raw inflected headword, and fast
+  // etymology sources (Wiktionary) must stream before slow Etymonline finishes.
+  {
+    configureCore({
+      ...coreConfig,
+      http: {
+        requestJson: async (url) => {
+          const u = new URL(url);
+          if (u.hostname === 'api.dictionaryapi.dev') {
+            const w = decodeURIComponent(u.pathname.split('/').pop());
+            if (w === 'reconciles' || w === 'reconcile') {
+              return [{ word: 'reconcile', meanings: [{ partOfSpeech: 'verb', definitions: [{ definition: 'To restore friendly relations.' }] }] }];
+            }
+          }
+          if (u.hostname === 'en.wiktionary.org' && u.pathname.startsWith('/api/rest_v1/page/definition/reconcile') && !u.pathname.endsWith('reconciles')) {
+            return { en: [{ partOfSpeech: 'Verb', language: 'English', definitions: [{ definition: 'To restore a friendly relationship.' }] }] };
+          }
+          if (u.hostname === 'en.wiktionary.org' && u.pathname === '/w/api.php' && u.searchParams.get('page') === 'reconcile') {
+            return { parse: { wikitext: { '*': '==English==\n===Etymology===\nFrom Middle English reconcilen, from Latin reconcilio.\n===Verb===\n# To restore a friendly relationship.' } } };
+          }
+          if (u.hostname === 'translate.googleapis.com') return [[['调和', u.searchParams.get('q') || '', null, null, 1]], null, 'en'];
+          throw notFound();
+        },
+        requestText: async (url) => {
+          const u = new URL(url);
+          if (u.hostname === 'kaikki.org') {
+            await sleep(4000);
+            return { ok: false, status: 404, text: '' };
+          }
+          if (u.hostname === 'www.etymonline.com') {
+            await sleep(1400);
+            return { ok: false, status: 404, text: '' };
+          }
+          return { ok: false, status: 404, text: '' };
+        },
+        requestBytes: async () => ({ ok: false, status: 404, bytes: new Uint8Array(), contentType: '' }),
+      },
+      lookupCache: { get: () => null, set: () => {} },
+    });
+    const t0 = Date.now();
+    const streamedUpdates = [];
+    const recRes = await new DictionaryService().lookup('reconciles', 'zh', undefined, {
+      onUpdate: (u) => streamedUpdates.push({ dt: Date.now() - t0, word: u.word, formFrom: u.metadata?.formFrom, ety: u.etymology || '', pendEty: u.metadata?.pendingEtymology }),
+    });
+    const retMs = Date.now() - t0;
+    assert.equal(recRes.word, 'reconcile', 'reconciles redirects to reconcile');
+    assert.equal(recRes.metadata.formFrom, 'reconciles', 'keeps formFrom=reconciles');
+    assert.ok(retMs < 1500, `reconciles -> reconcile redirect must not block on slow Kaikki (${retMs}ms)`);
+    let firstEty = recRes.etymology ? { dt: retMs, word: recRes.word, formFrom: recRes.metadata?.formFrom, ety: recRes.etymology } : null;
+    for (let i = 0; i < 30 && !firstEty; i += 1) {
+      firstEty = streamedUpdates.find((u) => /Latin reconcilio/i.test(u.ety)) || null;
+      if (!firstEty) await sleep(50);
+    }
+    assert.ok(firstEty, 'Wiktionary etymology streams for reconcile');
+    assert.equal(firstEty.word, 'reconcile', 'streaming etymology update keeps lemma headword reconcile');
+    assert.equal(firstEty.formFrom, 'reconciles', 'streaming etymology update preserves formFrom');
+    assert.ok(firstEty.dt < 1200, `fast Wiktionary etymology must stream before 1400ms Etymonline finishes (${firstEty.dt}ms)`);
+  }
+
+  // Raw English words must never stall behind slow wikitext (~500ms) or a hanging Kaikki check (4000ms):
+  // - "friar" (REST 180ms, wikitext 500ms) paints both FreeDict and Wiktionary REST on first paint < 900ms;
+  // - "probation" (even if Wiktionary REST is slow/404, unruled) still returns FreeDict < 900ms without
+  //   blocking on the 4000ms Kaikki check.
+  {
+    configureCore({
+      ...coreConfig,
+      http: {
+        requestJson: async (url) => {
+          const u = new URL(url);
+          if (u.hostname === 'api.dictionaryapi.dev') {
+            const w = decodeURIComponent(u.pathname.split('/').pop());
+            if (w === 'friar' || w === 'probation') {
+              await sleep(120);
+              return [{ word: w, meanings: [{ partOfSpeech: 'noun', definitions: [{ definition: `FreeDict sense for ${w}.` }] }] }];
+            }
+          }
+          if (u.hostname === 'en.wiktionary.org' && u.pathname.startsWith('/api/rest_v1/page/definition/')) {
+            const w = decodeURIComponent(u.pathname.split('/').pop());
+            if (w === 'friar') {
+              await sleep(180);
+              return { en: [{ partOfSpeech: 'Noun', language: 'English', definitions: [{ definition: 'Wiktionary sense for friar.' }] }] };
+            }
+            if (w === 'probation') {
+              await sleep(1200);
+              return { en: [{ partOfSpeech: 'Noun', language: 'English', definitions: [{ definition: 'Wiktionary sense for probation.' }] }] };
+            }
+          }
+          if (u.hostname === 'en.wiktionary.org' && u.pathname === '/w/api.php') {
+            await sleep(500);
+            return { parse: { wikitext: { '*': '==English==\n===Etymology===\nFrom Old French.\n===Noun===\n# A sense.' } } };
+          }
+          if (u.hostname === 'translate.googleapis.com') return [[['修士', u.searchParams.get('q') || '', null, null, 1]], null, 'en'];
+          throw notFound();
+        },
+        requestText: async (url) => {
+          const u = new URL(url);
+          if (u.hostname === 'kaikki.org') {
+            await sleep(4000);
+            return { ok: false, status: 404, text: '' };
+          }
+          return { ok: false, status: 404, text: '' };
+        },
+        requestBytes: async () => ({ ok: false, status: 404, bytes: new Uint8Array(), contentType: '' }),
+      },
+      lookupCache: { get: () => null, set: () => {} },
+    });
+    for (const [rawWord, expectWiktFirst] of [['friar', true], ['probation', false]]) {
+      const t0 = Date.now();
+      let firstPaintMs = 0;
+      const res = await new DictionaryService().lookup(rawWord, 'zh', undefined, {
+        onUpdate: (u) => {
+          if (!firstPaintMs && (u.definitions || []).some((d) => d.source === 'Wiktionary' || d.source === 'Free Dictionary API')) {
+            firstPaintMs = Date.now() - t0;
+          }
+        },
+      });
+      const retMs = Date.now() - t0;
+      assert.equal(res.word, rawWord);
+      if (expectWiktFirst) {
+        assert.ok(res.definitions.some((d) => d.source === 'Wiktionary'), `${rawWord} includes Wiktionary REST senses on first paint`);
+      } else {
+        assert.ok(res.definitions.some((d) => d.source === 'Free Dictionary API'), `${rawWord} paints FreeDict without waiting on slow Wiktionary/Kaikki`);
+      }
+      assert.ok(retMs < 900, `raw word "${rawWord}" must not stall behind slow wikitext/Kaikki (${retMs}ms)`);
+      assert.ok((firstPaintMs || retMs) < 900, `raw word "${rawWord}" first paint stays snappy (${firstPaintMs || retMs}ms)`);
+    }
+  }
+
   // Built-in offline Easter egg for "phevere" regardless of letter case.
   configureCore({
     ...coreConfig,
