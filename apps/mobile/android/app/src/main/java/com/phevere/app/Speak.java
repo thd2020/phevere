@@ -46,7 +46,8 @@ final class Speak {
    */
   private final AtomicLong playSeq = new AtomicLong(0);
   private MediaPlayer player;
-  private TextToSpeech systemTts;
+  private volatile TextToSpeech systemTts;
+  private final Object systemTtsLock = new Object();
   private final AtomicBoolean systemTtsReady = new AtomicBoolean(false);
   private final CountDownLatch systemTtsLatch = new CountDownLatch(1);
   private boolean systemTtsInitStarted = false;
@@ -97,28 +98,48 @@ final class Speak {
     return systemTtsReady.get() ? systemTts : null;
   }
 
+  private static Locale localeForSystemTts(String lang, String text) {
+    String raw = lang != null ? lang.trim().replace('_', '-') : "";
+    String base = OfflineSpeech.baseLang(lang, text, false);
+    if ("zh".equals(base) || "cmn".equals(base)) {
+      String lower = raw.toLowerCase(Locale.ROOT);
+      if (lower.startsWith("zh-tw") || lower.startsWith("zh-hant") || lower.startsWith("zh-hk")) {
+        return Locale.forLanguageTag("zh-TW");
+      }
+      return Locale.forLanguageTag("zh-CN");
+    }
+    if (!raw.isEmpty() && raw.toLowerCase(Locale.ROOT).startsWith(base)) {
+      return Locale.forLanguageTag(raw);
+    }
+    return Locale.forLanguageTag(base);
+  }
+
   private boolean speakWithSystemTts(String text, String lang, float rate, long seq) {
     TextToSpeech tts = ensureSystemTts();
     if (tts == null || seq != playSeq.get()) return false;
-    Locale locale = Locale.forLanguageTag(lang != null && !lang.isEmpty() ? lang.replace('_', '-') : "zh-CN");
-    int avail = tts.isLanguageAvailable(locale);
-    if (avail < TextToSpeech.LANG_AVAILABLE) return false;
-    tts.setLanguage(locale);
-    tts.setSpeechRate(clampRate(rate));
-    String uttId = "pv-" + seq;
-    tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-      @Override public void onStart(String utteranceId) {}
-      @Override public void onDone(String utteranceId) {
-        if (uttId.equals(utteranceId)) main.post(() -> { if (seq == playSeq.get()) fireDone(); });
-      }
-      @Override public void onError(String utteranceId) {
-        if (uttId.equals(utteranceId)) main.post(() -> { if (seq == playSeq.get()) finish("Could not play pronunciation."); });
-      }
-    });
-    Bundle params = new Bundle();
-    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, Math.min(1f, volume));
-    int rc = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId);
-    return rc == TextToSpeech.SUCCESS;
+    Locale locale = localeForSystemTts(lang, text);
+    synchronized (systemTtsLock) {
+      if (seq != playSeq.get()) return false;
+      int avail = tts.isLanguageAvailable(locale);
+      if (avail < TextToSpeech.LANG_AVAILABLE) return false;
+      int setRes = tts.setLanguage(locale);
+      if (setRes < TextToSpeech.LANG_AVAILABLE) return false;
+      tts.setSpeechRate(clampRate(rate));
+      String uttId = "pv-" + seq;
+      tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+        @Override public void onStart(String utteranceId) {}
+        @Override public void onDone(String utteranceId) {
+          if (uttId.equals(utteranceId)) main.post(() -> { if (seq == playSeq.get()) fireDone(); });
+        }
+        @Override public void onError(String utteranceId) {
+          if (uttId.equals(utteranceId)) main.post(() -> { if (seq == playSeq.get()) finish("Could not play pronunciation."); });
+        }
+      });
+      Bundle params = new Bundle();
+      params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, Math.min(1f, volume));
+      int rc = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId);
+      return rc == TextToSpeech.SUCCESS;
+    }
   }
 
   void speak(String text, String lang, float rate, boolean phonemes, Completion done) {
@@ -346,8 +367,11 @@ final class Speak {
   }
 
   private void interrupt() {
-    if (systemTts != null && systemTtsReady.get()) {
-      try { systemTts.stop(); } catch (Exception ignored) {}
+    TextToSpeech tts = systemTts;
+    if (tts != null && systemTtsReady.get()) {
+      synchronized (systemTtsLock) {
+        try { tts.stop(); } catch (Exception ignored) {}
+      }
     }
     stopMedia();
     fireDone();

@@ -3961,16 +3961,21 @@ export class DictionaryService extends BaseService {
           };
         };
 
-        const fetchExtraNonEnglishPron = async (wtRes: { text: string; timedOut: boolean }): Promise<Pronunciation[]> => {
-          if (shownKey === 'en' || !wtRes.text) return [];
+        const fetchExtraNonEnglishPron = async (
+          wtRes: { text: string; timedOut: boolean },
+        ): Promise<{ prons: Pronunciation[]; failed: boolean }> => {
+          if (shownKey === 'en' || !wtRes.text) return { prons: [], failed: false };
           const direct = extractIpaFromWikitext(wtRes.text, shownKey, shownLangName);
           const tpl = extractPronTemplateFromWikitext(wtRes.text, shownKey, shownLangName);
+          let failed = false;
           if (tpl) {
-            const expanded = await this.expandWiktionaryPronTemplate(wikiPageTitle, shownKey, tpl).catch(() => [] as Pronunciation[]);
-            if (expanded.some((p) => p.ipa)) return expanded;
+            const expanded = await this.expandWiktionaryPronTemplate(wikiPageTitle, shownKey, tpl);
+            if (expanded.prons.some((p) => p.ipa)) return { prons: expanded.prons, failed: false };
+            if (expanded.failed) failed = true;
           }
-          if (direct.some((p) => p.ipa)) return [];
-          return this.fetchNativeWiktionaryPron(wikiPageTitle, shownKey).catch(() => [] as Pronunciation[]);
+          if (direct.some((p) => p.ipa)) return { prons: [], failed };
+          const nativeRes = await this.fetchNativeWiktionaryPron(wikiPageTitle, shownKey);
+          return { prons: nativeRes.prons, failed: failed || nativeRes.failed };
         };
 
         const targetWtPromise = wikiPageTitle !== term ? fetchWikitext(wikiPageTitle) : wikiTextPromise;
@@ -4006,12 +4011,16 @@ export class DictionaryService extends BaseService {
               }),
             ]);
             if (settledExtra !== null) {
-              return buildWithWikitext(settledWt, false, settledExtra, true);
+              const hasIpa = settledExtra.prons.some((p) => p.ipa) || direct.some((p) => p.ipa);
+              const built = buildWithWikitext(settledWt, false, settledExtra.prons, !settledExtra.failed || hasIpa);
+              return settledExtra.failed && !hasIpa ? { ...built, _noCache: true } : built;
             }
             if (onWikitextEnriched) {
               void extraPromise
                 .then((lateExtra) => {
-                  onWikitextEnriched(buildWithWikitext(settledWt, true, lateExtra, true));
+                  const hasIpa = lateExtra.prons.some((p) => p.ipa) || direct.some((p) => p.ipa);
+                  const built = buildWithWikitext(settledWt, true, lateExtra.prons, !lateExtra.failed || hasIpa);
+                  onWikitextEnriched(lateExtra.failed && !hasIpa ? { ...built, _noCache: true } : built);
                 })
                 .catch((): undefined => undefined);
             }
@@ -4040,7 +4049,9 @@ export class DictionaryService extends BaseService {
                 return;
               }
               const extra = await fetchExtraNonEnglishPron(lateWt);
-              onWikitextEnriched(buildWithWikitext(lateWt, true, extra, true));
+              const hasIpa = extra.prons.some((p) => p.ipa) || extractIpaFromWikitext(lateWt.text, shownKey, shownLangName).some((p) => p.ipa);
+              const built = buildWithWikitext(lateWt, true, extra.prons, !extra.failed || hasIpa);
+              onWikitextEnriched(extra.failed && !hasIpa ? { ...built, _noCache: true } : built);
             })
             .catch((): undefined => undefined);
         }
@@ -4142,7 +4153,11 @@ export class DictionaryService extends BaseService {
     return { text: wrapped.data || '', failed: wrapped.status === 'fail' };
   }
 
-  private async expandWiktionaryPronTemplate(title: string, langCode: string, template: string): Promise<Pronunciation[]> {
+  private async expandWiktionaryPronTemplate(
+    title: string,
+    langCode: string,
+    template: string,
+  ): Promise<{ prons: Pronunciation[]; failed: boolean }> {
     const key = `${title}@${langCode}`;
     const wrapped = await this.cachedSource(
       'wiktionaryPronExpand',
@@ -4152,28 +4167,28 @@ export class DictionaryService extends BaseService {
           `https://en.wiktionary.org/w/api.php?action=expandtemplates&title=${encodeURIComponent(title)}` +
           `&text=${encodeURIComponent(template)}&prop=wikitext&format=json&origin=*`;
         try {
-          const response = await this.withTimeout(
-            withBudget(
-              this.request<{ expandtemplates?: { wikitext?: string }; error?: { code?: string } }>(url, {
-                headers: { 'User-Agent': DictionaryService.WIKIMEDIA_USER_AGENT },
-              }),
-              2000,
-              WIKTIONARY,
-              1,
-              'wiki.expandPron',
-            ),
-            2500,
-            null,
+          const response = await withBudget(
+            this.request<{ expandtemplates?: { wikitext?: string }; error?: { code?: string } }>(url, {
+              headers: { 'User-Agent': DictionaryService.WIKIMEDIA_USER_AGENT },
+            }),
+            2000,
+            WIKTIONARY,
+            1,
+            'wiki.expandPron',
           );
+          if (response?.error) return [];
           const expanded = response?.expandtemplates?.wikitext || '';
           return expanded ? extractIpaFromExpandedWikitext(expanded) : [];
-        } catch {
-          return [];
+        } catch (error) {
+          if (error instanceof DictionaryError && (error.code === 'HTTP_404' || error.code === 'HTTP_400')) {
+            return [];
+          }
+          throw error;
         }
       },
       (data) => Array.isArray(data) && data.length > 0,
     );
-    return Array.isArray(wrapped.data) ? wrapped.data : [];
+    return { prons: Array.isArray(wrapped.data) ? wrapped.data : [], failed: wrapped.status === 'fail' };
   }
 
   private static readonly NATIVE_WIKTIONARY_SUBDOMAINS = new Set([
@@ -4181,9 +4196,12 @@ export class DictionaryService extends BaseService {
     'ko', 'ar', 'tr', 'vi', 'fi', 'no', 'cs', 'el', 'he', 'hu', 'ro', 'uk', 'id', 'ca',
   ]);
 
-  private async fetchNativeWiktionaryPron(title: string, langCode: string): Promise<Pronunciation[]> {
+  private async fetchNativeWiktionaryPron(
+    title: string,
+    langCode: string,
+  ): Promise<{ prons: Pronunciation[]; failed: boolean }> {
     const code = String(langCode || '').toLowerCase().split(/[-_]/)[0];
-    if (!DictionaryService.NATIVE_WIKTIONARY_SUBDOMAINS.has(code)) return [];
+    if (!DictionaryService.NATIVE_WIKTIONARY_SUBDOMAINS.has(code)) return { prons: [], failed: false };
     const key = `${title}@${code}`;
     const wrapped = await this.cachedSource(
       'nativeWiktionaryPron',
@@ -4191,29 +4209,28 @@ export class DictionaryService extends BaseService {
       async () => {
         const url = `https://${code}.wiktionary.org/w/api.php?action=parse&page=${encodeURIComponent(title)}&prop=wikitext&format=json&origin=*`;
         try {
-          const response = await this.withTimeout(
-            withBudget(
-              this.request<{ parse?: { wikitext?: { '*': string } }; error?: { code?: string } }>(url, {
-                headers: { 'User-Agent': DictionaryService.WIKIMEDIA_USER_AGENT },
-              }),
-              2000,
-              WIKTIONARY,
-              1,
-              `wiki.${code}.pron`,
-            ),
-            2500,
-            null,
+          const response = await withBudget(
+            this.request<{ parse?: { wikitext?: { '*': string } }; error?: { code?: string } }>(url, {
+              headers: { 'User-Agent': DictionaryService.WIKIMEDIA_USER_AGENT },
+            }),
+            2000,
+            WIKTIONARY,
+            1,
+            `wiki.${code}.pron`,
           );
-          if (!response || response.error) return [];
-          const wt = response.parse?.wikitext?.['*'] || '';
+          if (response?.error) return [];
+          const wt = response?.parse?.wikitext?.['*'] || '';
           return wt ? extractNativeEditionIpa(wt, code) : [];
-        } catch {
-          return [];
+        } catch (error) {
+          if (error instanceof DictionaryError && (error.code === 'HTTP_404' || error.code === 'HTTP_400')) {
+            return [];
+          }
+          throw error;
         }
       },
       (data) => Array.isArray(data) && data.length > 0,
     );
-    return Array.isArray(wrapped.data) ? wrapped.data : [];
+    return { prons: Array.isArray(wrapped.data) ? wrapped.data : [], failed: wrapped.status === 'fail' };
   }
 
   private async fetchWiktionaryIpaPage(word: string): Promise<Pronunciation[]> {

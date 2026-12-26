@@ -258,18 +258,24 @@ function resolvePartialPronunciations(list: Pronunciation[]): Pronunciation[] {
   return out;
 }
 
-export function cleanIpa(raw?: string): string {
+export function cleanIpa(raw?: string, trusted = false): string {
   if (!raw) return '';
   let s = String(raw).normalize('NFC').trim();
   // Wiktionary inline modifiers: `/ˈsʌnɪt/<q:obsolete><ref:{{R:…}}>` keeps only the IPA.
   s = s.replace(/<[\s\S]*$/, '').replace(/\{\{[\s\S]*$/, '').trim();
   s = s.replace(/\\/g, '/');
+  const delimited = (s.startsWith('/') && s.endsWith('/')) || (s.startsWith('[') && s.endsWith(']'));
   s = s.replace(/^[/[\s]+/, '').replace(/[/\]\s]+$/, '');
   s = s.replace(/\s+/g, ' ').trim();
   if (s.length < 2) return '';
   // Usage notes sometimes land in IPA slots ("This word is often pronounced …").
   if (s.length > 48 || /[=☞<>{}|]/.test(s) || s.split(' ').length > 4) return '';
-  if (!IPA_LETTER.test(s) && !/[ˈˌ]/.test(s)) return '';
+  if (!IPA_LETTER.test(s) && !/[ˈˌ]/.test(s)) {
+    // Plain-Latin monosyllables (French /plas/, /tabl/, /lyn/, /bo/, Spanish /sol/, /pan/) carry
+    // no stress marks or special IPA letters; accept them when explicitly delimited or from an IPA template.
+    if ((delimited || trusted) && /^[a-z]{2,16}$/.test(s)) return s;
+    return '';
+  }
   return s;
 }
 
@@ -691,6 +697,37 @@ export function extractIpaFromExpandedWikitext(expanded: string): Pronunciation[
   return chosen.slice(0, 3);
 }
 
+const NATIVE_EDITION_HEADING_RE: Record<string, RegExp> = {
+  fr: /^==\s*\{\{\s*langue\s*\|\s*fr\s*\}\}\s*==\s*$/im,
+  de: /^==\s*[^\n]*\{\{\s*Sprache\s*\|\s*Deutsch\s*\}\}[^\n]*==\s*$/im,
+  it: /^==\s*\{\{\s*-it-\s*\}\}\s*==\s*$/im,
+  es: /^==\s*\{\{\s*lengua\s*\|\s*es\s*\}\}\s*==\s*$/im,
+  ru: /^=\s*\{\{\s*-ru-\s*\}\}\s*=\s*$/im,
+  pt: /^=\s*\{\{\s*-pt-\s*\}\}\s*=\s*$/im,
+  nl: /^==\s*\{\{\s*=nld=\s*\}\}\s*==\s*$/im,
+  pl: /^==\s*[^\n]*\{\{\s*język polski\s*\}\}[^\n]*==\s*$/im,
+};
+
+function sliceNativeEditionSection(wikitext: string, code: string): string | null {
+  const fromEnglish = sliceLanguageSection(wikitext, code);
+  if (fromEnglish) return fromEnglish;
+  const re = NATIVE_EDITION_HEADING_RE[code];
+  if (re) {
+    const m = re.exec(wikitext);
+    if (m) {
+      const after = wikitext.slice(m.index + m[0].length);
+      const sep = /^={1,2}\s*[^=\n]+\s*={1,2}\s*$/m;
+      const next = sep.exec(after);
+      return next ? after.slice(0, next.index) : after;
+    }
+  }
+  // If the page explicitly marks top-level language sections and none matched `code`,
+  // never fall back to scanning an unrelated language section (e.g. `== {{langue|en}} ==`).
+  if (/^==\s*\{\{\s*(?:langue|lengua|-?[a-z]{2,3}-?)\b/im.test(wikitext)) return null;
+  if (/^==\s*[^\n]*\{\{\s*Sprache\s*\|/im.test(wikitext)) return null;
+  return wikitext.slice(0, 6000);
+}
+
 /**
  * Extract IPA and audio recordings from native Wiktionary edition wikitext
  * (e.g. `fr.wiktionary.org` `{{pron|bi.paʁ.ti.zɑ̃|fr}}`, `de.wiktionary.org` `{{Lautschrift|...}}`,
@@ -699,41 +736,52 @@ export function extractIpaFromExpandedWikitext(expanded: string): Pronunciation[
 export function extractNativeEditionIpa(wikitext: string, langCode: string): Pronunciation[] {
   if (!wikitext) return [];
   const code = String(langCode || '').toLowerCase().split(/[-_]/)[0];
-  const section = sliceLanguageSection(wikitext, code) || wikitext.slice(0, 6000);
+  const section = sliceNativeEditionSection(wikitext, code);
+  if (!section) return [];
   const out: Pronunciation[] = [];
   const seen = new Set<string>();
   const audioUrls: string[] = [];
-  const pushIpa = (raw?: string) => {
-    const ipa = cleanIpa(raw);
+  const pushIpa = (raw?: string, trusted = true) => {
+    const ipa = cleanIpa(raw, trusted);
     if (!ipa || isPartialIpa(ipa) || seen.has(ipa)) return;
     seen.add(ipa);
     out.push({ ipa, accent: 'other', source: 'Wiktionary' });
   };
-  // French Wiktionary: `{{pron|bi.paʁ.ti.zɑ̃|fr}}` and `{{écouter|...|audio=Fr-foo.ogg}}`
+  // French Wiktionary: `{{pron|bi.paʁ.ti.zɑ̃|fr}}` (require positional lang param to match `code`).
   for (const m of section.matchAll(/\{\{\s*pron\s*\|([^|}]+)(?:\|([^}]+))?\}\}/gi)) {
-    const rest = (m[2] || '').toLowerCase();
-    if (rest && !rest.split('|').some((p) => p.trim() === code || p.includes('='))) continue;
-    pushIpa(m[1]);
+    const positionalLang = (m[2] || '')
+      .split('|')
+      .map((p) => p.trim())
+      .find((p) => p && !p.includes('='));
+    if (positionalLang && positionalLang.toLowerCase() !== code) continue;
+    pushIpa(m[1], true);
   }
   // German Wiktionary: `{{Lautschrift|...}}`
   for (const m of section.matchAll(/\{\{\s*Lautschrift\s*\|([^|}]+)/gi)) {
-    pushIpa(m[1]);
+    pushIpa(m[1], true);
   }
   // Russian Wiktionary: `{{transcription|...}}`
   for (const m of section.matchAll(/\{\{\s*transcription(?:s)?\s*\|([^|}]+)/gi)) {
-    pushIpa(m[1]);
+    pushIpa(m[1], true);
   }
-  // Generic `{{IPA|...}}` on native editions (it/es/nl/pl/sv/da/etc.)
+  // Generic `{{IPA|...}}` on native editions (reject templates explicitly tagged for another language).
   for (const m of section.matchAll(/\{\{\s*IPA\s*\|([^}]+)\}\}/gi)) {
     const args = m[1].split('|').map((x) => x.trim()).filter(Boolean);
+    const explicitLang = args.find((a) => /^[a-z]{2,3}$/i.test(a) && !a.startsWith('/') && !a.startsWith('['));
+    if (explicitLang && explicitLang.toLowerCase() !== code) continue;
     for (const arg of args) {
       if (arg.toLowerCase() === code || arg.includes('=')) continue;
-      if (arg.startsWith('/') || arg.startsWith('[') || IPA_LETTER.test(arg)) pushIpa(arg);
+      if (arg.startsWith('/') || arg.startsWith('[') || IPA_LETTER.test(arg)) pushIpa(arg, true);
     }
   }
-  // Audio templates (`{{audio|...}}`, `{{écouter|...|audio=...}}`, `{{Hörbeispiele|...}}`)
+  // Audio templates (`{{audio|...}}`, `{{écouter|...|audio=...}}`) — skip templates tagged for another language.
   for (const m of section.matchAll(/\{\{\s*(?:audio(?:-IPA)?|écouter)\s*\|([^}]+)\}\}/gi)) {
     const raw = m[1];
+    const parts = raw.split('|').map((s) => s.trim()).filter(Boolean);
+    const langNamed = parts.find((p) => /^lang\s*=/i.test(p))?.split('=').slice(1).join('=').trim().toLowerCase();
+    if (langNamed && langNamed !== code) continue;
+    const firstLang = parts[0] && /^[a-z]{2,3}$/i.test(parts[0]) ? parts[0].toLowerCase() : '';
+    if (firstLang && firstLang !== code) continue;
     const named = raw.match(/\baudio\s*=\s*([^|}\n]+?\.(?:ogg|oga|mp3|wav|flac|opus|webm))/i);
     if (named) {
       const u = commonsFileUrl(named[1]);

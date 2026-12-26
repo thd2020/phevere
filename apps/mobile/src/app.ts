@@ -2912,7 +2912,7 @@ const lemmaVoice = () => singleVoice({
     );
   },
   playRecording: (url, alive) => (alive() ? playClip(url, prefs) : Promise.resolve()),
-  speak: (lemma, alive) => (alive() ? speakText(lemma, prefs, lemmaSpeechLang || undefined) : Promise.resolve()),
+  speak: (lemma, alive) => (alive() ? speakText(lemma, prefs, lemmaSpeechLang || undefined, alive) : Promise.resolve()),
   stop: stopAudio,
 });
 
@@ -3526,11 +3526,12 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
       }));
       return;
     }
-    case 'speak-text':
+    case 'speak-text': {
       if (soundOff()) return;
-      cancelMobileAudio();
-      await pulseSpeak(target, speakText(target.dataset.text || '', prefs, target.dataset.lang));
+      const press = cancelMobileAudio();
+      await pulseSpeak(target, speakText(target.dataset.text || '', prefs, target.dataset.lang, () => press === speakPress));
       return;
+    }
     case 'swap': {
       const shown = result;
       const detected = shown?.detectedLanguage && shown.detectedLanguage !== 'auto' ? shown.detectedLanguage : '';

@@ -4181,18 +4181,35 @@ const sayLemma = singleVoice({
   playRecording: (src, alive) => (alive() ? playLemmaSrc(src, true) : Promise.resolve()),
   speak: async (lemma, alive) => {
     const api = window.electronAPI as any;
-    const rawLang = (lemmaLang || '').toLowerCase();
-    const isCjk = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(lemma);
-    const lang = rawLang || (isCjk ? (/[\u3040-\u30ff]/.test(lemma) ? 'ja' : /[\uac00-\ud7af]/.test(lemma) ? 'ko' : 'zh-CN') : 'en');
+    const rawHint = (lemmaLang || '').toLowerCase().trim();
+    const hint = rawHint === 'auto' ? '' : rawHint;
+    const kana = /[\u3040-\u30ff]/.test(lemma);
+    const hangul = /[\uac00-\ud7af]/.test(lemma);
+    const han = /[\u3400-\u9fff]/.test(lemma);
+    const lang = kana
+      ? 'ja'
+      : hangul
+        ? 'ko'
+        : han
+          ? hint.startsWith('ja')
+            ? 'ja'
+            : hint.startsWith('zh')
+              ? hint
+              : 'zh-CN'
+          : hint || 'en';
     // Non-English words (including Chinese, French, Japanese, German, etc.) use online Google TTS
     // via main-process HTTP or an installed OS voice first, ahead of Kokoro v1.0 Chinese / eSpeak.
-    if (!/^en(?:$|[-_])/i.test(lang) && (await speakInWindow(lemma, lang, alive))) return;
+    let triedWindow = false;
+    if (!/^en(?:$|[-_])/i.test(lang)) {
+      triedWindow = true;
+      if (await speakInWindow(lemma, lang, alive)) return;
+    }
     if (!alive()) return;
     const speech = await api?.synthesizeSpeech?.({ text: lemma, lang });
     // A newer press (or the next question) came while the voice was being made: it stays silent.
     if (!alive()) return;
     if (speech?.ok && speech.dataUrl) await playLemmaSrc(speech.dataUrl, false);
-    else if (!speech?.cancelled && !(await speakInWindow(lemma, lang, alive)) && alive()) showNotification(t('desktop.audio.playFailed'), 'error');
+    else if (!speech?.cancelled && (triedWindow || !(await speakInWindow(lemma, lang, alive))) && alive()) showNotification(t('desktop.audio.playFailed'), 'error');
   },
   stop: () => {
     try {

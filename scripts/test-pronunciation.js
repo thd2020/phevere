@@ -224,6 +224,22 @@ From Old English.
     ['bi.paʁ.ti.zɑ̃'],
     'French Wiktionary {{pron}} extracted',
   );
+  // Plain-Latin monosyllables (French /plas/, /tabl/, Spanish /sol/) pass cleanIpa when delimited or from IPA templates.
+  assert.deepStrictEqual(
+    extractIpaFromWikitext('==French==\n===Pronunciation===\n* {{IPA|fr|/plas/|/tabl/}}', 'fr', 'French').map((p) => p.ipa),
+    ['plas', 'tabl'],
+    'plain-Latin French monosyllable IPAs are kept',
+  );
+  assert.deepStrictEqual(
+    extractNativeEditionIpa("== {{langue|en}} ==\n'''place''' {{pron|pleɪs|en|nocat=1}}", 'fr'),
+    [],
+    'native Wiktionary page with only an English section never leaks onto French',
+  );
+  assert.deepStrictEqual(
+    extractNativeEditionIpa("== {{langue|fr}} ==\n{{pron|pleɪs|en|nocat=1}}\n{{pron|plas|fr}}", 'fr').map((p) => p.ipa),
+    ['plas'],
+    '{{pron}} with a mismatched positional language and named param is rejected',
+  );
 }
 
 // Smart host priority ordering, accent-specific lookup, pure-JS MD5 Commons direct URL resolution, and capped recording wait.

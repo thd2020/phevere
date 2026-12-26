@@ -26,7 +26,7 @@ final class OfflineSpeech {
 
   OfflineSpeech(Context context) { this.context = context; }
 
-  private static String baseLang(String lang, String text, boolean phonemes) {
+  static String baseLang(String lang, String text, boolean phonemes) {
     if (!phonemes && text != null) {
       if (text.codePoints().anyMatch(c -> (c >= 0x3040 && c <= 0x30ff))) return "ja";
       if (text.codePoints().anyMatch(c -> (c >= 0xac00 && c <= 0xd7af))) return "ko";

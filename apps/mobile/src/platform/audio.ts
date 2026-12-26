@@ -283,7 +283,7 @@ export async function speakIpa(
     return;
   }
   // Browser preview: speechSynthesis cannot read IPA, so say the headword in that accent.
-  await speakText(word || '', prefs, lang);
+  await speakText(word || '', prefs, lang, alive);
 }
 
 export function stopAudio(): void {

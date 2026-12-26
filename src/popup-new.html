@@ -3442,7 +3442,7 @@ function startAutoCloseTimeout() {
         }
 
         document.addEventListener('visibilitychange', function () {
-          if (document.hidden) stopLongSpeech();
+          if (document.hidden) cancelPopupVoice();
         });
 
         function playRecordedDataUrl(url, onFail, gen) {

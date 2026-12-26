@@ -156,6 +156,7 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
   private var playerEnd: NSObjectProtocol?
   private var playerFail: NSObjectProtocol?
   private var playerStatusObs: NSKeyValueObservation?
+  private var playerTimeout: DispatchWorkItem?
   private var pendingSpeakId: String?
   private var pendingClose: (() -> Void)?
   private var pendingCloseWork: DispatchWorkItem?
@@ -643,6 +644,14 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
       self.failSpeak(err)
     }
     playerStatusObs = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+      if observed.status == .readyToPlay {
+        DispatchQueue.main.async {
+          guard let self = self, self.player === current else { return }
+          self.playerTimeout?.cancel()
+          self.playerTimeout = nil
+        }
+        return
+      }
       guard observed.status == .failed else { return }
       let msg = observed.error?.localizedDescription ?? "Could not play audio"
       DispatchQueue.main.async {
@@ -650,6 +659,15 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
         self.stopPlayback()
         self.failSpeak(msg)
       }
+    }
+    if !url.isFileURL {
+      let timeout = DispatchWorkItem { [weak self] in
+        guard let self = self, self.player === current else { return }
+        self.stopPlayback()
+        self.failSpeak("Audio playback timed out")
+      }
+      playerTimeout = timeout
+      DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: timeout)
     }
     current.volume = volume
     current.play()
@@ -957,6 +975,8 @@ final class PhevereViewController: UIViewController, WKScriptMessageHandler, WKU
   }
 
   private func stopPlayback() {
+    playerTimeout?.cancel()
+    playerTimeout = nil
     playerStatusObs?.invalidate()
     playerStatusObs = nil
     if let obs = playerEnd {
