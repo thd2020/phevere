@@ -336,13 +336,120 @@ export function parseFreeDictionaryPhonetics(data: {
   return out;
 }
 
-function isEnglishIpaTemplate(args: string[]): boolean {
-  if (args.some((a) => a === 'en' || /^lang\s*=\s*en$/i.test(a))) return true;
-  // `{{IPA|/foo/}}` inside ==English== with no lang is usually English.
+const WIKI_LANG_NAMES: Record<string, string[]> = {
+  en: ['English'],
+  fr: ['French'],
+  it: ['Italian'],
+  de: ['German'],
+  es: ['Spanish'],
+  pt: ['Portuguese'],
+  ru: ['Russian'],
+  ja: ['Japanese'],
+  zh: ['Chinese', 'Mandarin'],
+  ko: ['Korean'],
+  nl: ['Dutch'],
+  sv: ['Swedish'],
+  da: ['Danish'],
+  nb: ['Norwegian Bokmål', 'Norwegian'],
+  nn: ['Norwegian Nynorsk', 'Norwegian'],
+  no: ['Norwegian', 'Norwegian Bokmål'],
+  fi: ['Finnish'],
+  pl: ['Polish'],
+  cs: ['Czech'],
+  hu: ['Hungarian'],
+  el: ['Greek'],
+  tr: ['Turkish'],
+  ar: ['Arabic'],
+  he: ['Hebrew'],
+  fa: ['Persian'],
+  hi: ['Hindi'],
+  th: ['Thai'],
+  vi: ['Vietnamese'],
+  id: ['Indonesian'],
+  ms: ['Malay'],
+  ca: ['Catalan'],
+  ro: ['Romanian'],
+  uk: ['Ukrainian'],
+  bg: ['Bulgarian'],
+  hr: ['Serbo-Croatian', 'Croatian'],
+  sr: ['Serbo-Croatian', 'Serbian'],
+  sh: ['Serbo-Croatian'],
+  sl: ['Slovene', 'Slovenian'],
+  sk: ['Slovak'],
+  la: ['Latin'],
+  eo: ['Esperanto'],
+  mt: ['Maltese'],
+  sw: ['Swahili'],
+  ga: ['Irish'],
+  cy: ['Welsh'],
+  gl: ['Galician'],
+  tl: ['Tagalog'],
+  af: ['Afrikaans'],
+  is: ['Icelandic'],
+  et: ['Estonian'],
+  lv: ['Latvian'],
+  lt: ['Lithuanian'],
+  sq: ['Albanian'],
+};
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function sliceLanguageSection(wikitext: string, langCode: string, langName?: string): string | null {
+  if (!wikitext) return null;
+  const code = String(langCode || 'en').toLowerCase().split(/[-_]/)[0];
+  const candidates: string[] = [];
+  if (langName && langName.trim()) candidates.push(langName.trim());
+  for (const n of WIKI_LANG_NAMES[code] || []) {
+    if (!candidates.some((c) => c.toLowerCase() === n.toLowerCase())) candidates.push(n);
+  }
+  const hasTopLevelLang = /^==\s*[^=\n]+\s*==\s*$/m.test(wikitext);
+  for (const name of candidates) {
+    const m = new RegExp(`^==\\s*${escapeRegExp(name)}\\s*==\\s*$`, 'mi').exec(wikitext);
+    if (m) {
+      const after = wikitext.slice(m.index + m[0].length);
+      const nextLang = after.search(/^==\s*[^=\n]+\s*==\s*$/m);
+      return nextLang >= 0 ? after.slice(0, nextLang) : after;
+    }
+  }
+  // French Wiktionary uses `== {{langue|fr}} ==` headings.
+  const frHeading = new RegExp(`^==\\s*\\{\\{\\s*langue\\s*\\|\\s*${escapeRegExp(code)}\\s*\\}\\}\\s*==\\s*$`, 'mi').exec(wikitext);
+  if (frHeading) {
+    const after = wikitext.slice(frHeading.index + frHeading[0].length);
+    const nextLang = after.search(/^==\s*[^=\n]+\s*==\s*$/m);
+    return nextLang >= 0 ? after.slice(0, nextLang) : after;
+  }
+  // Pre-sliced English snippets (e.g. morpheme.ts) have no `==...==` wrapper; non-English pages
+  // with `==...==` sections must not bleed another language's pronunciation.
+  if (!hasTopLevelLang) return wikitext;
+  return code === 'en' ? wikitext : null;
+}
+
+function extractPronBlocks(section: string): string[] {
+  const pronBlocks: string[] = [];
+  const pronRe = /^(={3,4})\s*Pronunciation(?:\s+\d+)?\s*\1\s*$/gim;
+  let pm: RegExpExecArray | null;
+  while ((pm = pronRe.exec(section))) {
+    const level = pm[1].length;
+    const bodyStart = pm.index + pm[0].length;
+    const rest = section.slice(bodyStart);
+    const nextHeading = new RegExp(`^={2,${level}}[^=\\n]`, 'm').exec(rest);
+    pronBlocks.push(nextHeading ? rest.slice(0, nextHeading.index) : rest);
+  }
+  return pronBlocks;
+}
+
+function isLangIpaTemplate(args: string[], langCode: string): boolean {
+  const code = String(langCode || 'en').toLowerCase().split(/[-_]/)[0];
+  if (args.some((a) => a.toLowerCase() === code || new RegExp(`^lang\\s*=\\s*${escapeRegExp(code)}$`, 'i').test(a))) {
+    return true;
+  }
+  // `{{IPA|/foo/}}` inside a language section with no explicit lang code belongs to that section.
   return args.length > 0 && (args[0].startsWith('/') || args[0].startsWith('['));
 }
 
-function commonsFileUrl(fileName: string): string {
+export function commonsFileUrl(fileName: string): string {
   const f = String(fileName || '')
     .replace(/^File:/i, '')
     .trim()
@@ -351,16 +458,18 @@ function commonsFileUrl(fileName: string): string {
   return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(f)}`;
 }
 
-function parseWikiAudioTemplate(argsRaw: string): { url: string; accents: AccentTag[] } | null {
+function parseWikiAudioTemplate(argsRaw: string, isEnglish = true): { url: string; accents: AccentTag[] } | null {
   const args = String(argsRaw || '')
     .split('|')
     .map((s) => s.trim())
     .filter(Boolean);
   let file = '';
   let hint = '';
-  for (const arg of args) {
-    if (/^(en|lang\s*=\s*en)$/i.test(arg)) continue;
-    if (/^(a|aa|q|qq|text|ipa|lang)\s*=/i.test(arg)) {
+  for (let idx = 0; idx < args.length; idx++) {
+    const arg = args[idx];
+    if (idx === 0 && /^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$/i.test(arg)) continue;
+    if (/^lang\s*=/i.test(arg)) continue;
+    if (/^(a|aa|q|qq|text|ipa)\s*=/i.test(arg)) {
       hint += ` ${arg.split('=').slice(1).join('=')}`;
       continue;
     }
@@ -373,6 +482,7 @@ function parseWikiAudioTemplate(argsRaw: string): { url: string; accents: Accent
   if (!file) return null;
   const url = commonsFileUrl(file);
   if (!url) return null;
+  if (!isEnglish) return { url, accents: ['other'] };
   const fromName = file.replace(/[-_./]/g, ' ');
   let accents = accentsFromHint(`${hint} ${fromName}`);
   if (accents.length === 1 && accents[0] === 'other') {
@@ -381,76 +491,83 @@ function parseWikiAudioTemplate(argsRaw: string): { url: string; accents: Accent
   return { url, accents };
 }
 
-/** Pull {{IPA|en|/…/|a=GA}} (and nearby {{a|RP}}) from English Pronunciation. */
-export function extractIpaFromWikitext(wikitext: string): Pronunciation[] {
+/** Pull {{IPA|…}} and {{audio|…}} from a language's Wiktionary Pronunciation section (defaults to English). */
+export function extractIpaFromWikitext(wikitext: string, langCode = 'en', langName?: string): Pronunciation[] {
   if (!wikitext) return [];
-  const startMatch = /^==\s*English\s*==\s*$/m.exec(wikitext);
-  let english = wikitext;
-  if (startMatch) {
-    const after = wikitext.slice(startMatch.index + startMatch[0].length);
-    const nextLang = after.search(/^==\s*[^=\n]+\s*==\s*$/m);
-    english = nextLang >= 0 ? after.slice(0, nextLang) : after;
-  }
-  const pronBlocks: string[] = [];
-  const pronRe = /^(={3,4})\s*Pronunciation(?:\s+\d+)?\s*\1\s*$/gim;
-  let pm: RegExpExecArray | null;
-  while ((pm = pronRe.exec(english))) {
-    const level = pm[1].length;
-    const bodyStart = pm.index + pm[0].length;
-    const rest = english.slice(bodyStart);
-    const nextHeading = new RegExp(`^={2,${level}}[^=\\n]`, 'm').exec(rest);
-    pronBlocks.push(nextHeading ? rest.slice(0, nextHeading.index) : rest);
-  }
-  const block = pronBlocks.length ? pronBlocks.join('\n') : english.slice(0, 4000);
+  const code = String(langCode || 'en').toLowerCase().split(/[-_]/)[0];
+  const isEnglish = code === 'en';
+  const section = sliceLanguageSection(wikitext, code, langName);
+  if (!section) return [];
+  const pronBlocks = extractPronBlocks(section);
+  const block = pronBlocks.length ? pronBlocks.join('\n') : section.slice(0, 4000);
   const lines = block.split('\n');
   const out: Pronunciation[] = [];
+  const narrowOut: Pronunciation[] = [];
   const seen = new Set<string>();
+  const narrowSeen = new Set<string>();
 
   const audioByAccent = new Map<AccentTag, string>();
+  const recordAudio = (url: string, accents: AccentTag[]) => {
+    if (!url) return;
+    for (const accent of accents) {
+      if (!audioByAccent.has(accent)) audioByAccent.set(accent, url);
+    }
+  };
   let lineAccents: AccentTag[] = ['other'];
   for (const line of lines) {
     // {{a|UK}} labels only the bullet it sits on; nested "**" lines inherit it.
     if (!/^\s*\*\*/.test(line)) lineAccents = ['other'];
-    const aLabel = line.match(/\{\{\s*a\s*\|([^}]+)\}\}/i);
-    if (aLabel) lineAccents = accentsFromHint(aLabel[1]);
-
-    const audioHint = line.match(/\{\{\s*audio\s*\|[^}]*\b(a|accent)\s*=\s*([^|}]+)/i);
-    if (audioHint) lineAccents = accentsFromHint(audioHint[2]);
+    if (isEnglish) {
+      const aLabel = line.match(/\{\{\s*a\s*\|([^}]+)\}\}/i);
+      if (aLabel) lineAccents = accentsFromHint(aLabel[1]);
+      const audioHint = line.match(/\{\{\s*audio\s*\|[^}]*\b(a|accent)\s*=\s*([^|}]+)/i);
+      if (audioHint) lineAccents = accentsFromHint(audioHint[2]);
+    }
 
     const audioRe = /\{\{\s*audio(?:-IPA)?\s*\|([^}]+)\}\}/gi;
     let am: RegExpExecArray | null;
     while ((am = audioRe.exec(line))) {
-      const parsed = parseWikiAudioTemplate(am[1]);
-      if (!parsed) continue;
-      for (const accent of parsed.accents) {
-        if (!audioByAccent.has(accent)) audioByAccent.set(accent, parsed.url);
+      const parsed = parseWikiAudioTemplate(am[1], isEnglish);
+      if (parsed) recordAudio(parsed.url, parsed.accents);
+    }
+    // Inline `<audio:FILE.wav>` inside {{es-pr|...}} / {{it-pr|...}} and {{zh-pron|ma=FILE.ogg}}.
+    if (!isEnglish) {
+      const inlineAudioRe = /<audio:([^><|]+?\.(?:ogg|oga|mp3|wav|flac|opus|webm))/gi;
+      let iam: RegExpExecArray | null;
+      while ((iam = inlineAudioRe.exec(line))) {
+        recordAudio(commonsFileUrl(iam[1]), ['other']);
       }
+      const zhAudio = line.match(/\|\s*ma\s*=\s*([^|}\n]+?\.(?:ogg|oga|mp3|wav|flac|opus|webm))/i);
+      if (zhAudio) recordAudio(commonsFileUrl(zhAudio[1]), ['other']);
     }
 
     const re = /\{\{\s*IPA\s*\|([^}]+)\}\}/gi;
     let m: RegExpExecArray | null;
     while ((m = re.exec(line))) {
       const args = m[1].split('|').map((x) => x.trim()).filter(Boolean);
-      if (!isEnglishIpaTemplate(args)) continue;
-      let accents = lineAccents;
-      const ipas: string[] = [];
-      for (const arg of args) {
-        if (arg === 'en') continue;
-        if (/^(a|qual|lang|audio)\s*=/i.test(arg)) {
+      if (!isLangIpaTemplate(args, code)) continue;
+      let accents: AccentTag[] = isEnglish ? lineAccents : ['other'];
+      const ipas: Array<{ raw: string; narrow: boolean }> = [];
+      for (let idx = 0; idx < args.length; idx++) {
+        const arg = args[idx];
+        if (arg.toLowerCase() === code) continue;
+        if (/^(a|aa|qual|lang|audio)\s*=/i.test(arg)) {
+          if (!isEnglish || /^lang\s*=/i.test(arg)) continue;
           const v = arg.split('=').slice(1).join('=');
-          if (/^lang\s*=/i.test(arg)) continue;
           const tagged = accentsFromHint(v);
           if (!(tagged.length === 1 && tagged[0] === 'other')) accents = tagged;
         } else if (arg.includes('=')) {
           continue; // other named params (passage=, ref=, nocount=…) are prose, not IPA
         } else if (arg.startsWith('[')) {
-          continue; // narrow phonetic; users want phonemic /…/
+          // English wants phonemic /…/; non-English sections (e.g. Danish [ˈsufi], Russian [prʲiˈvʲet])
+          // often only provide narrow […] transcriptions, so keep them as a fallback when no /…/ exists.
+          if (!isEnglish) ipas.push({ raw: arg, narrow: true });
         } else if (arg.startsWith('/') || IPA_LETTER.test(arg)) {
-          ipas.push(arg);
+          ipas.push({ raw: arg, narrow: false });
         }
       }
       let lastFull = '';
-      for (const raw of ipas) {
+      for (const { raw, narrow } of ipas) {
         let ipa = cleanIpa(raw);
         if (!ipa) continue;
         if (isPartialIpa(ipa)) {
@@ -462,16 +579,28 @@ export function extractIpaFromWikitext(wikitext: string): Pronunciation[] {
         } else {
           lastFull = ipa;
         }
+        const target = narrow ? narrowOut : out;
+        const targetSeen = narrow ? narrowSeen : seen;
         for (const accent of accents) {
           const key = `${accent}:${ipa}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          out.push({ ipa, accent, source: 'Wiktionary' });
+          if (targetSeen.has(key)) continue;
+          targetSeen.add(key);
+          target.push({ ipa, accent, source: 'Wiktionary' });
         }
       }
     }
   }
-  for (const p of out) {
+  const ipasOut = out.length ? out : narrowOut;
+  // Non-English stubs sometimes cite their pronunciation inline in Etymology/Usage notes
+  // (e.g. Italian bipartisan: `(though commonly pronounced: /biˈpar.ti.zan/)`).
+  if (!isEnglish && !ipasOut.length) {
+    const inlineM = section.match(/\bpronounced(?:\s+as)?\s*:?\s*\/([^/\n]{2,40})\//i);
+    if (inlineM) {
+      const ipa = cleanIpa(inlineM[1]);
+      if (ipa) ipasOut.push({ ipa, accent: 'other', source: 'Wiktionary' });
+    }
+  }
+  for (const p of ipasOut) {
     if (p.audioUrl) continue;
     // Never stamp an unlabelled ('other') audio clip onto an explicit US or UK transcription
     // (e.g. a Southern England / Australian WAV would otherwise land on the US chip too).
@@ -482,10 +611,143 @@ export function extractIpaFromWikitext(wikitext: string): Pronunciation[] {
     if (u) p.audioUrl = u;
   }
   for (const [accent, url] of audioByAccent) {
-    if (out.some((p) => p.audioUrl === url)) continue;
-    out.push({ ipa: '', accent, source: 'Wiktionary', audioUrl: url });
+    if (ipasOut.some((p) => p.audioUrl === url)) continue;
+    ipasOut.push({ ipa: '', accent, source: 'Wiktionary', audioUrl: url });
   }
-  return out;
+  return ipasOut;
+}
+
+const AUTO_PRON_TEMPLATE_RE =
+  /\{\{\s*(?:fr-IPA|it-pr|it-IPA|es-pr|es-IPA|pt-IPA|ru-IPA|de-IPA|ca-IPA|pl-pr|pl-IPA|nl-IPA|sv-IPA|da-IPA|ja-pron|ko-IPA|zh-pron|bg-pr|uk-IPA|cs-IPA|el-IPA|la-IPA|fi-p|tl-pr|ceb-IPA|bcl-IPA|cbk-IPA|gl-pr|ro-pron|hu-IPA|tr-IPA|vi-IPA|ar-IPA|he-IPA|hi-IPA|th-pron|eo-IPA|sl-IPA|sh-IPA|hr-IPA|sr-IPA|sk-IPA|lt-IPA|lv-IPA|et-IPA|is-IPA|no-IPA|nb-IPA|nn-IPA|ga-IPA|cy-IPA|gd-IPA|mt-IPA|sw-IPA|id-IPA|ms-IPA)\b/i;
+
+/**
+ * Find the first auto-generating Wiktionary pronunciation template (`{{it-pr|sùfi}}`, `{{fr-IPA}}`,
+ * `{{es-pr}}`, `{{ru-IPA|приве́т}}`, `{{zh-pron|...}}`, etc.) in a non-English section so the caller
+ * can expand just that template via MediaWiki `action=expandtemplates`.
+ */
+export function extractPronTemplateFromWikitext(wikitext: string, langCode: string, langName?: string): string | null {
+  if (!wikitext) return null;
+  const section = sliceLanguageSection(wikitext, langCode, langName);
+  if (!section) return null;
+  const blocks = extractPronBlocks(section);
+  const scope = blocks.length ? blocks.join('\n') : section.slice(0, 3000);
+  const m = AUTO_PRON_TEMPLATE_RE.exec(scope);
+  if (!m) return null;
+  // Walk balanced `{{ ... }}` so nested templates/params stay intact.
+  let depth = 0;
+  let i = m.index;
+  while (i < scope.length - 1) {
+    if (scope[i] === '{' && scope[i + 1] === '{') {
+      depth += 1;
+      i += 2;
+      continue;
+    }
+    if (scope[i] === '}' && scope[i + 1] === '}') {
+      depth -= 1;
+      i += 2;
+      if (depth === 0) return scope.slice(m.index, i).trim();
+      continue;
+    }
+    i += 1;
+  }
+  return null;
+}
+
+/** Extract IPAs from the MediaWiki `action=expandtemplates` output of a pronunciation template. */
+export function extractIpaFromExpandedWikitext(expanded: string): Pronunciation[] {
+  if (!expanded) return [];
+  const phonemic: Pronunciation[] = [];
+  const narrow: Pronunciation[] = [];
+  const seen = new Set<string>();
+  const narrowSeen = new Set<string>();
+  for (const line of String(expanded).split(/\r?\n/)) {
+    // Skip Rhymes / Hyphenation / Homophones lines (`* Rhymes: -ufi`).
+    if (/^\s*\*+\s*(?:rhymes|hyphenation|syllabification|homophones?)\b/i.test(line)) continue;
+    const re = /<span\b[^>]*class="[^"]*\bIPA\b[^"]*"[^>]*>([\s\S]*?)<\/span>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(line))) {
+      const text = m[1]
+        .replace(/<[^>]+>/g, '')
+        .replace(/&nbsp;|&#160;|&#32;/g, ' ')
+        .replace(/&amp;/g, '&')
+        .trim();
+      if (!text) continue;
+      // A single span can occasionally hold comma-separated variants `/foo/, /-bar/`.
+      for (const piece of text.split(/\s*,\s*/)) {
+        const trimmed = piece.trim();
+        if (!trimmed) continue;
+        const isNarrow = trimmed.startsWith('[');
+        const ipa = cleanIpa(trimmed);
+        if (!ipa || isPartialIpa(ipa)) continue;
+        const target = isNarrow ? narrow : phonemic;
+        const targetSeen = isNarrow ? narrowSeen : seen;
+        if (targetSeen.has(ipa)) continue;
+        targetSeen.add(ipa);
+        target.push({ ipa, accent: 'other', source: 'Wiktionary' });
+      }
+    }
+  }
+  const chosen = phonemic.length ? phonemic : narrow;
+  return chosen.slice(0, 3);
+}
+
+/**
+ * Extract IPA and audio recordings from native Wiktionary edition wikitext
+ * (e.g. `fr.wiktionary.org` `{{pron|bi.paʁ.ti.zɑ̃|fr}}`, `de.wiktionary.org` `{{Lautschrift|...}}`,
+ * `it`/`es`/`ru` Wiktionary `{{IPA|...}}` / `{{transcription|...}}`).
+ */
+export function extractNativeEditionIpa(wikitext: string, langCode: string): Pronunciation[] {
+  if (!wikitext) return [];
+  const code = String(langCode || '').toLowerCase().split(/[-_]/)[0];
+  const section = sliceLanguageSection(wikitext, code) || wikitext.slice(0, 6000);
+  const out: Pronunciation[] = [];
+  const seen = new Set<string>();
+  const audioUrls: string[] = [];
+  const pushIpa = (raw?: string) => {
+    const ipa = cleanIpa(raw);
+    if (!ipa || isPartialIpa(ipa) || seen.has(ipa)) return;
+    seen.add(ipa);
+    out.push({ ipa, accent: 'other', source: 'Wiktionary' });
+  };
+  // French Wiktionary: `{{pron|bi.paʁ.ti.zɑ̃|fr}}` and `{{écouter|...|audio=Fr-foo.ogg}}`
+  for (const m of section.matchAll(/\{\{\s*pron\s*\|([^|}]+)(?:\|([^}]+))?\}\}/gi)) {
+    const rest = (m[2] || '').toLowerCase();
+    if (rest && !rest.split('|').some((p) => p.trim() === code || p.includes('='))) continue;
+    pushIpa(m[1]);
+  }
+  // German Wiktionary: `{{Lautschrift|...}}`
+  for (const m of section.matchAll(/\{\{\s*Lautschrift\s*\|([^|}]+)/gi)) {
+    pushIpa(m[1]);
+  }
+  // Russian Wiktionary: `{{transcription|...}}`
+  for (const m of section.matchAll(/\{\{\s*transcription(?:s)?\s*\|([^|}]+)/gi)) {
+    pushIpa(m[1]);
+  }
+  // Generic `{{IPA|...}}` on native editions (it/es/nl/pl/sv/da/etc.)
+  for (const m of section.matchAll(/\{\{\s*IPA\s*\|([^}]+)\}\}/gi)) {
+    const args = m[1].split('|').map((x) => x.trim()).filter(Boolean);
+    for (const arg of args) {
+      if (arg.toLowerCase() === code || arg.includes('=')) continue;
+      if (arg.startsWith('/') || arg.startsWith('[') || IPA_LETTER.test(arg)) pushIpa(arg);
+    }
+  }
+  // Audio templates (`{{audio|...}}`, `{{écouter|...|audio=...}}`, `{{Hörbeispiele|...}}`)
+  for (const m of section.matchAll(/\{\{\s*(?:audio(?:-IPA)?|écouter)\s*\|([^}]+)\}\}/gi)) {
+    const raw = m[1];
+    const named = raw.match(/\baudio\s*=\s*([^|}\n]+?\.(?:ogg|oga|mp3|wav|flac|opus|webm))/i);
+    if (named) {
+      const u = commonsFileUrl(named[1]);
+      if (u && !audioUrls.includes(u)) audioUrls.push(u);
+      continue;
+    }
+    const parsed = parseWikiAudioTemplate(raw, false);
+    if (parsed && !audioUrls.includes(parsed.url)) audioUrls.push(parsed.url);
+  }
+  if (audioUrls.length) {
+    if (out.length) out[0].audioUrl = audioUrls[0];
+    else out.push({ ipa: '', accent: 'other', source: 'Wiktionary', audioUrl: audioUrls[0] });
+  }
+  return out.slice(0, 3);
 }
 
 /**

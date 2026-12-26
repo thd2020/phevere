@@ -116,6 +116,9 @@ import {
   Pronunciation,
   parseFreeDictionaryPhonetics,
   extractIpaFromWikitext,
+  extractPronTemplateFromWikitext,
+  extractIpaFromExpandedWikitext,
+  extractNativeEditionIpa,
   mergePronunciations,
   tidyPronunciations,
   formatPronunciationLine,
@@ -2373,9 +2376,13 @@ export class DictionaryService extends BaseService {
             || !!(data.wordFamily && data.wordFamily.length),
           bucketWord,
           markMiss,
-          // Self-heal pre-fix cached entries for lowercase words that fell back to a foreign
-          // language without checking the capitalised Wiktionary page (e.g. "sufi" -> "Sufi").
+          // Self-heal pre-fix cached entries:
+          // 1) lowercase words that fell back to a foreign language without checking capitalised Wiktionary (`sufi` -> `Sufi`)
+          // 2) non-English entries cached before non-English IPA/audio extraction was added
           (data) => {
+            if (data.actualLanguage && data.actualLanguage !== 'en' && !data.pronChecked && !(data.pronunciations && data.pronunciations.some((p: Pronunciation) => p.ipa))) {
+              return false;
+            }
             if (isCapitalised(wikiWord) || !/^\p{Ll}/u.test(wikiWord)) return true;
             if (data.capChecked) return true;
             if (data.actualLanguage && data.actualLanguage !== 'en' && !(data.languages || []).some((l) => l.code === 'en')) {
@@ -2974,13 +2981,14 @@ export class DictionaryService extends BaseService {
       const uniqueSources = Array.from(new Set(sources.map((s) => (s || '').trim())));
       const surfaceForm = this.displayHeadword(this.typedForm(opts?.originalSelection || text)) || text;
       const headword = surfaceForm;
-      const fallbackIpa = pronunciations.some((p) => p.ipa)
-        ? undefined
-        : cmuIpa
-          ? [{ ipa: cmuIpa, accent: 'us' as const, source: 'CMUdict' }]
-          : datamuseIpa
-            ? [{ ipa: datamuseIpa, accent: 'us' as const, source: 'Datamuse' }]
-            : undefined;
+      const fallbackIpa =
+        entryCode !== 'en' || pronunciations.some((p) => p.ipa)
+          ? undefined
+          : cmuIpa
+            ? [{ ipa: cmuIpa, accent: 'us' as const, source: 'CMUdict' }]
+            : datamuseIpa
+              ? [{ ipa: datamuseIpa, accent: 'us' as const, source: 'Datamuse' }]
+              : undefined;
       const ipaList = tidyPronunciations(mergePronunciations(pronunciations, fallbackIpa), entryCode);
       const ipaLine = formatPronunciationLine(ipaList) || pronunciation;
       const wordFamily = rankFamilyByFrequency(mergeWordFamilyGroupsFor(
@@ -3643,6 +3651,7 @@ export class DictionaryService extends BaseService {
     languages?: EntryLanguage[];
     actualLanguage?: string;
     capChecked?: boolean;
+    pronChecked?: boolean;
     _noCache?: boolean;
     _wikitextPending?: boolean;
   }> {
@@ -3887,12 +3896,19 @@ export class DictionaryService extends BaseService {
           }
         }
 
-        const buildWithWikitext = (wtRes: { text: string; timedOut: boolean }, cloneDefs: boolean) => {
+        const shownLangName = String(langData[0]?.language || '').trim() || undefined;
+        const buildWithWikitext = (
+          wtRes: { text: string; timedOut: boolean },
+          cloneDefs: boolean,
+          extraProns?: Pronunciation[],
+          pronChecked?: boolean,
+        ) => {
           const wikitext = wtRes.text;
           const ety = etymology || (wikitext ? this.extractEtymologyFromWikitext(wikitext, shownKey) : undefined);
-          const wtIpa = shownKey === 'en' && wikitext ? extractIpaFromWikitext(wikitext) : [];
+          const wtIpa = wikitext ? extractIpaFromWikitext(wikitext, shownKey, shownLangName) : [];
           const pronunciations = mergePronunciations(
             wtIpa,
+            extraProns,
             pronunciation && !/US\s|UK\s/.test(pronunciation)
               ? [{ ipa: pronunciation, accent: 'other', source: 'Wiktionary' }]
               : undefined,
@@ -3939,9 +3955,22 @@ export class DictionaryService extends BaseService {
             languages,
             actualLanguage: shownKey,
             capChecked: true,
+            ...(pronChecked ? { pronChecked: true } : {}),
             // Avoid pinning a tagless result for 14 days when wikitext timed out or errored.
             ...(definitions.length > 0 && !wikitext && wtRes.timedOut ? { _noCache: true } : {}),
           };
+        };
+
+        const fetchExtraNonEnglishPron = async (wtRes: { text: string; timedOut: boolean }): Promise<Pronunciation[]> => {
+          if (shownKey === 'en' || !wtRes.text) return [];
+          const direct = extractIpaFromWikitext(wtRes.text, shownKey, shownLangName);
+          if (direct.some((p) => p.ipa)) return [];
+          const tpl = extractPronTemplateFromWikitext(wtRes.text, shownKey, shownLangName);
+          if (tpl) {
+            const expanded = await this.expandWiktionaryPronTemplate(wikiPageTitle, shownKey, tpl).catch(() => [] as Pronunciation[]);
+            if (expanded.some((p) => p.ipa)) return expanded;
+          }
+          return this.fetchNativeWiktionaryPron(wikiPageTitle, shownKey).catch(() => [] as Pronunciation[]);
         };
 
         const targetWtPromise = wikiPageTitle !== term ? fetchWikitext(wikiPageTitle) : wikiTextPromise;
@@ -3960,7 +3989,34 @@ export class DictionaryService extends BaseService {
           }),
         ]);
         if (settledWt) {
-          return buildWithWikitext(settledWt, false);
+          const direct = settledWt.text ? extractIpaFromWikitext(settledWt.text, shownKey, shownLangName) : [];
+          const needsNonEnExtra = shownKey !== 'en' && !direct.some((p) => p.ipa) && !!settledWt.text;
+          if (needsNonEnExtra) {
+            // Give fast template expansion / native Wiktionary check a short budget; if slower, paint now & enrich in background.
+            const extraPromise = fetchExtraNonEnglishPron(settledWt);
+            let extraTimer: ReturnType<typeof setTimeout> | undefined;
+            const settledExtra = await Promise.race([
+              extraPromise.then((r) => {
+                if (extraTimer) clearTimeout(extraTimer);
+                return r;
+              }),
+              new Promise<null>((resolve) => {
+                extraTimer = setTimeout(() => resolve(null), onWikitextEnriched ? 350 : 2500);
+              }),
+            ]);
+            if (settledExtra !== null) {
+              return buildWithWikitext(settledWt, false, settledExtra, true);
+            }
+            if (onWikitextEnriched) {
+              void extraPromise
+                .then((lateExtra) => {
+                  onWikitextEnriched(buildWithWikitext(settledWt, true, lateExtra, true));
+                })
+                .catch((): undefined => undefined);
+            }
+            return { ...buildWithWikitext(settledWt, false, undefined, false), _noCache: true };
+          }
+          return buildWithWikitext(settledWt, false, undefined, true);
         }
         const restProns: Pronunciation[] | undefined =
           pronunciation && !/US\s|UK\s/.test(pronunciation)
@@ -3968,17 +4024,22 @@ export class DictionaryService extends BaseService {
             : undefined;
         if (onWikitextEnriched) {
           void targetWtPromise
-            .then((lateWt) => {
-              onWikitextEnriched(lateWt.text ? buildWithWikitext(lateWt, true) : {
-                definitions,
-                pronunciation: formatPronunciationLine(restProns) || pronunciation,
-                pronunciations: restProns,
-                etymology,
-                languages,
-                actualLanguage: shownKey,
-                capChecked: true,
-                _noCache: true,
-              });
+            .then(async (lateWt) => {
+              if (!lateWt.text) {
+                onWikitextEnriched({
+                  definitions,
+                  pronunciation: formatPronunciationLine(restProns) || pronunciation,
+                  pronunciations: restProns,
+                  etymology,
+                  languages,
+                  actualLanguage: shownKey,
+                  capChecked: true,
+                  _noCache: true,
+                });
+                return;
+              }
+              const extra = await fetchExtraNonEnglishPron(lateWt);
+              onWikitextEnriched(buildWithWikitext(lateWt, true, extra, true));
             })
             .catch((): undefined => undefined);
         }
@@ -4078,6 +4139,80 @@ export class DictionaryService extends BaseService {
       (data) => data.length > 0,
     );
     return { text: wrapped.data || '', failed: wrapped.status === 'fail' };
+  }
+
+  private async expandWiktionaryPronTemplate(title: string, langCode: string, template: string): Promise<Pronunciation[]> {
+    const key = `${title}@${langCode}`;
+    const wrapped = await this.cachedSource(
+      'wiktionaryPronExpand',
+      key,
+      async () => {
+        const url =
+          `https://en.wiktionary.org/w/api.php?action=expandtemplates&title=${encodeURIComponent(title)}` +
+          `&text=${encodeURIComponent(template)}&prop=wikitext&format=json&origin=*`;
+        try {
+          const response = await this.withTimeout(
+            withBudget(
+              this.request<{ expandtemplates?: { wikitext?: string }; error?: { code?: string } }>(url, {
+                headers: { 'User-Agent': DictionaryService.WIKIMEDIA_USER_AGENT },
+              }),
+              2000,
+              WIKTIONARY,
+              1,
+              'wiki.expandPron',
+            ),
+            2500,
+            null,
+          );
+          const expanded = response?.expandtemplates?.wikitext || '';
+          return expanded ? extractIpaFromExpandedWikitext(expanded) : [];
+        } catch {
+          return [];
+        }
+      },
+      (data) => Array.isArray(data) && data.length > 0,
+    );
+    return Array.isArray(wrapped.data) ? wrapped.data : [];
+  }
+
+  private static readonly NATIVE_WIKTIONARY_SUBDOMAINS = new Set([
+    'fr', 'de', 'es', 'it', 'pt', 'ru', 'ja', 'zh', 'nl', 'sv', 'da', 'pl',
+    'ko', 'ar', 'tr', 'vi', 'fi', 'no', 'cs', 'el', 'he', 'hu', 'ro', 'uk', 'id', 'ca',
+  ]);
+
+  private async fetchNativeWiktionaryPron(title: string, langCode: string): Promise<Pronunciation[]> {
+    const code = String(langCode || '').toLowerCase().split(/[-_]/)[0];
+    if (!DictionaryService.NATIVE_WIKTIONARY_SUBDOMAINS.has(code)) return [];
+    const key = `${title}@${code}`;
+    const wrapped = await this.cachedSource(
+      'nativeWiktionaryPron',
+      key,
+      async () => {
+        const url = `https://${code}.wiktionary.org/w/api.php?action=parse&page=${encodeURIComponent(title)}&prop=wikitext&format=json&origin=*`;
+        try {
+          const response = await this.withTimeout(
+            withBudget(
+              this.request<{ parse?: { wikitext?: { '*': string } }; error?: { code?: string } }>(url, {
+                headers: { 'User-Agent': DictionaryService.WIKIMEDIA_USER_AGENT },
+              }),
+              2000,
+              WIKTIONARY,
+              1,
+              `wiki.${code}.pron`,
+            ),
+            2500,
+            null,
+          );
+          if (!response || response.error) return [];
+          const wt = response.parse?.wikitext?.['*'] || '';
+          return wt ? extractNativeEditionIpa(wt, code) : [];
+        } catch {
+          return [];
+        }
+      },
+      (data) => Array.isArray(data) && data.length > 0,
+    );
+    return Array.isArray(wrapped.data) ? wrapped.data : [];
   }
 
   private async fetchWiktionaryIpaPage(word: string): Promise<Pronunciation[]> {

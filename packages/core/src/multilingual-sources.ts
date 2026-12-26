@@ -11,7 +11,7 @@
 
 import { DictionaryError } from './base';
 import type { HttpClient } from './http';
-import type { Pronunciation } from './pronunciation';
+import { commonsFileUrl, normalizePronunciationAudioUrl, type Pronunciation } from './pronunciation';
 import { extractKaikkiHeadNotes, extractKaikkiSense, isGrammarLabel, isUmbrellaHeadingGloss } from './sense-notes';
 import { LANGUAGE_NAMES } from './source-languages';
 
@@ -375,6 +375,7 @@ export interface KaikkiOptions {
 export function parseKaikki(jsonl: string, opts: KaikkiOptions = {}): SourceSenses {
   const out = EMPTY();
   const ipas = new Set<string>();
+  const audioUrls = new Set<string>();
   const headGrammar: Record<string, string[]> = {};
   const langSeen = new Map<string, string>();
   for (const line of (jsonl || '').split(/\r?\n/)) {
@@ -448,11 +449,26 @@ export function parseKaikki(jsonl: string, opts: KaikkiOptions = {}): SourceSens
     for (const s of Array.isArray(entry?.sounds) ? entry.sounds : []) {
       const ipa = clean(s?.ipa);
       if (ipa && ipas.size < 3) ipas.add(ipa);
+      const url =
+        normalizePronunciationAudioUrl(s?.mp3_url) ||
+        normalizePronunciationAudioUrl(s?.ogg_url) ||
+        (typeof s?.audio === 'string' && s.audio.trim() ? commonsFileUrl(s.audio) : '');
+      if (url && audioUrls.size < 3) audioUrls.add(url);
     }
     if (out.definitions.length >= MAX_SENSES) break;
   }
-  if (ipas.size) {
-    out.pronunciations = Array.from(ipas).map((ipa) => ({ ipa, accent: 'other', source: opts.source || 'Kaikki' }));
+  if (ipas.size || audioUrls.size) {
+    const audioList = Array.from(audioUrls);
+    const prons: Pronunciation[] = Array.from(ipas).map((ipa, idx) => ({
+      ipa,
+      accent: 'other',
+      source: opts.source || 'Kaikki',
+      ...(idx === 0 && audioList[0] ? { audioUrl: audioList[0] } : {}),
+    }));
+    for (const url of audioList.slice(prons.length ? 1 : 0)) {
+      prons.push({ ipa: '', accent: 'other', source: opts.source || 'Kaikki', audioUrl: url });
+    }
+    out.pronunciations = prons;
   }
   if (Object.keys(headGrammar).length) out.headGrammar = headGrammar;
   if (langSeen.size) {

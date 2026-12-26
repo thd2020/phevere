@@ -189,6 +189,41 @@ From Old English.
   assert.strictEqual(econChips[0].prefix, '');
   assert.strictEqual(econChips[0].suffix, 'kəˈnɒmɪk');
   assert.deepStrictEqual(econChips[0].variants.map((v) => v.segment), ['ˌiː', 'ˌɛ']);
+
+  // Non-English IPA and audio extraction across Wiktionary sections, template expansion, and native editions.
+  const {
+    extractPronTemplateFromWikitext,
+    extractIpaFromExpandedWikitext,
+    extractNativeEditionIpa,
+  } = core('pronunciation.ts');
+  const sufiWt = [
+    '==Danish==', '===Pronunciation===', '* {{IPA|da|[ˈsufi]}}',
+    '==Italian==', '===Pronunciation===', '{{it-pr|sùfi}}',
+    '==Maltese==', '===Pronunciation===', '* {{IPA|mt|/ˈsuː.fɪ/}}', '* {{rhymes|mt|uːfɪ|s=2}}',
+    '==Swahili==', '===Pronunciation===', '* {{audio|sw|Sw-ke-sufi.flac|a=Kenya}}',
+  ].join('\n');
+  assert.deepStrictEqual(extractIpaFromWikitext(sufiWt, 'da', 'Danish').map((p) => p.ipa), ['ˈsufi'], 'Danish narrow IPA extracted');
+  assert.deepStrictEqual(extractIpaFromWikitext(sufiWt, 'mt', 'Maltese').map((p) => p.ipa), ['ˈsuː.fɪ'], 'Maltese IPA extracted');
+  const swProns = extractIpaFromWikitext(sufiWt, 'sw', 'Swahili');
+  assert.ok(swProns.some((p) => p.audioUrl && /Sw-ke-sufi\.flac/.test(p.audioUrl)), 'Swahili audio extracted');
+  assert.strictEqual(extractPronTemplateFromWikitext(sufiWt, 'it', 'Italian'), '{{it-pr|sùfi}}');
+  const itExpanded = extractIpaFromExpandedWikitext(
+    '*[[Wiktionary:IPA|IPA]]: <span class="IPA nowrap">/ˈsu.fi/</span>\n* Rhymes: <span class="IPA nowrap">-ufi</span>',
+  );
+  assert.deepStrictEqual(itExpanded.map((p) => p.ipa), ['ˈsu.fi'], 'Italian expanded template keeps IPA and skips Rhymes');
+
+  const bipartisanWt = [
+    '==English==', '===Pronunciation===', '* {{IPA|en|/ˌbaɪˈpɑː(ɹ).tɪ.zæn/|a=UK}}',
+    '==French==', '===Adjective===', '# bipartisan',
+    '==Italian==', '===Etymology===', '{{ubor|it|en|bipartisan}} (though commonly pronounced: /biˈpar.ti.zan/).',
+  ].join('\n');
+  assert.deepStrictEqual(extractIpaFromWikitext(bipartisanWt, 'fr', 'French'), [], 'French section never inherits English IPA');
+  assert.deepStrictEqual(extractIpaFromWikitext(bipartisanWt, 'it', 'Italian').map((p) => p.ipa), ['biˈpar.ti.zan'], 'Italian inline IPA extracted');
+  assert.deepStrictEqual(
+    extractNativeEditionIpa("== {{langue|fr}} ==\n'''bipartisan''' {{pron|bi.paʁ.ti.zɑ̃|fr}} {{m}}", 'fr').map((p) => p.ipa),
+    ['bi.paʁ.ti.zɑ̃'],
+    'French Wiktionary {{pron}} extracted',
+  );
 }
 
 // Smart host priority ordering, accent-specific lookup, pure-JS MD5 Commons direct URL resolution, and capped recording wait.
