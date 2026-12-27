@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.4.2] - 2026-12-28
+
+### Added
+
+- Borderless scanned-text window and always-on-top screenshot pinning on desktop (2026-12-28): removed the OS title bar, `560×420` minimum mat, and dark stage padding so Region Scan and image scans open edge-to-edge at the picture's own size with a faint hairline edge; added a hover-reveal top-right corner capsule (`⋯`, Pin, Close) that unfolds leftward on hover while keeping the first line of text readable and selectable, hides while dragging or selecting text, adapts cleanly to narrow screenshots, and pairs with a full right-click menu; added always-on-top screenshot pinning (`P` or the Pin button, **Scan / Pin** toggle and spotlight crop box with live dimensions in the Region Scan overlay, instant pin with background OCR text/translation arrival, and **Pin screenshot…** plus conditional **Close pinned screenshots** in the tray menu); supports PixPin-style drag-to-move on non-text areas (or `Alt`-drag anywhere) while preserving direct word selection and lookup, scroll-wheel scaling, opacity adjustment on Windows and macOS (`Alt`/pinned `Shift`+wheel), middle-click / `Ctrl+0` reset, and updated labels across all 10 interface languages.
+
 ## [4.4.1] - 2026-12-27
 
 ### Fixed
