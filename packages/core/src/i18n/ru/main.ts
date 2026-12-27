@@ -6,6 +6,8 @@ export default {
   'main.tray.selectionMode.shortcut': 'По клавише (удерживайте клавишу вызова)',
   'main.tray.hoverLookup': 'Поиск при наведении',
   'main.tray.scanRegion': 'Сканировать область…',
+  'main.tray.pinRegion': 'Закрепить снимок…',
+  'main.tray.closePinned': 'Закрыть закреплённые снимки',
   'main.tray.scanUnderPointer': 'Сканировать под указателем',
   'main.tray.scanActiveWindow': 'Сканировать активное окно',
   'main.tray.scanClipboardImage': 'Сканировать изображение из буфера',
@@ -137,6 +139,8 @@ export default {
   'main.ocrResult.title': 'Отсканированный текст',
   'main.ocrResult.fileName': 'Отсканированный текст',
   'main.ocrResult.fileType.png': 'Изображение PNG',
+  'main.ocrResult.opacity': 'Непрозрачность',
+  'main.ocrResult.resetView': 'Исходный размер',
 
   'main.update.rollBack': 'Вернуть версию {version}',
   'main.update.rollBackQuestion': 'Заменить Phevere {from} на {to}?',

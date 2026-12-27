@@ -83,10 +83,83 @@ const esc = (s: string) =>
 
 const n = (v: number) => Number(v.toFixed(2));
 
+const ICO_EDIT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+const ICO_COPY_TEXT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const ICO_COPY_IMG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/></svg>';
+const ICO_SAVE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+const ICO_PIN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+const ICO_CLOSE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+const ICO_MORE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>';
+
 /** The bar: view switch and actions. Labels name the action. */
-export function ocrBarHtml(opts: { saveImage?: boolean; copyImage?: boolean; translate?: boolean; empty?: boolean } = {}): string {
+export function ocrBarHtml(
+  opts: {
+    saveImage?: boolean;
+    copyImage?: boolean;
+    translate?: boolean;
+    empty?: boolean;
+    pin?: boolean;
+    pinned?: boolean;
+    close?: boolean;
+    compact?: boolean;
+  } = {},
+): string {
   const toolbar = tHtml('lexicon.ocr.toolbar');
-  if (opts.empty) return `<div class="ocr-bar" role="toolbar" aria-label="${toolbar}"><span class="ocr-bar__status">${tHtml('lexicon.ocr.noText')}</span></div>`;
+  const pinLabel = opts.pinned ? tHtml('lexicon.ocr.unpin') : tHtml('lexicon.ocr.pin');
+  const pinBtn = opts.pin
+    ? `<button type="button" class="ocr-btn ocr-icon-btn" data-ocr-win-act="pin" aria-pressed="${opts.pinned ? 'true' : 'false'}" aria-label="${pinLabel}" title="${pinLabel}">${ICO_PIN}</button>`
+    : '';
+  const closeLabel = tHtml('common.close');
+  const closeBtn = opts.close
+    ? `<button type="button" class="ocr-btn ocr-icon-btn ocr-close-btn" data-ocr-win-act="close" aria-label="${closeLabel}" title="${closeLabel}">${ICO_CLOSE}</button>`
+    : '';
+  const moreLabel = tHtml('common.more');
+  const moreBtn = opts.compact
+    ? `<button type="button" class="ocr-btn ocr-icon-btn ocr-more-btn" data-ocr-win-act="more" aria-label="${moreLabel}" title="${moreLabel}">${ICO_MORE}</button>`
+    : '';
+  if (opts.empty) {
+    if (!opts.compact) {
+      return `<div class="ocr-bar" role="toolbar" aria-label="${toolbar}"><span class="ocr-bar__status">${tHtml('lexicon.ocr.noText')}</span></div>`;
+    }
+    const copyImgLabel = tHtml('lexicon.ocr.copyImage');
+    const saveImgLabel = tHtml('lexicon.ocr.saveImage');
+    return `<div class="ocr-bar ocr-bar--compact" role="toolbar" aria-label="${toolbar}">
+      <div class="ocr-bar__more">
+        ${opts.copyImage ? `<button type="button" class="ocr-btn ocr-icon-btn" data-ocr-act="copy-image" aria-label="${copyImgLabel}" title="${copyImgLabel}">${ICO_COPY_IMG}</button>` : ''}
+        ${opts.saveImage ? `<button type="button" class="ocr-btn ocr-icon-btn" data-ocr-act="save-image" aria-label="${saveImgLabel}" title="${saveImgLabel}">${ICO_SAVE}</button>` : ''}
+      </div>
+      ${moreBtn}
+      ${pinBtn}
+      ${closeBtn}
+    </div>`;
+  }
+  if (opts.compact) {
+    const editLabel = tHtml('common.edit');
+    const copyAllLabel = tHtml('lexicon.ocr.copyAll');
+    const copyImgLabel = tHtml('lexicon.ocr.copyImage');
+    const saveImgLabel = tHtml('lexicon.ocr.saveImage');
+    return `<div class="ocr-bar ocr-bar--compact" role="toolbar" aria-label="${toolbar}">
+      <div class="ocr-bar__more">
+        <div class="ocr-seg" role="radiogroup" aria-label="${tHtml('lexicon.ocr.view')}">
+          <button type="button" role="radio" aria-checked="true" data-ocr-act="picture">${tHtml('lexicon.ocr.picture')}</button>
+          <button type="button" role="radio" aria-checked="false" data-ocr-act="text">${tHtml('lexicon.ocr.text')}</button>
+        </div>
+        ${opts.translate ? `<button type="button" class="ocr-btn" data-ocr-act="translate" aria-pressed="false">${tHtml('common.translate')}</button>
+        <select class="ocr-lang" data-ocr-lang aria-label="${tHtml('lexicon.ocr.translateTo')}" hidden></select>
+        <span class="ocr-bar__tr" aria-hidden="true"></span>
+        <span class="ocr-bar__said" role="status"></span>
+        <button type="button" class="ocr-btn" data-ocr-act="retry" hidden>${tHtml('lexicon.ocr.retry')}</button>` : ''}
+        <span class="ocr-bar__gap"></span>
+        <button type="button" class="ocr-btn ocr-icon-btn" data-ocr-act="edit" aria-pressed="false" aria-label="${editLabel}" title="${editLabel}">${ICO_EDIT}</button>
+        <button type="button" class="ocr-btn ocr-icon-btn" data-ocr-act="copy-all" aria-label="${copyAllLabel}" title="${copyAllLabel}">${ICO_COPY_TEXT}</button>
+        ${opts.copyImage ? `<button type="button" class="ocr-btn ocr-icon-btn" data-ocr-act="copy-image" aria-label="${copyImgLabel}" title="${copyImgLabel}">${ICO_COPY_IMG}</button>` : ''}
+        ${opts.saveImage ? `<button type="button" class="ocr-btn ocr-icon-btn" data-ocr-act="save-image" aria-label="${saveImgLabel}" title="${saveImgLabel}">${ICO_SAVE}</button>` : ''}
+      </div>
+      ${moreBtn}
+      ${pinBtn}
+      ${closeBtn}
+    </div>`;
+  }
   return `<div class="ocr-bar" role="toolbar" aria-label="${toolbar}">
     <div class="ocr-seg" role="radiogroup" aria-label="${tHtml('lexicon.ocr.view')}">
       <button type="button" role="radio" aria-checked="true" data-ocr-act="picture">${tHtml('lexicon.ocr.picture')}</button>
@@ -102,6 +175,8 @@ export function ocrBarHtml(opts: { saveImage?: boolean; copyImage?: boolean; tra
     <button type="button" class="ocr-btn" data-ocr-act="copy-all">${tHtml('lexicon.ocr.copyAll')}</button>
     ${opts.copyImage ? `<button type="button" class="ocr-btn" data-ocr-act="copy-image">${tHtml('lexicon.ocr.copyImage')}</button>` : ''}
     ${opts.saveImage ? `<button type="button" class="ocr-btn" data-ocr-act="save-image">${tHtml('lexicon.ocr.saveImage')}</button>` : ''}
+    ${pinBtn}
+    ${closeBtn}
   </div>`;
 }
 

@@ -113,9 +113,14 @@ export default {
   'popup.quick.keys.replace': 'Remplacer',
 
   'popup.scanRegion.windowTitle': 'Scanner une zone',
-  'popup.scanRegion.hint': 'Faites glisser pour sélectionner une zone. Appuyez sur Esc pour annuler.',
+  'popup.scanRegion.modeScan': 'Scanner',
+  'popup.scanRegion.modePin': 'Épingler',
+  'popup.scanRegion.hint': 'Faites glisser pour sélectionner une zone. P pour épingler, Esc pour annuler.',
+  'popup.scanRegion.hintPin': 'Faites glisser pour épingler une capture. P pour scanner, Esc pour annuler.',
 
   'popup.scanText.windowTitle': 'Texte scanné',
   'popup.scanText.picture': 'Image scannée',
   'popup.scanText.saved': 'Enregistrée',
+  'popup.scanText.pinned': 'Épinglée sur le bureau',
+  'popup.scanText.unpinned': 'Détachée',
 } satisfies Partial<Catalog>;

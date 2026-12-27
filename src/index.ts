@@ -24,7 +24,16 @@ import {
 import { contextCaptureHub, ContextEvent, selectionToContext } from './services/context-capture';
 import { captureScreenRegion, captureAroundPoint, canCaptureWithoutPrompt } from './services/screen-capture';
 import { ocrEngine, textNearPoint, ensureOcrDeps, getOcrStatus, setOcrProfile, resetOcrEngine, recognizeOcrPage, ocrPageLineCount, type OcrPageResult } from './services/ocr-engine';
-import { configureOcrResultClipboard, configureOcrResultTranslate, openOcrResultWindow } from './services/ocr-result-window';
+import {
+  closeAllPinnedOcrWindows,
+  configureOcrResultClipboard,
+  configureOcrResultPinnedChange,
+  configureOcrResultTranslate,
+  openOcrResultWindow,
+  pinnedOcrWindowCount,
+  updateOcrResultPage,
+  type ScreenRect,
+} from './services/ocr-result-window';
 import { pageTarget, translateUnits } from '@phevere/core/ocr-translate';
 import { isLookupWorthy } from './services/text-normalize';
 import { HoverLookupService, phevereWindowFocused } from './services/hover-lookup';
@@ -1129,6 +1138,7 @@ configureOcrResultTranslate({
   translate: (texts, to, wanted) => translateUnits(dictionaryService, texts, to, { provider: loadTranslationPrefs().provider, wanted }),
 });
 configureOcrResultClipboard({ onWriteImage: noteOwnClipboardImageWrite });
+configureOcrResultPinnedChange(() => updateTrayContextMenu());
 
 function ownRegisteredNormalizedSet(): Set<string> {
   const active = [
@@ -1392,10 +1402,28 @@ function buildTrayContextMenu(): Electron.Menu {
         if (ocrOverlayWindow && !ocrOverlayWindow.isDestroyed()) {
           closeOcrOverlay();
         } else {
-          void startOcrRegionCapture();
+          void startOcrRegionCapture('scan');
         }
       },
     },
+    {
+      label: t('main.tray.pinRegion'),
+      click: () => {
+        if (ocrOverlayWindow && !ocrOverlayWindow.isDestroyed()) {
+          closeOcrOverlay();
+        } else {
+          void startOcrRegionCapture('pin');
+        }
+      },
+    },
+    ...(pinnedOcrWindowCount() > 0
+      ? [
+          {
+            label: t('main.tray.closePinned'),
+            click: () => closeAllPinnedOcrWindows(),
+          },
+        ]
+      : []),
     {
       label: t('main.tray.scanUnderPointer'),
       accelerator: monitorSettings.grabShortcut,
@@ -2482,7 +2510,7 @@ function closeOcrOverlay(): Promise<void> {
   });
 }
 
-async function startOcrRegionCapture(): Promise<void> {
+async function startOcrRegionCapture(mode: 'scan' | 'pin' = 'scan'): Promise<void> {
   wireContextCaptureHubOnce();
 
   if (ocrOverlayWindow && !ocrOverlayWindow.isDestroyed()) {
@@ -2526,10 +2554,14 @@ async function startOcrRegionCapture(): Promise<void> {
   });
 
   try {
-    await ocrOverlayWindow.loadURL(OCR_OVERLAY_WEBPACK_ENTRY);
+    const entryUrl =
+      mode === 'pin'
+        ? `${OCR_OVERLAY_WEBPACK_ENTRY}${OCR_OVERLAY_WEBPACK_ENTRY.includes('?') ? '&' : '?'}mode=pin`
+        : OCR_OVERLAY_WEBPACK_ENTRY;
+    await ocrOverlayWindow.loadURL(entryUrl);
     ocrOverlayWindow.show();
     ocrOverlayWindow.focus();
-    log.info('main', 'OCR region overlay opened');
+    log.info('main', 'OCR region overlay opened', { mode });
   } catch (error) {
     log.error('main', 'Failed to open OCR overlay', { err: String(error) });
     closeOcrOverlay();
@@ -2541,6 +2573,7 @@ async function handleOcrRegionSelected(region: {
   y: number;
   width: number;
   height: number;
+  mode?: 'scan' | 'pin';
 }): Promise<void> {
   const overlayBounds = ocrOverlayWindow?.getBounds();
   await closeOcrOverlay();
@@ -2557,8 +2590,9 @@ async function handleOcrRegionSelected(region: {
 
   const progressX = screenRegion.x + Math.floor(screenRegion.width / 2);
   const progressY = screenRegion.y + screenRegion.height;
+  const pinDirectly = region.mode === 'pin';
 
-  log.info('main', 'OCR region selected', screenRegion);
+  log.info('main', 'OCR region selected', { ...screenRegion, mode: pinDirectly ? 'pin' : 'scan' });
 
   let tick: NodeJS.Timeout | null = null;
   try {
@@ -2574,6 +2608,34 @@ async function handleOcrRegionSelected(region: {
         subtitle: t('main.progress.tryLargerRegion'),
       });
       closeWorkProgressAfter(1600);
+      return;
+    }
+
+    if (pinDirectly) {
+      const size = capture.image.getSize();
+      const emptyPage = {
+        width: Math.max(1, size.width),
+        height: Math.max(1, size.height),
+        blocks: [] as OcrPageResult['page']['blocks'],
+        engine: 'none',
+        angle: 0,
+      };
+      const win = showOcrResult(capture.png, { page: emptyPage } as OcrPageResult, { x: progressX, y: progressY }, {
+        region: screenRegion,
+        pinned: true,
+      });
+      // Release lock immediately so multiple screenshots can be pinned back-to-back while OCR finishes silently.
+      ocrScanInFlight = false;
+      if (win) {
+        void recognizeOcrPage(capture.png)
+          .then((ocr) => {
+            if (!win.isDestroyed()) updateOcrResultPage(win, ocr.page);
+          })
+          .catch((err) => {
+            log.debug('main', 'Background OCR on pinned screenshot skipped', { err: String(err) });
+            if (!win.isDestroyed()) updateOcrResultPage(win, emptyPage);
+          });
+      }
       return;
     }
 
@@ -2626,7 +2688,7 @@ async function handleOcrRegionSelected(region: {
     // More than one line of text: the picture with its text in place. One line: look it up.
     if (ocrPageLineCount(ocr) > 1) {
       closeWorkProgress();
-      showOcrResult(capture.png, ocr, { x: progressX, y: progressY });
+      showOcrResult(capture.png, ocr, { x: progressX, y: progressY }, { region: screenRegion });
       return;
     }
 
@@ -2656,21 +2718,29 @@ async function handleOcrRegionSelected(region: {
   }
 }
 
-/** Open the scanned-text window: the picture with its recognised text in place. */
-function showOcrResult(png: Buffer, ocr: OcrPageResult, near: { x: number; y: number }): void {
+/** Open the borderless scanned-text / pinned-screenshot window. */
+function showOcrResult(
+  png: Buffer,
+  ocr: OcrPageResult,
+  near: { x: number; y: number },
+  extra: { region?: ScreenRect; pinned?: boolean } = {},
+): BrowserWindow | null {
   try {
     const icon = loadWindowIcon();
-    openOcrResultWindow({
+    return openOcrResultWindow({
       png,
       page: ocr.page,
       entry: OCR_RESULT_WEBPACK_ENTRY,
       preload: OCR_RESULT_PRELOAD_WEBPACK_ENTRY,
       additionalArguments: uiLanguageArguments(),
       near,
+      ...(extra.region ? { region: extra.region } : {}),
+      ...(extra.pinned ? { pinned: true } : {}),
       ...(icon ? { icon } : {}),
     });
   } catch (error) {
     log.error('main', 'Failed to open the scanned-text window', { err: String(error) });
+    return null;
   }
 }
 

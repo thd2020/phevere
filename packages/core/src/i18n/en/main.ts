@@ -7,6 +7,8 @@ export default {
   'main.tray.selectionMode.shortcut': 'Shortcut (hold the trigger key)',
   'main.tray.hoverLookup': 'Hover lookup',
   'main.tray.scanRegion': 'Scan region…',
+  'main.tray.pinRegion': 'Pin screenshot…',
+  'main.tray.closePinned': 'Close pinned screenshots',
   'main.tray.scanUnderPointer': 'Scan under pointer',
   'main.tray.scanActiveWindow': 'Scan active window',
   'main.tray.scanClipboardImage': 'Scan clipboard image',
@@ -167,6 +169,8 @@ export default {
   /** Default name of the saved picture, without the .png extension. */
   'main.ocrResult.fileName': 'Scanned text',
   'main.ocrResult.fileType.png': 'PNG image',
+  'main.ocrResult.opacity': 'Opacity',
+  'main.ocrResult.resetView': 'Actual size',
 
   // Updates
   /** Button: install the older version {version}. */

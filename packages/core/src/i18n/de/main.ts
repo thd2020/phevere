@@ -6,6 +6,8 @@ export default {
   'main.tray.selectionMode.shortcut': 'Tastenkürzel (Auslösetaste halten)',
   'main.tray.hoverLookup': 'Nachschlagen per Zeiger',
   'main.tray.scanRegion': 'Bereich scannen…',
+  'main.tray.pinRegion': 'Screenshot anheften…',
+  'main.tray.closePinned': 'Angeheftete Screenshots schließen',
   'main.tray.scanUnderPointer': 'Unter Zeiger scannen',
   'main.tray.scanActiveWindow': 'Aktives Fenster scannen',
   'main.tray.scanClipboardImage': 'Bild in Zwischenablage scannen',
@@ -132,6 +134,8 @@ export default {
   'main.ocrResult.title': 'Gescannter Text',
   'main.ocrResult.fileName': 'Gescannter Text',
   'main.ocrResult.fileType.png': 'PNG-Bild',
+  'main.ocrResult.opacity': 'Deckkraft',
+  'main.ocrResult.resetView': 'Originalgröße',
 
   'main.update.rollBack': 'Zurück zu {version}',
   'main.update.rollBackQuestion': 'Phevere {from} durch {to} ersetzen?',

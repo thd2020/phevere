@@ -6,6 +6,8 @@ export default {
   'main.tray.selectionMode.shortcut': 'ショートカット（トリガーキーを押し続ける）',
   'main.tray.hoverLookup': 'ホバー検索',
   'main.tray.scanRegion': '範囲をスキャン…',
+  'main.tray.pinRegion': 'スクリーンショットを固定…',
+  'main.tray.closePinned': '固定したスクリーンショットを閉じる',
   'main.tray.scanUnderPointer': 'ポインタ位置をスキャン',
   'main.tray.scanActiveWindow': 'アクティブウィンドウをスキャン',
   'main.tray.scanClipboardImage': 'クリップボードの画像をスキャン',
@@ -132,6 +134,8 @@ export default {
   'main.ocrResult.title': 'スキャンしたテキスト',
   'main.ocrResult.fileName': 'スキャンしたテキスト',
   'main.ocrResult.fileType.png': 'PNG画像',
+  'main.ocrResult.opacity': '不透明度',
+  'main.ocrResult.resetView': '実際のサイズ',
 
   'main.update.rollBack': '{version}に戻す',
   'main.update.rollBackQuestion': 'Phevere {from}を{to}に置き換えますか？',

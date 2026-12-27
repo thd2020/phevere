@@ -57,6 +57,39 @@
   background: var(--ocr-accent);
   color: #fff;
 }
+.ocr-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex-shrink: 0;
+}
+.ocr-bar--compact {
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.ocr-bar--compact .ocr-seg button {
+  padding: 5px 10px;
+  font-size: 0.78rem;
+}
+.ocr-bar--compact .ocr-btn:not(.ocr-icon-btn) {
+  padding: 6px 10px;
+  font-size: 0.78rem;
+}
+.ocr-bar--compact .ocr-icon-btn {
+  width: 26px;
+  height: 26px;
+}
+.ocr-bar--compact .ocr-lang {
+  padding: 5px 22px 5px 8px;
+  font-size: 0.78rem;
+}
+.ocr-bar--compact .ocr-bar__tr {
+  font-size: 0.76rem;
+  padding: 2px 4px;
+  white-space: nowrap;
+}
 .ocr-btn:focus-visible,
 .ocr-seg button:focus-visible { outline: 2px solid var(--ocr-accent); outline-offset: 2px; }
 

@@ -113,4 +113,6 @@ export default {
   'lexicon.ocr.notTranslated': { other: '{count} 段未翻译' },
   'lexicon.ocr.alreadyIn': '已是{language}',
   'lexicon.ocr.translated': '已翻译',
+  'lexicon.ocr.pin': '钉在桌面',
+  'lexicon.ocr.unpin': '取消置顶',
 } satisfies Partial<Catalog>;

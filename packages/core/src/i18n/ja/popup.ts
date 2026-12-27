@@ -113,9 +113,14 @@ export default {
   'popup.quick.keys.replace': '置き換え',
 
   'popup.scanRegion.windowTitle': '範囲をスキャン',
-  'popup.scanRegion.hint': 'ドラッグして範囲を選択します。キャンセルするにはEscキーを押します。',
+  'popup.scanRegion.modeScan': 'スキャン',
+  'popup.scanRegion.modePin': '固定',
+  'popup.scanRegion.hint': 'ドラッグして範囲を選択。Pキーで固定、Escキーでキャンセル。',
+  'popup.scanRegion.hintPin': 'ドラッグしてスクリーンショットを固定。Pキーでスキャン、Escキーでキャンセル。',
 
   'popup.scanText.windowTitle': 'スキャンしたテキスト',
   'popup.scanText.picture': 'スキャンした画像',
   'popup.scanText.saved': '保存しました',
+  'popup.scanText.pinned': 'デスクトップに固定しました',
+  'popup.scanText.unpinned': '固定を解除しました',
 } satisfies Partial<Catalog>;

@@ -157,11 +157,16 @@ export default {
 
   // Region picker for a scan
   'popup.scanRegion.windowTitle': 'Scan region',
-  'popup.scanRegion.hint': 'Drag to select an area. Press Esc to cancel.',
+  'popup.scanRegion.modeScan': 'Scan',
+  'popup.scanRegion.modePin': 'Pin',
+  'popup.scanRegion.hint': 'Drag to select an area. Press P to pin, Esc to cancel.',
+  'popup.scanRegion.hintPin': 'Drag to pin a screenshot. Press P to scan, Esc to cancel.',
 
   // Scanned-text window
   'popup.scanText.windowTitle': 'Scanned text',
   'popup.scanText.picture': 'Scanned picture',
   /** Status after the picture was saved to a file. */
   'popup.scanText.saved': 'Saved',
+  'popup.scanText.pinned': 'Pinned to desktop',
+  'popup.scanText.unpinned': 'Unpinned',
 };

@@ -113,9 +113,14 @@ export default {
   'popup.quick.keys.replace': 'Заменить',
 
   'popup.scanRegion.windowTitle': 'Сканировать область',
-  'popup.scanRegion.hint': 'Выделите область перетаскиванием. Нажмите Esc, чтобы отменить.',
+  'popup.scanRegion.modeScan': 'Сканировать',
+  'popup.scanRegion.modePin': 'Закрепить',
+  'popup.scanRegion.hint': 'Выделите область перетаскиванием. P — закрепить, Esc — отменить.',
+  'popup.scanRegion.hintPin': 'Выделите область, чтобы закрепить снимок. P — сканировать, Esc — отменить.',
 
   'popup.scanText.windowTitle': 'Отсканированный текст',
   'popup.scanText.picture': 'Отсканированное изображение',
   'popup.scanText.saved': 'Сохранено',
+  'popup.scanText.pinned': 'Закреплено на экране',
+  'popup.scanText.unpinned': 'Откреплено',
 } satisfies Partial<Catalog>;

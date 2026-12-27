@@ -7,6 +7,8 @@ export default {
   'main.tray.selectionMode.shortcut': '快速鍵（按住觸發鍵）',
   'main.tray.hoverLookup': '暫留查詢',
   'main.tray.scanRegion': '掃描區域…',
+  'main.tray.pinRegion': '截圖釘在桌面…',
+  'main.tray.closePinned': '關閉已釘截圖',
   'main.tray.scanUnderPointer': '掃描指標下方',
   'main.tray.scanActiveWindow': '掃描使用中視窗',
   'main.tray.scanClipboardImage': '掃描剪貼簿圖片',
@@ -142,6 +144,8 @@ export default {
   'main.ocrResult.title': '掃描的文字',
   'main.ocrResult.fileName': '掃描的文字',
   'main.ocrResult.fileType.png': 'PNG 圖片',
+  'main.ocrResult.opacity': '不透明度',
+  'main.ocrResult.resetView': '實際大小',
 
   // Updates
   'main.update.rollBack': '退回 {version}',

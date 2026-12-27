@@ -6,6 +6,8 @@ export default {
   'main.tray.selectionMode.shortcut': 'Atajo (mantén pulsada la tecla)',
   'main.tray.hoverLookup': 'Búsqueda al pasar el puntero',
   'main.tray.scanRegion': 'Escanear región…',
+  'main.tray.pinRegion': 'Fijar captura…',
+  'main.tray.closePinned': 'Cerrar capturas fijadas',
   'main.tray.scanUnderPointer': 'Escanear bajo el puntero',
   'main.tray.scanActiveWindow': 'Escanear la ventana activa',
   'main.tray.scanClipboardImage': 'Escanear la imagen del portapapeles',
@@ -132,6 +134,8 @@ export default {
   'main.ocrResult.title': 'Texto escaneado',
   'main.ocrResult.fileName': 'Texto escaneado',
   'main.ocrResult.fileType.png': 'Imagen PNG',
+  'main.ocrResult.opacity': 'Opacidad',
+  'main.ocrResult.resetView': 'Tamaño real',
 
   'main.update.rollBack': 'Volver a {version}',
   'main.update.rollBackQuestion': '¿Reemplazar Phevere {from} por {to}?',

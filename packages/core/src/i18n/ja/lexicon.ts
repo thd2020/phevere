@@ -104,4 +104,6 @@ export default {
   'lexicon.ocr.notTranslated': { other: '{count}件が未翻訳' },
   'lexicon.ocr.alreadyIn': 'すでに{language}です',
   'lexicon.ocr.translated': '翻訳が完了しました',
+  'lexicon.ocr.pin': 'デスクトップに固定',
+  'lexicon.ocr.unpin': '固定を解除',
 } satisfies Partial<Catalog>;

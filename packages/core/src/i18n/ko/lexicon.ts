@@ -104,4 +104,6 @@ export default {
   'lexicon.ocr.notTranslated': { other: '{count}개 번역 안 됨' },
   'lexicon.ocr.alreadyIn': '이미 {language}입니다',
   'lexicon.ocr.translated': '번역 완료',
+  'lexicon.ocr.pin': '화면에 고정',
+  'lexicon.ocr.unpin': '고정 해제',
 } satisfies Partial<Catalog>;

@@ -10,44 +10,131 @@
       height: 100%;
       overflow: hidden;
       cursor: crosshair;
-      background: rgba(0, 0, 0, 0.25);
+      background: transparent;
       user-select: none;
       font-family: system-ui, sans-serif;
     }
+    body {
+      background: rgba(0, 0, 0, 0.25);
+    }
+    body.is-dragging {
+      background: transparent;
+    }
+    body.is-dragging #hint {
+      pointer-events: none;
+    }
     #hint {
       position: fixed;
-      top: 24px;
+      top: 20px;
       left: 50%;
       transform: translateX(-50%);
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
       color: #fffdf9;
-      background: rgba(28, 25, 23, 0.84);
-      border: 1px solid rgba(215, 195, 187, 0.35);
-      padding: 8px 14px;
+      background: rgba(28, 25, 23, 0.88);
+      border: 1px solid rgba(215, 195, 187, 0.32);
+      padding: 5px 12px 5px 6px;
       border-radius: 999px;
       font-size: 13px;
       letter-spacing: 0.01em;
-      pointer-events: none;
       z-index: 2;
+      cursor: default;
+      white-space: nowrap;
+      max-width: calc(100vw - 24px);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
     }
+    .mode-seg {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      gap: 2px;
+    }
+    .mode-seg button {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: rgba(255, 253, 249, 0.78);
+      font: 500 12px/1 system-ui, sans-serif;
+      padding: 5px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background-color 0.14s ease, color 0.14s ease;
+    }
+    .mode-seg button[aria-pressed="true"] {
+      background: #0f6e71;
+      color: #fffdf9;
+    }
+    body[data-mode="pin"] .mode-seg button[data-mode="pin"][aria-pressed="true"] {
+      background: #9c3d00;
+    }
+    #hint span[hidden] { display: none; }
     #box {
       position: fixed;
       border: 2px solid #0f6e71;
-      background: rgba(15, 110, 113, 0.14);
-      box-shadow: inset 0 0 0 1px rgba(197, 240, 241, 0.7), 0 0 0 9999px rgba(28, 25, 23, 0.36);
+      background: transparent;
+      box-shadow: inset 0 0 0 1px rgba(197, 240, 241, 0.75), 0 0 0 9999px rgba(28, 25, 23, 0.4);
       display: none;
       z-index: 1;
       pointer-events: none;
     }
+    body[data-mode="pin"] #box {
+      border-color: #c2591a;
+      background: transparent;
+      box-shadow: inset 0 0 0 1px rgba(255, 224, 198, 0.8), 0 0 0 9999px rgba(28, 25, 23, 0.4);
+    }
+    #dims {
+      position: fixed;
+      display: none;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(28, 25, 23, 0.86);
+      color: #fffdf9;
+      font: 500 11.5px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace;
+      pointer-events: none;
+      z-index: 3;
+      white-space: nowrap;
+    }
   </style>
 </head>
-<body>
-  <div id="hint" data-i18n="popup.scanRegion.hint">Drag to select an area. Press Esc to cancel.</div>
+<body data-mode="scan">
+  <div id="hint">
+    <div class="mode-seg" role="group">
+      <button type="button" id="modeScan" data-mode="scan" aria-pressed="true" data-i18n="popup.scanRegion.modeScan">Scan</button>
+      <button type="button" id="modePin" data-mode="pin" aria-pressed="false" data-i18n="popup.scanRegion.modePin">Pin</button>
+    </div>
+    <span id="hintScan" data-i18n="popup.scanRegion.hint">Drag to select an area. Press P to pin, Esc to cancel.</span>
+    <span id="hintPin" data-i18n="popup.scanRegion.hintPin" hidden>Drag to pin a screenshot. Press P to scan, Esc to cancel.</span>
+  </div>
   <div id="box"></div>
+  <div id="dims"></div>
   <script>
     (function () {
       const box = document.getElementById('box');
+      const dims = document.getElementById('dims');
+      const hint = document.getElementById('hint');
+      const btnScan = document.getElementById('modeScan');
+      const btnPin = document.getElementById('modePin');
+      const hintScan = document.getElementById('hintScan');
+      const hintPin = document.getElementById('hintPin');
+      let mode = new URLSearchParams(window.location.search).get('mode') === 'pin' ? 'pin' : 'scan';
       let start = null;
       let dragging = false;
+
+      function setMode(next) {
+        mode = next === 'pin' ? 'pin' : 'scan';
+        document.body.dataset.mode = mode;
+        btnScan.setAttribute('aria-pressed', String(mode === 'scan'));
+        btnPin.setAttribute('aria-pressed', String(mode === 'pin'));
+        hintScan.hidden = mode !== 'scan';
+        hintPin.hidden = mode !== 'pin';
+      }
+      setMode(mode);
+
+      hint.addEventListener('mousedown', (e) => e.stopPropagation());
+      btnScan.addEventListener('click', () => setMode('scan'));
+      btnPin.addEventListener('click', () => setMode('pin'));
 
       function dipPoint(e) {
         // Overlay is fullscreen on one display; client coords ≈ DIP within that window.
@@ -64,12 +151,21 @@
         box.style.top = y + 'px';
         box.style.width = w + 'px';
         box.style.height = h + 'px';
+        if (w >= 4 && h >= 4) {
+          dims.style.display = 'block';
+          dims.textContent = Math.round(w) + ' × ' + Math.round(h);
+          dims.style.left = Math.min(window.innerWidth - 96, Math.max(8, x)) + 'px';
+          dims.style.top = (y > 32 ? y - 26 : y + h + 6) + 'px';
+        } else {
+          dims.style.display = 'none';
+        }
         return { x, y, width: w, height: h };
       }
 
       window.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
         dragging = true;
+        document.body.classList.add('is-dragging');
         start = dipPoint(e);
         updateBox(start, start);
       });
@@ -88,12 +184,15 @@
           if (window.ocrOverlayAPI) window.ocrOverlayAPI.cancel('too-small');
           return;
         }
-        if (window.ocrOverlayAPI) window.ocrOverlayAPI.complete(region);
+        if (window.ocrOverlayAPI) window.ocrOverlayAPI.complete({ ...region, mode });
       });
 
       window.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && window.ocrOverlayAPI) {
           window.ocrOverlayAPI.cancel();
+        } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'p') {
+          e.preventDefault();
+          setMode(mode === 'pin' ? 'scan' : 'pin');
         }
       });
     })();

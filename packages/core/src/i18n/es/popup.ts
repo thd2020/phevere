@@ -113,9 +113,14 @@ export default {
   'popup.quick.keys.replace': 'Reemplazar',
 
   'popup.scanRegion.windowTitle': 'Escanear región',
-  'popup.scanRegion.hint': 'Arrastra para seleccionar un área. Pulsa Esc para cancelar.',
+  'popup.scanRegion.modeScan': 'Escanear',
+  'popup.scanRegion.modePin': 'Fijar',
+  'popup.scanRegion.hint': 'Arrastra para seleccionar un área. Pulsa P para fijar, Esc para cancelar.',
+  'popup.scanRegion.hintPin': 'Arrastra para fijar una captura. Pulsa P para escanear, Esc para cancelar.',
 
   'popup.scanText.windowTitle': 'Texto escaneado',
   'popup.scanText.picture': 'Imagen escaneada',
   'popup.scanText.saved': 'Guardada',
+  'popup.scanText.pinned': 'Fijada en el escritorio',
+  'popup.scanText.unpinned': 'Desfijada',
 } satisfies Partial<Catalog>;

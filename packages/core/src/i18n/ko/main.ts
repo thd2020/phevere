@@ -6,6 +6,8 @@ export default {
   'main.tray.selectionMode.shortcut': '단축키(팝업 키를 누르고 있기)',
   'main.tray.hoverLookup': '가리켜 찾아보기',
   'main.tray.scanRegion': '영역 스캔…',
+  'main.tray.pinRegion': '스크린샷 고정…',
+  'main.tray.closePinned': '고정된 스크린샷 닫기',
   'main.tray.scanUnderPointer': '포인터 아래 스캔',
   'main.tray.scanActiveWindow': '활성 창 스캔',
   'main.tray.scanClipboardImage': '클립보드 이미지 스캔',
@@ -132,6 +134,8 @@ export default {
   'main.ocrResult.title': '스캔한 텍스트',
   'main.ocrResult.fileName': '스캔한 텍스트',
   'main.ocrResult.fileType.png': 'PNG 이미지',
+  'main.ocrResult.opacity': '불투명도',
+  'main.ocrResult.resetView': '실제 크기',
 
   'main.update.rollBack': '{version} 버전으로 되돌리기',
   'main.update.rollBackQuestion': 'Phevere {from}을(를) {to} 버전으로 바꿀까요?',

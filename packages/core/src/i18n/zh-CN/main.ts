@@ -7,6 +7,8 @@ export default {
   'main.tray.selectionMode.shortcut': '快捷键（按住触发键）',
   'main.tray.hoverLookup': '悬停取词',
   'main.tray.scanRegion': '扫描区域…',
+  'main.tray.pinRegion': '截图钉在桌面…',
+  'main.tray.closePinned': '关闭已钉截图',
   'main.tray.scanUnderPointer': '扫描指针处',
   'main.tray.scanActiveWindow': '扫描活动窗口',
   'main.tray.scanClipboardImage': '扫描剪贴板图片',
@@ -143,6 +145,8 @@ export default {
   'main.ocrResult.title': '扫描文字',
   'main.ocrResult.fileName': '扫描文字',
   'main.ocrResult.fileType.png': 'PNG 图片',
+  'main.ocrResult.opacity': '不透明度',
+  'main.ocrResult.resetView': '实际大小',
 
   // Updates
   'main.update.rollBack': '回退到 {version}',

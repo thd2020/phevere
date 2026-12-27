@@ -158,4 +158,8 @@ export default {
   'lexicon.ocr.alreadyIn': 'Already in {language}',
   /** Said to a screen reader when the whole picture has been translated. */
   'lexicon.ocr.translated': 'Translated',
+  /** Button: keep this screenshot floating on top of other windows. */
+  'lexicon.ocr.pin': 'Pin to desktop',
+  /** Button: stop keeping this screenshot floating on top. */
+  'lexicon.ocr.unpin': 'Unpin from desktop',
 };

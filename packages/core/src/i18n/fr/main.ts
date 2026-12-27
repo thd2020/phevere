@@ -6,6 +6,8 @@ export default {
   'main.tray.selectionMode.shortcut': 'Raccourci (maintenir la touche de déclenchement)',
   'main.tray.hoverLookup': 'Recherche au survol',
   'main.tray.scanRegion': 'Scanner une zone…',
+  'main.tray.pinRegion': 'Épingler une capture…',
+  'main.tray.closePinned': 'Fermer les captures épinglées',
   'main.tray.scanUnderPointer': 'Scanner sous le pointeur',
   'main.tray.scanActiveWindow': 'Scanner la fenêtre active',
   'main.tray.scanClipboardImage': 'Scanner l’image du presse-papiers',
@@ -132,6 +134,8 @@ export default {
   'main.ocrResult.title': 'Texte scanné',
   'main.ocrResult.fileName': 'Texte scanné',
   'main.ocrResult.fileType.png': 'Image PNG',
+  'main.ocrResult.opacity': 'Opacité',
+  'main.ocrResult.resetView': 'Taille réelle',
 
   'main.update.rollBack': 'Revenir à la version {version}',
   'main.update.rollBackQuestion': 'Remplacer Phevere {from} par la version {to} ?',

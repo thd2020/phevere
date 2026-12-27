@@ -109,4 +109,6 @@ export default {
   },
   'lexicon.ocr.alreadyIn': 'Уже на нужном языке ({language})',
   'lexicon.ocr.translated': 'Переведено',
+  'lexicon.ocr.pin': 'Закрепить на экране',
+  'lexicon.ocr.unpin': 'Открепить',
 } satisfies Partial<Catalog>;

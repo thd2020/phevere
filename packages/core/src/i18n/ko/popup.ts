@@ -113,9 +113,14 @@ export default {
   'popup.quick.keys.replace': '바꾸기',
 
   'popup.scanRegion.windowTitle': '영역 스캔',
-  'popup.scanRegion.hint': '드래그하여 영역을 선택하세요. 취소하려면 Esc를 누르세요.',
+  'popup.scanRegion.modeScan': '스캔',
+  'popup.scanRegion.modePin': '고정',
+  'popup.scanRegion.hint': '드래그하여 영역을 선택하세요. P로 고정, Esc로 취소.',
+  'popup.scanRegion.hintPin': '드래그하여 스크린샷을 화면에 고정하세요. P로 스캔, Esc로 취소.',
 
   'popup.scanText.windowTitle': '스캔한 텍스트',
   'popup.scanText.picture': '스캔한 그림',
   'popup.scanText.saved': '저장됨',
+  'popup.scanText.pinned': '화면에 고정됨',
+  'popup.scanText.unpinned': '고정 해제됨',
 } satisfies Partial<Catalog>;

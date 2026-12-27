@@ -125,10 +125,15 @@ export default {
 
   // Region picker for a scan
   'popup.scanRegion.windowTitle': '掃描區域',
-  'popup.scanRegion.hint': '拖曳以選取範圍。按 Esc 取消。',
+  'popup.scanRegion.modeScan': '掃描',
+  'popup.scanRegion.modePin': '釘在桌面',
+  'popup.scanRegion.hint': '拖曳以選取範圍。按 P 釘在桌面，Esc 取消。',
+  'popup.scanRegion.hintPin': '拖曳以將截圖釘在桌面。按 P 切換掃描，Esc 取消。',
 
   // Scanned-text window
   'popup.scanText.windowTitle': '掃描的文字',
   'popup.scanText.picture': '掃描的圖片',
   'popup.scanText.saved': '已儲存',
+  'popup.scanText.pinned': '已釘在桌面',
+  'popup.scanText.unpinned': '已取消置頂',
 } satisfies Partial<Catalog>;
