@@ -121,6 +121,6 @@ export default {
   'popup.scanText.windowTitle': 'スキャンしたテキスト',
   'popup.scanText.picture': 'スキャンした画像',
   'popup.scanText.saved': '保存しました',
-  'popup.scanText.pinned': 'デスクトップに固定しました',
+  'popup.scanText.pinned': '常に手前に固定しました',
   'popup.scanText.unpinned': '固定を解除しました',
 } satisfies Partial<Catalog>;

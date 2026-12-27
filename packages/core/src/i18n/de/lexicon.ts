@@ -104,6 +104,6 @@ export default {
   'lexicon.ocr.notTranslated': { one: '{count} nicht übersetzt', other: '{count} nicht übersetzt' },
   'lexicon.ocr.alreadyIn': 'Bereits auf {language}',
   'lexicon.ocr.translated': 'Übersetzt',
-  'lexicon.ocr.pin': 'Auf Desktop anheften',
+  'lexicon.ocr.pin': 'Im Vordergrund anheften',
   'lexicon.ocr.unpin': 'Lösen',
 } satisfies Partial<Catalog>;

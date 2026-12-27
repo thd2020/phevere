@@ -159,7 +159,7 @@ export default {
   /** Said to a screen reader when the whole picture has been translated. */
   'lexicon.ocr.translated': 'Translated',
   /** Button: keep this screenshot floating on top of other windows. */
-  'lexicon.ocr.pin': 'Pin to desktop',
+  'lexicon.ocr.pin': 'Pin on top',
   /** Button: stop keeping this screenshot floating on top. */
-  'lexicon.ocr.unpin': 'Unpin from desktop',
+  'lexicon.ocr.unpin': 'Unpin',
 };

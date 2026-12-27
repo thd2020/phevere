@@ -121,6 +121,6 @@ export default {
   'popup.scanText.windowTitle': 'Texto escaneado',
   'popup.scanText.picture': 'Imagen escaneada',
   'popup.scanText.saved': 'Guardada',
-  'popup.scanText.pinned': 'Fijada en el escritorio',
+  'popup.scanText.pinned': 'Fijada siempre visible',
   'popup.scanText.unpinned': 'Desfijada',
 } satisfies Partial<Catalog>;

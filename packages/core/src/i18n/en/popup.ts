@@ -167,6 +167,6 @@ export default {
   'popup.scanText.picture': 'Scanned picture',
   /** Status after the picture was saved to a file. */
   'popup.scanText.saved': 'Saved',
-  'popup.scanText.pinned': 'Pinned to desktop',
+  'popup.scanText.pinned': 'Pinned on top',
   'popup.scanText.unpinned': 'Unpinned',
 };

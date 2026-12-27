@@ -134,6 +134,6 @@ export default {
   'popup.scanText.windowTitle': '掃描的文字',
   'popup.scanText.picture': '掃描的圖片',
   'popup.scanText.saved': '已儲存',
-  'popup.scanText.pinned': '已釘在桌面',
+  'popup.scanText.pinned': '已置頂',
   'popup.scanText.unpinned': '已取消置頂',
 } satisfies Partial<Catalog>;

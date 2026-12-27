@@ -121,6 +121,6 @@ export default {
   'popup.scanText.windowTitle': '스캔한 텍스트',
   'popup.scanText.picture': '스캔한 그림',
   'popup.scanText.saved': '저장됨',
-  'popup.scanText.pinned': '화면에 고정됨',
+  'popup.scanText.pinned': '항상 위에 고정됨',
   'popup.scanText.unpinned': '고정 해제됨',
 } satisfies Partial<Catalog>;

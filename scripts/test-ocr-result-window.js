@@ -265,16 +265,23 @@ app.whenReady().then(async () => {
     assert.equal(toastUp, '100%', 'Shift+wheel deltaX<0 increases opacity back to 100%');
   }
 
-  // Switch to Text mode -> window expands to readable sheet; switch back to Picture -> restores 260x110.
-  await win1.webContents.executeJavaScript(`document.querySelector('[data-ocr-act="text"]').click()`);
-  await sleep(150);
+  // Switch to Text mode -> window expands to readable sheet with zero runtime/ResizeObserver errors;
+  // switch back to Picture -> restores 260x110 cleanly.
+  await win1.webContents.executeJavaScript(`(() => {
+    window.__ocrRuntimeErrors = [];
+    window.addEventListener('error', (e) => window.__ocrRuntimeErrors.push(String(e.message || e.error || 'error')));
+    document.querySelector('[data-ocr-act="text"]').click();
+  })()`);
+  await sleep(180);
   const bText = win1.getBounds();
   assert.ok(bText.width >= 480 && bText.height >= 340, `Text mode expands small window (${bText.width}x${bText.height})`);
   await win1.webContents.executeJavaScript(`document.querySelector('[data-ocr-act="picture"]').click()`);
-  await sleep(150);
+  await sleep(180);
   const bBack = win1.getBounds();
   assert.equal(bBack.width, 260, `Picture mode restores exact width (${bBack.width})`);
   assert.equal(bBack.height, 110, `Picture mode restores exact height (${bBack.height})`);
+  const runtimeErrors = await win1.webContents.executeJavaScript(`window.__ocrRuntimeErrors`);
+  assert.deepEqual(runtimeErrors, [], `switching Picture <-> Text emits no runtime errors (got ${JSON.stringify(runtimeErrors)})`);
 
   // Unpin -> alwaysOnTop returns false.
   await win1.webContents.executeJavaScript(`document.querySelector('[data-ocr-win-act="pin"]').click()`);

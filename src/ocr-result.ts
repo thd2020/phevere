@@ -229,7 +229,13 @@ async function start(): Promise<void> {
     root.classList.toggle('is-bar-pinned', statusVisible);
   };
 
+  let layoutRaf = 0;
+
   const layout = () => {
+    if (view?.mode === 'text') {
+      syncBarVisibilityLock();
+      return;
+    }
     const sw = Math.max(1, stage.clientWidth);
     const sh = Math.max(1, stage.clientHeight);
     const wantW = baseWidth() * zoom;
@@ -240,9 +246,11 @@ async function start(): Promise<void> {
       frame.style.width = `${Math.round(wantW)}px`;
       frame.style.height = `${Math.round(wantH)}px`;
     } else {
-      // Fit tightly to the window while preserving exact image proportions (handles Linux where setAspectRatio is a no-op).
+      // Fill edge-to-edge when window aspect matches the bitmap within HiDPI rounding (~3%);
+      // only letterbox when the window cannot match (tiny min-clamped strips or Linux free-resize).
       const ratio = aspectRatio();
-      if (ratio > 0) {
+      const winRatio = sw / sh;
+      if (ratio > 0 && Math.abs(winRatio - ratio) / ratio > 0.03) {
         const fit = Math.min(sw / ratio, sh);
         frame.style.width = `${Math.round(fit * ratio)}px`;
         frame.style.height = `${Math.round(fit)}px`;
@@ -253,6 +261,14 @@ async function start(): Promise<void> {
     }
     view?.fit();
     syncBarVisibilityLock();
+  };
+
+  const scheduleLayout = () => {
+    if (layoutRaf) return;
+    layoutRaf = window.requestAnimationFrame(() => {
+      layoutRaf = 0;
+      layout();
+    });
   };
 
   const createView = () => {
@@ -378,14 +394,15 @@ async function start(): Promise<void> {
   };
 
   new ResizeObserver(() => {
-    if (programmaticResize === 0 && view.mode === 'picture' && !stage.classList.contains('is-scrollable')) {
+    if (view?.mode === 'text') return;
+    if (programmaticResize === 0 && !stage.classList.contains('is-scrollable')) {
       const bw = baseWidth();
       if (bw > 0 && stage.clientWidth > 0) {
         const inferred = stage.clientWidth / bw;
         if (Math.abs(inferred - zoom) > 0.04) zoom = Math.max(minZoom, Math.min(4, inferred));
       }
     }
-    layout();
+    scheduleLayout();
   }).observe(stage);
 
   // Hover-reveal corner capsule + smooth leftward expansion when pointer enters the bar.
