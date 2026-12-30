@@ -161,7 +161,9 @@ const context = vm.createContext({
   contextCaptureHub: hub,
   hoverLookup: hover,
   mainWindow: null,
-  ocrOverlayWindow: null,
+  ocrOverlayWindows: new Map(),
+  hasOpenOcrOverlay: () => false,
+  isOcrOverlayWindow: () => false,
   settingsWindow: null,
   externalWindows: [],
   // A focused Phevere window under the pointer, when a case sets one.

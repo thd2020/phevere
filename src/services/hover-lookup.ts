@@ -498,17 +498,25 @@ async function ocrWordUnderCursor(x: number, y: number, halfW: number): Promise<
   return textNearPoint(pass.ocr, pass.px, pass.py, { strict: true }).trim();
 }
 
-/** True when the OCR overlay has focus, or the pointer is over the focused Phevere window. */
+/** True when any OCR overlay has focus, or the pointer is over the focused Phevere window. */
 export function phevereWindowFocused(
   _main: BrowserWindow | null,
   _popups: BrowserWindow[],
   _settings: BrowserWindow | null,
-  overlay: BrowserWindow | null,
+  overlay: BrowserWindow | Iterable<BrowserWindow> | null,
   _external: BrowserWindow[]
 ): boolean {
   const focused = BrowserWindow.getFocusedWindow();
   if (!focused) return false;
-  if (overlay && focused === overlay) return true;
+  if (overlay) {
+    if (typeof (overlay as Iterable<BrowserWindow>)[Symbol.iterator] === 'function') {
+      for (const w of overlay as Iterable<BrowserWindow>) {
+        if (focused === w) return true;
+      }
+    } else if (focused === overlay) {
+      return true;
+    }
+  }
   // The pointer over the focused Phevere window: probing it would block the main thread that
   // window's own input runs through, and the page looks up its own words.
   const p = screen.getCursorScreenPoint();

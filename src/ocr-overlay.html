@@ -20,8 +20,15 @@
     body.is-dragging {
       background: transparent;
     }
-    body.is-dragging #hint {
+    body.is-dragging-other {
+      background: rgba(28, 25, 23, 0.4);
+    }
+    body.is-dragging #hint,
+    body.is-dragging-other #hint {
       pointer-events: none;
+    }
+    body.is-multi:not(.is-active) #hint {
+      display: none;
     }
     #hint {
       position: fixed;
@@ -118,23 +125,115 @@
       const btnPin = document.getElementById('modePin');
       const hintScan = document.getElementById('hintScan');
       const hintPin = document.getElementById('hintPin');
-      let mode = new URLSearchParams(window.location.search).get('mode') === 'pin' ? 'pin' : 'scan';
+      const params = new URLSearchParams(window.location.search);
+      let mode = params.get('mode') === 'pin' ? 'pin' : 'scan';
+      const isMulti = params.get('multi') === '1';
+      let originX = Number(params.get('ox')) || 0;
+      let originY = Number(params.get('oy')) || 0;
+      const isActiveInitially = params.get('active') !== '0';
+      if (isMulti) {
+        document.body.classList.add('is-multi');
+        document.body.classList.toggle('is-active', isActiveInitially);
+      }
       let start = null;
       let dragging = false;
+      let globalDragging = false;
 
-      function setMode(next) {
+      function setMode(next, broadcast) {
         mode = next === 'pin' ? 'pin' : 'scan';
         document.body.dataset.mode = mode;
         btnScan.setAttribute('aria-pressed', String(mode === 'scan'));
         btnPin.setAttribute('aria-pressed', String(mode === 'pin'));
         hintScan.hidden = mode !== 'scan';
         hintPin.hidden = mode !== 'pin';
+        if (broadcast && window.ocrOverlayAPI && typeof window.ocrOverlayAPI.setMode === 'function') {
+          window.ocrOverlayAPI.setMode(mode);
+        }
       }
-      setMode(mode);
+      setMode(mode, false);
 
       hint.addEventListener('mousedown', (e) => e.stopPropagation());
-      btnScan.addEventListener('click', () => setMode('scan'));
-      btnPin.addEventListener('click', () => setMode('pin'));
+      hint.addEventListener('pointerdown', (e) => e.stopPropagation());
+      btnScan.addEventListener('click', () => setMode('scan', true));
+      btnPin.addEventListener('click', () => setMode('pin', true));
+
+      if (window.ocrOverlayAPI) {
+        window.ocrOverlayAPI.onMode?.((next) => setMode(next, false));
+        window.ocrOverlayAPI.onActive?.((active) => {
+          document.body.classList.toggle('is-active', !!active);
+        });
+        window.ocrOverlayAPI.onBounds?.((origin) => {
+          if (origin && Number.isFinite(origin.x) && Number.isFinite(origin.y)) {
+            originX = origin.x;
+            originY = origin.y;
+          }
+        });
+        window.ocrOverlayAPI.onDragRect?.((payload) => {
+          const rect = payload && payload.rect;
+          if (!rect) {
+            globalDragging = false;
+            document.body.classList.remove('is-dragging', 'is-dragging-other');
+            box.style.display = 'none';
+            dims.style.display = 'none';
+            return;
+          }
+          globalDragging = true;
+          const localX = rect.x - originX;
+          const localY = rect.y - originY;
+          const intersects =
+            localX + rect.width > 0 &&
+            localY + rect.height > 0 &&
+            localX < window.innerWidth &&
+            localY < window.innerHeight;
+          if (intersects) {
+            document.body.classList.add('is-dragging');
+            document.body.classList.remove('is-dragging-other');
+            box.style.display = 'block';
+            box.style.left = localX + 'px';
+            box.style.top = localY + 'px';
+            box.style.width = rect.width + 'px';
+            box.style.height = rect.height + 'px';
+          } else {
+            document.body.classList.remove('is-dragging');
+            document.body.classList.add('is-dragging-other');
+            box.style.display = 'none';
+          }
+          const cur = payload && payload.cursor;
+          const cursorHere =
+            cur &&
+            cur.x >= originX &&
+            cur.x < originX + window.innerWidth &&
+            cur.y >= originY &&
+            cur.y < originY + window.innerHeight;
+          if (intersects && rect.width >= 4 && rect.height >= 4 && (cursorHere || !cur)) {
+            dims.style.display = 'block';
+            dims.textContent = Math.round(rect.width) + ' × ' + Math.round(rect.height);
+            const visLeft = Math.max(0, localX);
+            const visTop = Math.max(0, localY);
+            dims.style.left = Math.min(window.innerWidth - 96, Math.max(8, visLeft)) + 'px';
+            dims.style.top = (visTop > 32 ? visTop - 26 : Math.min(window.innerHeight - 28, localY + rect.height + 6)) + 'px';
+          } else {
+            dims.style.display = 'none';
+          }
+        });
+      }
+
+      if (isMulti) {
+        const maybeActivate = () => {
+          if (dragging || globalDragging) return;
+          if (!document.body.classList.contains('is-active') && window.ocrOverlayAPI?.activate) {
+            window.ocrOverlayAPI.activate();
+          }
+        };
+        document.addEventListener('mouseenter', maybeActivate);
+        document.addEventListener('mousemove', maybeActivate, { passive: true });
+        window.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0) return;
+          try {
+            document.documentElement.setPointerCapture?.(e.pointerId);
+          } catch {}
+        });
+      }
 
       function dipPoint(e) {
         // Overlay is fullscreen on one display; client coords ≈ DIP within that window.
@@ -163,19 +262,40 @@
       }
 
       window.addEventListener('mousedown', (e) => {
+        if (e.button === 2) {
+          e.preventDefault();
+          dragging = false;
+          globalDragging = false;
+          start = null;
+          if (window.ocrOverlayAPI) window.ocrOverlayAPI.cancel();
+          return;
+        }
         if (e.button !== 0) return;
         dragging = true;
+        if (isMulti && window.ocrOverlayAPI && typeof window.ocrOverlayAPI.dragStart === 'function') {
+          window.ocrOverlayAPI.dragStart(e.clientX, e.clientY, mode);
+          return;
+        }
         document.body.classList.add('is-dragging');
         start = dipPoint(e);
         updateBox(start, start);
       });
 
       window.addEventListener('mousemove', (e) => {
+        if (isMulti && globalDragging) return;
         if (!dragging || !start) return;
         updateBox(start, dipPoint(e));
       });
 
       window.addEventListener('mouseup', (e) => {
+        if (e.button !== 0) return;
+        if (isMulti && (dragging || globalDragging) && window.ocrOverlayAPI && typeof window.ocrOverlayAPI.dragEnd === 'function') {
+          dragging = false;
+          globalDragging = false;
+          start = null;
+          window.ocrOverlayAPI.dragEnd(mode);
+          return;
+        }
         if (!dragging || !start) return;
         dragging = false;
         const region = updateBox(start, dipPoint(e));
@@ -187,12 +307,17 @@
         if (window.ocrOverlayAPI) window.ocrOverlayAPI.complete({ ...region, mode });
       });
 
+      window.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        if (window.ocrOverlayAPI) window.ocrOverlayAPI.cancel();
+      });
+
       window.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && window.ocrOverlayAPI) {
           window.ocrOverlayAPI.cancel();
         } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'p') {
           e.preventDefault();
-          setMode(mode === 'pin' ? 'scan' : 'pin');
+          setMode(mode === 'pin' ? 'scan' : 'pin', true);
         }
       });
     })();

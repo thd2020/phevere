@@ -72,9 +72,142 @@ export function canCaptureWithoutPrompt(): boolean {
   return silentCaptureProbe;
 }
 
+/** Intersection of two rectangles in DIP coordinates, or null when disjoint. */
+export function intersectRect(a: ContextBounds, b: ContextBounds): ContextBounds | null {
+  const left = Math.max(a.x, b.x);
+  const top = Math.max(a.y, b.y);
+  const right = Math.min(a.x + a.width, b.x + b.width);
+  const bottom = Math.min(a.y + a.height, b.y + b.height);
+  if (right <= left || bottom <= top) return null;
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/**
+ * Match a Display to its desktopCapturer screen source across OS quirks:
+ * 1) Exact display_id (Windows/macOS),
+ * 2) Delimited id token in source.id (e.g. `screen:<displayId>:0`),
+ * 3) Array index when counts match (Linux X11 often leaves display_id empty),
+ * 4) First source fallback.
+ */
+export function matchDisplaySource<T extends { id: string; display_id?: string }>(
+  display: Pick<Electron.Display, 'id'>,
+  displays: readonly Pick<Electron.Display, 'id'>[],
+  sources: readonly T[],
+): T | null {
+  if (!sources.length) return null;
+  const idStr = String(display.id);
+  const byDisplayId = sources.find((s) => !!s.display_id && String(s.display_id) === idStr);
+  if (byDisplayId) return byDisplayId;
+  const byToken = sources.find((s) => {
+    if (typeof s.id !== 'string') return false;
+    const parts = s.id.split(':');
+    return parts[0] === 'screen' && parts[1] === idStr;
+  });
+  if (byToken) return byToken;
+  if (sources.length === displays.length) {
+    const idx = displays.findIndex((d) => d.id === display.id);
+    if (idx >= 0 && sources[idx]) return sources[idx];
+  }
+  return sources[0] || null;
+}
+
+interface DisplaySlice {
+  display: Electron.Display;
+  rect: ContextBounds;
+  image: NativeImage;
+  pixelWidth: number;
+  pixelHeight: number;
+  scaleFactor: number;
+}
+
+function cropSourceForRect(
+  source: Electron.DesktopCapturerSource,
+  display: Electron.Display,
+  rect: ContextBounds,
+): DisplaySlice | null {
+  const full = source.thumbnail;
+  if (full.isEmpty()) return null;
+
+  const scale = display.scaleFactor || 1;
+  const { x: dx, y: dy, width: dw, height: dh } = display.bounds;
+  // Packaged Electron on Windows often returns a thumbnail whose pixel size
+  // does not match thumbnailSize (DIP vs physical). Crop in *that* bitmap's
+  // space or OCR sees sliced glyphs ("c e n t r i f i c").
+  const fullSize = full.getSize();
+  const sx = dw > 0 ? fullSize.width / dw : scale;
+  const sy = dh > 0 ? fullSize.height / dh : scale;
+  const usedScale = (sx + sy) / 2;
+
+  const cropX = Math.max(0, Math.round((rect.x - dx) * sx));
+  const cropY = Math.max(0, Math.round((rect.y - dy) * sy));
+  const cropW = Math.min(fullSize.width - cropX, Math.max(0, Math.round(rect.width * sx)));
+  const cropH = Math.min(fullSize.height - cropY, Math.max(0, Math.round(rect.height * sy)));
+  if (cropW < 1 || cropH < 1) return null;
+
+  try {
+    const cropped = full.crop({ x: cropX, y: cropY, width: cropW, height: cropH });
+    return { display, rect, image: cropped, pixelWidth: cropW, pixelHeight: cropH, scaleFactor: usedScale };
+  } catch (error) {
+    console.error('nativeImage.crop failed', error);
+    return null;
+  }
+}
+
+/** Stitch slices from multiple displays (possibly different DPIs) into one BGRA bitmap. */
+export function stitchDisplaySlices(
+  slices: ReadonlyArray<{ rect: ContextBounds; image: NativeImage; scaleFactor: number }>,
+): { image: NativeImage; bounds: ContextBounds; scaleFactor: number } | null {
+  if (!slices.length) return null;
+  const minX = Math.min(...slices.map((s) => s.rect.x));
+  const minY = Math.min(...slices.map((s) => s.rect.y));
+  const maxX = Math.max(...slices.map((s) => s.rect.x + s.rect.width));
+  const maxY = Math.max(...slices.map((s) => s.rect.y + s.rect.height));
+  const unionBounds: ContextBounds = {
+    x: minX,
+    y: minY,
+    width: Math.max(0, maxX - minX),
+    height: Math.max(0, maxY - minY),
+  };
+  const outScale = Math.max(1, ...slices.map((s) => (Number.isFinite(s.scaleFactor) && s.scaleFactor > 0 ? s.scaleFactor : 1)));
+  const outW = Math.round(unionBounds.width * outScale);
+  const outH = Math.round(unionBounds.height * outScale);
+  if (outW < 4 || outH < 4) return null;
+
+  const outBuf = Buffer.alloc(outW * outH * 4);
+  const dstStride = outW * 4;
+
+  for (const slice of slices) {
+    const dstX = Math.max(0, Math.round((slice.rect.x - unionBounds.x) * outScale));
+    const dstY = Math.max(0, Math.round((slice.rect.y - unionBounds.y) * outScale));
+    const dstW = Math.min(outW - dstX, Math.round(slice.rect.width * outScale));
+    const dstH = Math.min(outH - dstY, Math.round(slice.rect.height * outScale));
+    if (dstW < 1 || dstH < 1) continue;
+    const srcSize = slice.image.getSize();
+    const fitted =
+      srcSize.width === dstW && srcSize.height === dstH
+        ? slice.image
+        : slice.image.resize({ width: dstW, height: dstH, quality: 'good' });
+    const fittedSize = fitted.getSize();
+    const srcBuf = fitted.toBitmap();
+    const srcStride = fittedSize.width * 4;
+    const rowBytes = Math.min(fittedSize.width, dstW) * 4;
+    const rows = Math.min(fittedSize.height, dstH);
+    for (let row = 0; row < rows; row++) {
+      srcBuf.copy(outBuf, (dstY + row) * dstStride + dstX * 4, row * srcStride, row * srcStride + rowBytes);
+    }
+  }
+
+  return {
+    image: nativeImage.createFromBitmap(outBuf, { width: outW, height: outH }),
+    bounds: unionBounds,
+    scaleFactor: outScale,
+  };
+}
+
 /**
  * Capture a rectangle in **DIP** screen coordinates (Electron's usual space).
- * Internally converts to physical pixels using the display's scaleFactor.
+ * Supports both single-display captures (at native DPI) and rectangles spanning
+ * multiple displays (even with mixed DPI scaling).
  */
 export async function captureScreenRegion(bounds: ContextBounds): Promise<CaptureResult | null> {
   if (bounds.width < 4 || bounds.height < 4) {
@@ -89,13 +222,22 @@ export async function captureScreenRegion(bounds: ContextBounds): Promise<Captur
     return null;
   }
 
-  const point = { x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + bounds.height / 2) };
-  const display = screen.getDisplayNearestPoint(point);
-  const scale = display.scaleFactor || 1;
-  const { x: dx, y: dy, width: dw, height: dh } = display.bounds;
+  const center = { x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + bounds.height / 2) };
+  const allDisplays =
+    typeof screen.getAllDisplays === 'function' ? screen.getAllDisplays() : [screen.getDisplayNearestPoint(center)];
+  let hits = allDisplays
+    .map((display) => ({ display, rect: intersectRect(bounds, display.bounds) }))
+    .filter((h): h is { display: Electron.Display; rect: ContextBounds } => !!h.rect);
 
-  const thumbW = Math.max(1, Math.round(dw * scale));
-  const thumbH = Math.max(1, Math.round(dh * scale));
+  if (!hits.length) {
+    const nearest = screen.getDisplayNearestPoint(center);
+    const rect = intersectRect(bounds, nearest.bounds);
+    if (!rect) return null;
+    hits = [{ display: nearest, rect }];
+  }
+
+  const thumbW = Math.max(1, ...hits.map((h) => Math.round(h.display.bounds.width * (h.display.scaleFactor || 1))));
+  const thumbH = Math.max(1, ...hits.map((h) => Math.round(h.display.bounds.height * (h.display.scaleFactor || 1))));
 
   let sources: Electron.DesktopCapturerSource[];
   try {
@@ -109,79 +251,60 @@ export async function captureScreenRegion(bounds: ContextBounds): Promise<Captur
     return null;
   }
 
-  // Match by display id when possible; fall back to primary / first.
-  const displayIdStr = String(display.id);
-  let source = sources.find((s) => s.display_id === displayIdStr);
-  if (!source) {
-    source = sources.find((s) => s.id.includes(displayIdStr)) || sources[0];
-  }
-  if (!source) {
+  if (!sources.length) {
     console.error('No desktopCapturer screen source');
     return null;
   }
 
-  const full = source.thumbnail;
-  if (full.isEmpty()) {
-    console.error('Empty thumbnail from desktopCapturer');
-    if (process.platform === 'darwin' && getMacScreenRecordingStatus() === 'denied') {
-      await promptOpenMacScreenRecordingSettings();
+  const slices: DisplaySlice[] = [];
+  for (const hit of hits) {
+    const source = matchDisplaySource(hit.display, allDisplays, sources);
+    if (!source) continue;
+    if (source.thumbnail.isEmpty()) {
+      console.error('Empty thumbnail from desktopCapturer');
+      if (process.platform === 'darwin' && getMacScreenRecordingStatus() === 'denied') {
+        await promptOpenMacScreenRecordingSettings();
+      }
+      return null;
     }
+    const slice = cropSourceForRect(source, hit.display, hit.rect);
+    if (slice) slices.push(slice);
+  }
+
+  if (!slices.length) {
+    console.warn('Crop too small after scale', bounds);
     return null;
   }
 
-  // Packaged Electron on Windows often returns a thumbnail whose pixel size
-  // does not match thumbnailSize (DIP vs physical). Crop in *that* bitmap's
-  // space or OCR sees sliced glyphs ("c e n t r i f i c").
-  const fullSize = full.getSize();
-  const sx = dw > 0 ? fullSize.width / dw : scale;
-  const sy = dh > 0 ? fullSize.height / dh : scale;
-  const usedScale = (sx + sy) / 2;
-  if (Math.abs(fullSize.width - thumbW) > 2 || Math.abs(fullSize.height - thumbH) > 2) {
-    console.log('desktopCapturer thumbnail size ≠ request; cropping in bitmap space', {
-      requested: { w: thumbW, h: thumbH },
-      actual: fullSize,
-      usedScale,
-      displayScale: scale,
-    });
+  // Fast path: single display — zero resampling or extra buffer copy.
+  if (slices.length === 1) {
+    const only = slices[0];
+    if (only.pixelWidth < 4 || only.pixelHeight < 4) {
+      console.warn('Crop too small after scale', { width: only.pixelWidth, height: only.pixelHeight });
+      return null;
+    }
+    const png = only.image.toPNG();
+    return {
+      image: only.image,
+      png,
+      bounds: only.rect,
+      displayId: only.display.id,
+      imageHash: hashPng(png),
+      scaleFactor: only.scaleFactor,
+    };
   }
 
-  const clippedLeft = Math.max(dx, bounds.x);
-  const clippedTop = Math.max(dy, bounds.y);
-  const clippedRight = Math.min(dx + dw, bounds.x + bounds.width);
-  const clippedBottom = Math.min(dy + dh, bounds.y + bounds.height);
-  const clippedBounds: ContextBounds = {
-    x: clippedLeft,
-    y: clippedTop,
-    width: Math.max(0, clippedRight - clippedLeft),
-    height: Math.max(0, clippedBottom - clippedTop),
-  };
-
-  const cropX = Math.max(0, Math.round((clippedBounds.x - dx) * sx));
-  const cropY = Math.max(0, Math.round((clippedBounds.y - dy) * sy));
-  const cropW = Math.min(fullSize.width - cropX, Math.max(0, Math.round(clippedBounds.width * sx)));
-  const cropH = Math.min(fullSize.height - cropY, Math.max(0, Math.round(clippedBounds.height * sy)));
-
-  if (cropW < 4 || cropH < 4) {
-    console.warn('Crop too small after scale', { cropX, cropY, cropW, cropH });
-    return null;
-  }
-
-  let cropped: NativeImage;
-  try {
-    cropped = full.crop({ x: cropX, y: cropY, width: cropW, height: cropH });
-  } catch (error) {
-    console.error('nativeImage.crop failed', error);
-    return null;
-  }
-
-  const png = cropped.toPNG();
+  const stitched = stitchDisplaySlices(slices);
+  if (!stitched) return null;
+  const png = stitched.image.toPNG();
+  const primaryHit = screen.getDisplayNearestPoint(center);
   return {
-    image: cropped,
+    image: stitched.image,
     png,
-    bounds: clippedBounds,
-    displayId: display.id,
+    bounds: stitched.bounds,
+    displayId: primaryHit.id,
     imageHash: hashPng(png),
-    scaleFactor: usedScale,
+    scaleFactor: stitched.scaleFactor,
   };
 }
 

@@ -534,8 +534,26 @@ type PanelAnchor = {
   placed?: Array<{ x: number; y: number }>;
 };
 const panelAnchors = new WeakMap<BrowserWindow, PanelAnchor>();
-let ocrOverlayWindow: BrowserWindow | null = null;
+const ocrOverlayWindows = new Map<BrowserWindow, Electron.Display>();
+let ocrOverlayDrag: {
+  anchor: { x: number; y: number };
+  mode: 'scan' | 'pin';
+  timer: ReturnType<typeof setInterval> | null;
+  sawDown: boolean;
+} | null = null;
+let ocrOverlayDisplayListener: (() => void) | null = null;
 let contextHubWired = false;
+
+function hasOpenOcrOverlay(): boolean {
+  for (const win of ocrOverlayWindows.keys()) {
+    if (!win.isDestroyed()) return true;
+  }
+  return false;
+}
+
+function isOcrOverlayWindow(win: BrowserWindow | null | undefined): boolean {
+  return !!win && ocrOverlayWindows.has(win);
+}
 let hoverLookup: HoverLookupService | null = null;
 
 // Native selection service
@@ -694,9 +712,9 @@ function onTriggerShortcutAfterSelection(): void {
  * for (in-page-hover.ts). False when the pointer is elsewhere.
  */
 function askPageForHoverWord(): boolean {
-  if (!phevereWindowFocused(mainWindow, popupWindows, settingsWindow, ocrOverlayWindow, externalWindows)) return false;
+  if (!phevereWindowFocused(mainWindow, popupWindows, settingsWindow, ocrOverlayWindows.keys(), externalWindows)) return false;
   const win = BrowserWindow.getFocusedWindow();
-  if (!win || win.isDestroyed() || win === ocrOverlayWindow) return false;
+  if (!win || win.isDestroyed() || isOcrOverlayWindow(win)) return false;
   askPageAt(win, screen.getCursorScreenPoint());
   return true;
 }
@@ -713,7 +731,7 @@ function askPageAt(win: BrowserWindow, p: { x: number; y: number }): void {
  */
 function askOwnWindowAt(x: number, y: number): void {
   const inside = (w: BrowserWindow): boolean => {
-    if (w.isDestroyed() || !w.isVisible() || w.isMinimized() || w === ocrOverlayWindow) return false;
+    if (w.isDestroyed() || !w.isVisible() || w.isMinimized() || isOcrOverlayWindow(w)) return false;
     const b = w.getBounds();
     return x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height;
   };
@@ -783,7 +801,7 @@ function syncFixedAppShortcuts(): void {
     monitorSettings.ocrShortcut,
     () => {
       setTimeout(() => {
-        if (ocrOverlayWindow && !ocrOverlayWindow.isDestroyed()) {
+        if (hasOpenOcrOverlay()) {
           closeOcrOverlay();
           log.info('main', 'OCR ROI overlay cancelled via shortcut');
           return;
@@ -1416,7 +1434,7 @@ function buildTrayContextMenu(): Electron.Menu {
       label: t('main.tray.scanRegion'),
       accelerator: monitorSettings.ocrShortcut,
       click: () => {
-        if (ocrOverlayWindow && !ocrOverlayWindow.isDestroyed()) {
+        if (hasOpenOcrOverlay()) {
           closeOcrOverlay();
         } else {
           void startOcrRegionCapture('scan');
@@ -1426,7 +1444,7 @@ function buildTrayContextMenu(): Electron.Menu {
     {
       label: t('main.tray.pinRegion'),
       click: () => {
-        if (ocrOverlayWindow && !ocrOverlayWindow.isDestroyed()) {
+        if (hasOpenOcrOverlay()) {
           closeOcrOverlay();
         } else {
           void startOcrRegionCapture('pin');
@@ -1529,7 +1547,7 @@ async function quitPhevere(): Promise<void> {
       /* ignore */
     }
   };
-  hideWin(ocrOverlayWindow);
+  for (const w of ocrOverlayWindows.keys()) hideWin(w);
   popupWindows.forEach((w) => hideWin(w));
   hideWin(settingsWindow);
   externalWindows.forEach((w) => hideWin(w));
@@ -1585,8 +1603,9 @@ async function quitPhevere(): Promise<void> {
       /* ignore */
     }
   };
-  closeWin(ocrOverlayWindow);
-  ocrOverlayWindow = null;
+  stopOcrOverlayDrag();
+  for (const w of ocrOverlayWindows.keys()) closeWin(w);
+  ocrOverlayWindows.clear();
   popupWindows.forEach((w) => closeWin(w));
   popupWindows = [];
   closeWin(settingsWindow);
@@ -2421,7 +2440,7 @@ function wireContextCaptureHubOnce(): void {
 
   contextCaptureHub.onContext((event: ContextEvent) => {
     const focused = BrowserWindow.getFocusedWindow();
-    if (focused && focused === ocrOverlayWindow) {
+    if (hasOpenOcrOverlay() || (focused && isOcrOverlayWindow(focused))) {
       return;
     }
 
@@ -2516,102 +2535,198 @@ function registerNativeSelectionHandlerOnce(): void {
   });
 }
 
-function closeOcrOverlay(): Promise<void> {
-  const win = ocrOverlayWindow;
-  ocrOverlayWindow = null;
-  if (!win || win.isDestroyed()) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-    win.once('closed', finish);
+function stopOcrOverlayDrag(): void {
+  if (ocrOverlayDrag?.timer) clearInterval(ocrOverlayDrag.timer);
+  ocrOverlayDrag = null;
+}
+
+function unbindOcrOverlayDisplayWatch(): void {
+  if (!ocrOverlayDisplayListener) return;
+  screen.removeListener('display-added', ocrOverlayDisplayListener);
+  screen.removeListener('display-removed', ocrOverlayDisplayListener);
+  screen.removeListener('display-metrics-changed', ocrOverlayDisplayListener);
+  ocrOverlayDisplayListener = null;
+}
+
+function broadcastOcrOverlay(channel: string, payload: unknown): void {
+  for (const win of ocrOverlayWindows.keys()) {
+    if (win.isDestroyed()) continue;
     try {
-      win.hide();
-      win.close();
+      win.webContents.send(channel, payload);
     } catch {
-      finish();
+      /* closing */
     }
-    setTimeout(finish, 250).unref?.();
-  });
+  }
+}
+
+function closeOcrOverlay(): Promise<void> {
+  stopOcrOverlayDrag();
+  unbindOcrOverlayDisplayWatch();
+  const wins = Array.from(ocrOverlayWindows.keys());
+  ocrOverlayWindows.clear();
+  if (!wins.length) return Promise.resolve();
+  return Promise.all(
+    wins.map(
+      (win) =>
+        new Promise<void>((resolve) => {
+          if (!win || win.isDestroyed()) {
+            resolve();
+            return;
+          }
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          };
+          win.once('closed', finish);
+          try {
+            win.hide();
+            win.close();
+          } catch {
+            finish();
+          }
+          setTimeout(finish, 250).unref?.();
+        }),
+    ),
+  ).then((): void => undefined);
 }
 
 async function startOcrRegionCapture(mode: 'scan' | 'pin' = 'scan'): Promise<void> {
   wireContextCaptureHubOnce();
 
-  if (ocrOverlayWindow && !ocrOverlayWindow.isDestroyed()) {
-    ocrOverlayWindow.focus();
+  const cursor = screen.getCursorScreenPoint();
+  const startDisplay = screen.getDisplayNearestPoint(cursor);
+
+  if (hasOpenOcrOverlay()) {
+    broadcastOcrOverlay('ocr-overlay-mode', mode);
+    for (const [win, d] of ocrOverlayWindows.entries()) {
+      if (!win.isDestroyed() && d.id === startDisplay.id) {
+        win.focus();
+        break;
+      }
+    }
     return;
   }
 
-  const cursor = screen.getCursorScreenPoint();
-  const display = screen.getDisplayNearestPoint(cursor);
+  const displays = screen.getAllDisplays();
+  const isMulti = displays.length > 1;
+  const created: Array<{ win: BrowserWindow; display: Electron.Display }> = [];
 
-  ocrOverlayWindow = new BrowserWindow({
-    x: display.bounds.x,
-    y: display.bounds.y,
-    width: display.bounds.width,
-    height: display.bounds.height,
-    frame: false,
-    transparent: true,
-    resizable: false,
-    movable: false,
-    fullscreenable: false,
-    skipTaskbar: true,
-    alwaysOnTop: true,
-    hasShadow: false,
-    focusable: true,
-    show: false,
-    webPreferences: {
-      preload: OCR_OVERLAY_PRELOAD_WEBPACK_ENTRY,
-      additionalArguments: uiLanguageArguments(),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: false,
-    },
-  });
+  for (const display of displays) {
+    const win = new BrowserWindow({
+      x: display.bounds.x,
+      y: display.bounds.y,
+      width: display.bounds.width,
+      height: display.bounds.height,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      focusable: true,
+      show: false,
+      webPreferences: {
+        preload: OCR_OVERLAY_PRELOAD_WEBPACK_ENTRY,
+        additionalArguments: uiLanguageArguments(),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+      },
+    });
 
-  ocrOverlayWindow.setAlwaysOnTop(true, 'screen-saver');
-  ocrOverlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  ocrOverlayWindow.setIgnoreMouseEvents(false);
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    win.setIgnoreMouseEvents(false);
+    setWindowBounds(win, display.bounds);
 
-  ocrOverlayWindow.on('closed', () => {
-    ocrOverlayWindow = null;
-  });
+    ocrOverlayWindows.set(win, display);
+    win.on('closed', () => {
+      // If one overlay is closed externally (e.g. Alt+F4/Cmd+W), dismiss all sibling overlays too.
+      if (ocrOverlayWindows.delete(win) && hasOpenOcrOverlay()) {
+        void closeOcrOverlay();
+      } else if (!hasOpenOcrOverlay()) {
+        stopOcrOverlayDrag();
+        unbindOcrOverlayDisplayWatch();
+      }
+    });
+    created.push({ win, display });
+  }
+
+  ocrOverlayDisplayListener = () => {
+    void closeOcrOverlay();
+  };
+  screen.on('display-added', ocrOverlayDisplayListener);
+  screen.on('display-removed', ocrOverlayDisplayListener);
+  screen.on('display-metrics-changed', ocrOverlayDisplayListener);
 
   try {
-    const entryUrl =
-      mode === 'pin'
-        ? `${OCR_OVERLAY_WEBPACK_ENTRY}${OCR_OVERLAY_WEBPACK_ENTRY.includes('?') ? '&' : '?'}mode=pin`
-        : OCR_OVERLAY_WEBPACK_ENTRY;
-    await ocrOverlayWindow.loadURL(entryUrl);
-    ocrOverlayWindow.show();
-    ocrOverlayWindow.focus();
-    log.info('main', 'OCR region overlay opened', { mode });
+    const sep = OCR_OVERLAY_WEBPACK_ENTRY.includes('?') ? '&' : '?';
+    await Promise.all(
+      created.map(({ win, display }) => {
+        const active = display.id === startDisplay.id ? 1 : 0;
+        const entryUrl = `${OCR_OVERLAY_WEBPACK_ENTRY}${sep}mode=${mode}&ox=${display.bounds.x}&oy=${display.bounds.y}&multi=${isMulti ? 1 : 0}&active=${active}`;
+        return win.loadURL(entryUrl);
+      }),
+    );
+    let activeWin: BrowserWindow | null = null;
+    for (const { win, display } of created) {
+      if (win.isDestroyed() || !ocrOverlayWindows.has(win)) continue;
+      // Repeat setWindowBounds before show so Windows mixed-DPI scaling never shrinks secondary overlays.
+      setWindowBounds(win, display.bounds);
+      const actual = win.getBounds();
+      try {
+        win.webContents.send('ocr-overlay-bounds', { x: actual.x, y: actual.y });
+      } catch {
+        /* ignore */
+      }
+      if (display.id === startDisplay.id) {
+        activeWin = win;
+      } else {
+        win.showInactive();
+      }
+    }
+    if (activeWin && !activeWin.isDestroyed() && ocrOverlayWindows.has(activeWin)) {
+      activeWin.show();
+      activeWin.focus();
+    } else if (created[0] && !created[0].win.isDestroyed() && ocrOverlayWindows.has(created[0].win)) {
+      created[0].win.show();
+      created[0].win.focus();
+    }
+    log.info('main', 'OCR region overlay opened', { mode, displays: displays.length });
   } catch (error) {
     log.error('main', 'Failed to open OCR overlay', { err: String(error) });
-    closeOcrOverlay();
+    void closeOcrOverlay();
   }
 }
 
-async function handleOcrRegionSelected(region: {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  mode?: 'scan' | 'pin';
-}): Promise<void> {
-  const overlayBounds = ocrOverlayWindow?.getBounds();
+async function handleOcrRegionSelected(
+  region: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    mode?: 'scan' | 'pin';
+    global?: boolean;
+  },
+  senderWin?: BrowserWindow | null,
+): Promise<void> {
+  const displayOrigin =
+    region.global
+      ? { x: 0, y: 0 }
+      : (senderWin && !senderWin.isDestroyed() ? senderWin.getBounds() : null) ||
+        (senderWin ? ocrOverlayWindows.get(senderWin)?.bounds : null) || { x: 0, y: 0 };
   await closeOcrOverlay();
   if (ocrScanInFlight) return;
   ocrScanInFlight = true;
 
-  // Overlay uses client/DIP coords relative to its window; map to screen DIP.
+  // Overlay uses local DIP coords relative to its display unless already global DIP.
   const screenRegion = {
-    x: Math.round((overlayBounds?.x || 0) + region.x),
-    y: Math.round((overlayBounds?.y || 0) + region.y),
+    x: Math.round(displayOrigin.x + region.x),
+    y: Math.round(displayOrigin.y + region.y),
     width: Math.round(region.width),
     height: Math.round(region.height),
   };
@@ -2772,8 +2887,95 @@ function showOcrResult(
   }
 }
 
-ipcMain.on('ocr-overlay-complete', (_event, region) => {
-  void handleOcrRegionSelected(region);
+function finishMultiOverlayDrag(overrideMode?: 'scan' | 'pin'): void {
+  const drag = ocrOverlayDrag;
+  if (!drag) return;
+  stopOcrOverlayDrag();
+  const cur = screen.getCursorScreenPoint();
+  const x = Math.min(drag.anchor.x, cur.x);
+  const y = Math.min(drag.anchor.y, cur.y);
+  const width = Math.abs(cur.x - drag.anchor.x);
+  const height = Math.abs(cur.y - drag.anchor.y);
+  const finalMode = overrideMode === 'pin' || overrideMode === 'scan' ? overrideMode : drag.mode;
+  if (width < 10 || height < 10) {
+    void closeOcrOverlay();
+    showWorkProgress(cur.x, cur.y, {
+      title: t('main.progress.regionTooSmall'),
+      subtitle: t('main.progress.selectLargerArea'),
+    });
+    closeWorkProgressAfter(1600);
+    return;
+  }
+  void handleOcrRegionSelected({ x, y, width, height, mode: finalMode, global: true });
+}
+
+ipcMain.on('ocr-overlay-complete', (event, region) => {
+  const senderWin = BrowserWindow.fromWebContents(event.sender);
+  void handleOcrRegionSelected(region, senderWin);
+});
+
+ipcMain.on('ocr-overlay-set-mode', (_event, mode: 'scan' | 'pin') => {
+  const next = mode === 'pin' ? 'pin' : 'scan';
+  if (ocrOverlayDrag) ocrOverlayDrag.mode = next;
+  broadcastOcrOverlay('ocr-overlay-mode', next);
+});
+
+ipcMain.on('ocr-overlay-activate', (event) => {
+  if (ocrOverlayDrag) return;
+  const senderWin = BrowserWindow.fromWebContents(event.sender);
+  if (!senderWin || senderWin.isDestroyed() || !ocrOverlayWindows.has(senderWin)) return;
+  for (const win of ocrOverlayWindows.keys()) {
+    if (win.isDestroyed()) continue;
+    try {
+      win.webContents.send('ocr-overlay-active', win === senderWin);
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    senderWin.focus();
+  } catch {
+    /* ignore */
+  }
+});
+
+ipcMain.on('ocr-overlay-drag-start', (event, req: { x?: number; y?: number; mode?: 'scan' | 'pin' }) => {
+  stopOcrOverlayDrag();
+  const senderWin = BrowserWindow.fromWebContents(event.sender);
+  const winBounds = senderWin && !senderWin.isDestroyed() ? senderWin.getBounds() : ocrOverlayWindows.get(senderWin!)?.bounds;
+  const anchor =
+    winBounds && typeof req?.x === 'number' && typeof req?.y === 'number'
+      ? { x: Math.round(winBounds.x + req.x), y: Math.round(winBounds.y + req.y) }
+      : screen.getCursorScreenPoint();
+  const dragMode = req?.mode === 'pin' ? 'pin' : 'scan';
+  const push = () => {
+    if (!ocrOverlayDrag) return;
+    const cur = screen.getCursorScreenPoint();
+    const down = isPrimaryMouseDown();
+    if (down) ocrOverlayDrag.sawDown = true;
+    else if (ocrOverlayDrag.sawDown) {
+      finishMultiOverlayDrag();
+      return;
+    }
+    const rect = {
+      x: Math.min(ocrOverlayDrag.anchor.x, cur.x),
+      y: Math.min(ocrOverlayDrag.anchor.y, cur.y),
+      width: Math.abs(cur.x - ocrOverlayDrag.anchor.x),
+      height: Math.abs(cur.y - ocrOverlayDrag.anchor.y),
+    };
+    broadcastOcrOverlay('ocr-overlay-rect', { rect, cursor: cur });
+  };
+  ocrOverlayDrag = {
+    anchor,
+    mode: dragMode,
+    timer: setInterval(push, 16),
+    sawDown: isPrimaryMouseDown(),
+  };
+  push();
+});
+
+ipcMain.on('ocr-overlay-drag-end', (_event, mode?: 'scan' | 'pin') => {
+  finishMultiOverlayDrag(mode);
 });
 
 ipcMain.on('ocr-overlay-cancel', (_event, reason?: string) => {
@@ -2924,7 +3126,7 @@ async function readForegroundWindowOcr(): Promise<void> {
   }
 
   // Avoid OCR of Phevere chrome when it is focused.
-  if (phevereWindowFocused(mainWindow, popupWindows, settingsWindow, ocrOverlayWindow, externalWindows)) {
+  if (phevereWindowFocused(mainWindow, popupWindows, settingsWindow, ocrOverlayWindows.keys(), externalWindows)) {
     log.info('main', 'Read-window skipped — Phevere focused');
     return;
   }
@@ -3193,7 +3395,8 @@ function ensureHoverLookup(): HoverLookupService {
       wasMousePressed: primaryMousePressedSinceLastPoll,
       isBlocked: () =>
         isPrimaryMouseDown() ||
-        phevereWindowFocused(mainWindow, popupWindows, settingsWindow, ocrOverlayWindow, externalWindows),
+        hasOpenOcrOverlay() ||
+        phevereWindowFocused(mainWindow, popupWindows, settingsWindow, ocrOverlayWindows.keys(), externalWindows),
       skipOcr: () => {
         if (ocrScanInFlight) return true;
         if (getOcrStatus().needsPack) return true;
@@ -3390,7 +3593,7 @@ ipcMain.handle('monitor-toggle-hover', () => {
 });
 
 ipcMain.handle('start-ocr-region', () => {
-  if (ocrOverlayWindow && !ocrOverlayWindow.isDestroyed()) {
+  if (hasOpenOcrOverlay()) {
     closeOcrOverlay();
     return { success: true, open: false };
   }
