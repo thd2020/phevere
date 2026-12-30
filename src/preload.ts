@@ -540,6 +540,9 @@ contextBridge.exposeInMainWorld('popupAPI', {
   notifyClicked: () => {
     ipcRenderer.send('popup-clicked');
   },
+  setPinned: (pinned: boolean) => {
+    ipcRenderer.send('popup-set-pinned', !!pinned);
+  },
 });
 
 // Expose Wikipedia API
@@ -870,6 +873,7 @@ declare global {
       notifyMouseEnter: () => void;
       notifyMouseLeave: () => void;
       notifyClicked: () => void;
+      setPinned?: (pinned: boolean) => void;
     };
     vocabAPI: {
       list: (limit?: number) => Promise<any[]>;

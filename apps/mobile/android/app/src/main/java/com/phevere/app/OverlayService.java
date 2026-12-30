@@ -35,6 +35,7 @@ public class OverlayService extends Service implements NativeBridge.Target, Brid
   private String pendingJsId;
   private String pendingSaveText;
   private boolean pageReady;
+  private boolean pinned;
   private final NotebookClose closer = new NotebookClose();
 
   public static void show(Context ctx, String text) {
@@ -81,8 +82,8 @@ public class OverlayService extends Service implements NativeBridge.Target, Brid
         closer.cancel();
         showWindow(true);
       }
-      if (anchor != null) {
-        // Like desktop: each new selection brings the pop-up next to that word.
+      if (anchor != null && !pinned) {
+        // Like desktop: each new selection brings the pop-up next to that word unless pinned.
         WindowManager.LayoutParams lp = (WindowManager.LayoutParams) root.getLayoutParams();
         PopupLayout.place(lp, this, anchor);
         wm.updateViewLayout(root, lp);
@@ -130,9 +131,10 @@ public class OverlayService extends Service implements NativeBridge.Target, Brid
       PopupLayout.resizable(root, this,
           () -> (WindowManager.LayoutParams) root.getLayoutParams(), next -> wm.updateViewLayout(root, next));
       // Like desktop: a tap anywhere outside closes the popup (the tap still reaches that app).
-      // The keyboard is also "outside", so keep the popup while typing in it.
+      // The keyboard is also "outside", so keep the popup while typing in it or while pinned.
       root.setOnTouchListener((view, event) -> {
         if (event.getActionMasked() != android.view.MotionEvent.ACTION_OUTSIDE) return false;
+        if (pinned) return false;
         androidx.core.view.WindowInsetsCompat insets = androidx.core.view.ViewCompat.getRootWindowInsets(view);
         if (insets != null && insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime())) return false;
         closeStrip();
@@ -238,12 +240,24 @@ public class OverlayService extends Service implements NativeBridge.Target, Brid
   }
 
   @Override
+  public boolean canPinPopup() {
+    return true;
+  }
+
+  @Override
+  public void setPopupPinned(boolean pinned) {
+    this.pinned = pinned;
+  }
+
+  @Override
   public void closeStrip() {
+    pinned = false;
     closer.run(web, () -> showWindow(false), this::stopSelf);
   }
 
   @Override
   public void expandToFullApp(String query) {
+    pinned = false;
     Intent i = new Intent(this, MainActivity.class);
     if (query != null && !query.isEmpty()) i.putExtra(CapturePrefs.EXTRA_QUERY, query);
     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -297,6 +311,7 @@ public class OverlayService extends Service implements NativeBridge.Target, Brid
 
   @Override
   public void onDestroy() {
+    pinned = false;
     closer.cancel();
     Notebook.unregister(this);
     if (wm != null && root != null) {

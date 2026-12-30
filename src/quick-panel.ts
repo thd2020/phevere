@@ -5,7 +5,7 @@
  * (src/services/quick-translate.ts); this page only shows and picks.
  */
 import './fonts';
-import { languageDisplayName, tHtml } from '@phevere/core/i18n/runtime';
+import { languageDisplayName, t, tHtml } from '@phevere/core/i18n/runtime';
 import type { QuickPanelOpen } from './quick-panel-preload';
 import { windowLanguageReady } from './ui-language';
 
@@ -19,12 +19,15 @@ const api = (window as any).quickPanelAPI as {
   translate: (from: string, to: string, provider: string) => Promise<{ text: string; language: string; detected?: string } | null>;
   choose: (text: string) => void;
   cancel: () => void;
+  setPinned?: (pinned: boolean) => void;
   resize: (height: number) => void;
 };
 
 const fromEl = document.getElementById('qpFrom') as HTMLSelectElement;
 const toEl = document.getElementById('qpTo') as HTMLSelectElement;
 const swapEl = document.getElementById('qpSwap') as HTMLButtonElement;
+const pinEl = document.getElementById('qpPin') as HTMLButtonElement | null;
+const closeEl = document.getElementById('qpClose') as HTMLButtonElement | null;
 const sourceEl = document.getElementById('qpSource') as HTMLElement;
 const listEl = document.getElementById('qpList') as HTMLUListElement;
 
@@ -32,8 +35,21 @@ let providers: QuickPanelOpen['providers'] = [];
 let results = new Map<string, Result>();
 let active = 0;
 let generation = 0;
+let pinned = false;
 /** Enter pressed while the active engine was still working: paste as soon as it answers. */
 let chooseWhenReady = false;
+
+function setPinned(next: boolean, notify = true): void {
+  pinned = !!next;
+  if (pinEl) {
+    pinEl.classList.toggle('is-pinned', pinned);
+    pinEl.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+    const label = t(pinned ? 'common.unpin' : 'common.pin');
+    pinEl.title = label;
+    pinEl.setAttribute('aria-label', label);
+  }
+  if (notify) api.setPinned?.(pinned);
+}
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -123,6 +139,7 @@ api.onOpen((p) => {
     providers = p.providers;
     active = 0;
     chooseWhenReady = false;
+    setPinned(!!p.pinned, false);
     sourceEl.textContent = p.text;
     fillLanguages(p.languages, p.from, p.to);
     translateAll();
@@ -141,6 +158,9 @@ swapEl.addEventListener('click', () => {
   toEl.value = from;
   translateAll();
 });
+
+pinEl?.addEventListener('click', () => setPinned(!pinned));
+closeEl?.addEventListener('click', () => api.cancel());
 
 listEl.addEventListener('click', (ev) => {
   if ((window.getSelection()?.toString() || '').trim()) return;

@@ -23,4 +23,6 @@ export default {
   'common.translate': '翻訳',
   'common.edit': '編集',
   'common.ok': 'OK',
+  'common.pin': '固定',
+  'common.unpin': '固定を解除',
 } satisfies Partial<Catalog>;

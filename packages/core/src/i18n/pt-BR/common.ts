@@ -23,4 +23,6 @@ export default {
   'common.translate': 'Traduzir',
   'common.edit': 'Editar',
   'common.ok': 'OK',
+  'common.pin': 'Fixar',
+  'common.unpin': 'Desafixar',
 } satisfies Partial<Catalog>;

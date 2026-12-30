@@ -50,7 +50,8 @@ const context = vm.createContext({
   lastSelectedText: 'repeat', lastPopupAt: 0, lastPopupText: '', popupWindows: [], inFlightPopup: null,
   placePopupNearPoint: (x, y) => ({ x: x - 4000, y, displayId: 1 }),
   setWindowBounds: (window, rect) => window.setBounds(rect, false),
-  stripTargets: new WeakMap(), closingPopups: new WeakSet(), hoverLookup: null,
+  stripTargets: new WeakMap(), closingPopups: new WeakSet(), pinnedPopups: new WeakSet(), hoverLookup: null,
+  popupFocusOrder: [],
   panelAnchors: new WeakMap(),
   placePanelNearPoint: (x, y, _w, h) => ({ x: x - 4000, y: y + 14, height: h, displayId: 1 }),
   physicalToDip: (x, y) => ({ x, y }),
@@ -67,7 +68,7 @@ const context = vm.createContext({
   rememberLookupSource: () => {},
   log: { debug() {}, warn() {}, error() {} }, setTimeout,
 });
-vm.runInContext(ts.transpileModule(['PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'applyPanelTarget', 'createPopupWindow', 'onTriggerShortcutAfterSelection']
+vm.runInContext(ts.transpileModule(['frontPopup', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'applyPanelTarget', 'createPopupWindow', 'onTriggerShortcutAfterSelection']
   .map(declaration).join('\n'), {}).outputText, context);
 const tick = () => new Promise((resolve) => setTimeout(resolve, 80));
 async function loaded(window) {
@@ -147,12 +148,33 @@ app.whenReady().then(async () => {
     assert.equal(created, 4, 'a repeated event within a second is skipped');
     context.onTriggerShortcutAfterSelection();
     assert.equal(created, 4, 'the trigger shortcut reuses the full pop-up');
+    // Pinning keeps the full pop-up open on blur and lets a new lookup open beside it.
+    context.pinnedPopups.add(panel);
+    assert.equal(context.frontPopup(), undefined, 'frontPopup skips pinned pop-ups for outside clicks');
+    panel.emit('blur');
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    assert.ok(!panel.isDestroyed(), 'blur must not close a pinned pop-up');
+    now += 10;
+    context.lastSelectionEvent = { text: 'third', x: 340, y: 240, timestamp: now, coordSpace: 'dip' };
+    context.createPopupWindow(340, 240);
+    assert.equal(created, 5, 'a new lookup opens a separate pop-up instead of overwriting a pinned one');
+    const beside = context.popupWindows.at(-1);
+    await loaded(beside);
+    assert.equal(panel.lookupText, 'second', 'the pinned pop-up keeps its word');
+    assert.equal(beside.lookupText, 'third', 'the new pop-up shows the new word');
+    assert.equal(context.frontPopup(), beside, 'outside clicks still target the unpinned pop-up');
+    // Blurring the pinned pop-up to outside Phevere still dismisses the unpinned pop-up behind it.
+    panel.emit('blur');
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    assert.ok(!panel.isDestroyed(), 'the pinned pop-up stays open');
+    assert.ok(beside.isDestroyed(), 'the unpinned pop-up behind it closes when focus leaves Phevere');
+    context.pinnedPopups.delete(panel);
     await close(panel);
     now += 10;
     context.onTriggerShortcutAfterSelection();
-    assert.equal(created, 5, 'once closed, the trigger opens the word again');
+    assert.equal(created, 6, 'once closed, the trigger opens the word again');
     assert.deepEqual(context.popupWindows.at(-1).getSize(), [460, 500]);
-    console.log('Popup retrigger passed immediate same-word reopen, loading-strip coalescing, automatic debounce, new-word retarget, expanded-panel preservation, expiry, disabled mode, and the full pop-up opened full and reused.');
+    console.log('Popup retrigger passed immediate same-word reopen, loading-strip coalescing, automatic debounce, new-word retarget, expanded-panel preservation, pinning, expiry, disabled mode, and the full pop-up opened full and reused.');
   } finally {
     for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) await close(window);
   }

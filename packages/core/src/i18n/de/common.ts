@@ -23,4 +23,6 @@ export default {
   'common.translate': 'Übersetzen',
   'common.edit': 'Bearbeiten',
   'common.ok': 'OK',
+  'common.pin': 'Anheften',
+  'common.unpin': 'Lösen',
 } satisfies Partial<Catalog>;

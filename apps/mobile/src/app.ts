@@ -698,6 +698,8 @@ let scanSheet: SheetState = 'closed';
 
 const stripMode = new URLSearchParams(window.location.search).get('mode') === 'strip';
 let stripExpanding = false;
+let stripCanPin = false;
+let stripPinned = false;
 if (stripMode) document.documentElement.dataset.mode = 'strip';
 
 const history: string[] = [];
@@ -1348,7 +1350,7 @@ function paintPage(): void {
   const lexiconFill = tab === 'lookup' && resultTab === 'lexicon' && !!result;
   root.innerHTML = `
     <div class="shell${tab === 'settings' ? ' shell-settings' : ''}${lexiconFill ? ' shell-lexicon' : ''}${resultTab === 'wikipedia' && wikiArticle ? ' shell-wiki' : ''}">
-      ${stripMode ? popupBarHtml(canBack || wikiCanBack(), canFwd, !!query) : appBarHtml(tab, draft, canBack, canFwd, accountButtonHtml(accountState, accountOpen))}
+      ${stripMode ? popupBarHtml(canBack || wikiCanBack(), canFwd, !!query, stripCanPin, stripPinned) : appBarHtml(tab, draft, canBack, canFwd, accountButtonHtml(accountState, accountOpen))}
       <main class="page">${body}</main>
     </div>
     ${stripMode ? '' : navHtml(tab)}
@@ -4191,10 +4193,24 @@ async function handleAct(act: string, target: HTMLElement, e: Event): Promise<vo
     case 'overlay-perm':
       if (hasNativeBridge()) void nativeCall('requestOverlayPermission', {});
       return;
+    case 'pin-strip':
+      if (!stripCanPin) return;
+      stripPinned = !stripPinned;
+      if (hasNativeBridge()) void nativeCall('setPopupPinned', { pinned: stripPinned });
+      paint();
+      return;
     case 'close-strip':
+      if (stripPinned) {
+        stripPinned = false;
+        paint();
+      }
       if (hasNativeBridge()) void nativeCall('closeStrip', {});
       return;
     case 'expand-strip':
+      if (stripPinned) {
+        stripPinned = false;
+        paint();
+      }
       if (hasNativeBridge()) void nativeCall('expandStrip', { q: query });
       else window.location.href = `${window.location.pathname}${query ? `?q=${encodeURIComponent(query)}` : ''}`;
       return;
@@ -4498,7 +4514,11 @@ export async function startApp(): Promise<void> {
   window.visualViewport?.addEventListener('resize', sizeLexiconPane, { passive: true });
   if (hasNativeBridge()) {
     try {
-      const pending = await nativeCall<{ text?: string; origin?: string }>('getPendingText', {});
+      const pending = await nativeCall<{ text?: string; origin?: string; canPin?: boolean }>('getPendingText', {});
+      if (stripMode && pending.canPin) {
+        stripCanPin = true;
+        paint();
+      }
       if (pending.text) {
         void takeIncomingSource();
         void lookup(pending.text);

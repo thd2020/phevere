@@ -22,4 +22,6 @@ export default {
   'common.translate': 'Translate',
   'common.edit': 'Edit',
   'common.ok': 'OK',
+  'common.pin': 'Pin',
+  'common.unpin': 'Unpin',
 };

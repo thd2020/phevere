@@ -23,4 +23,6 @@ export default {
   'common.translate': '번역',
   'common.edit': '편집',
   'common.ok': '확인',
+  'common.pin': '고정',
+  'common.unpin': '고정 해제',
 } satisfies Partial<Catalog>;

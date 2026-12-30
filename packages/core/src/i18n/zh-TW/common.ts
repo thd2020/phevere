@@ -23,4 +23,6 @@ export default {
   'common.translate': '翻譯',
   'common.edit': '編輯',
   'common.ok': '確定',
+  'common.pin': '釘選',
+  'common.unpin': '取消釘選',
 } satisfies Partial<Catalog>;

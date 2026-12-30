@@ -98,7 +98,7 @@ async function startupAndGestures(floatingStrip) {
       if (method === 'getCapturePrefs') return { platform: 'android', floatingStrip };
       if (method === 'getPendingText') {
         assert.equal(typeof window.__pvIncoming, 'function', 'handler must exist before native handshake');
-        return { text: 'first', origin: 'process-text' };
+        return { text: 'first', origin: 'process-text', canPin: floatingStrip };
       }
       return {};
     },
@@ -117,7 +117,9 @@ async function startupAndGestures(floatingStrip) {
     './platform/updates': { startPhoneUpdates: async () => { throw new Error('the pop-up must not check for updates'); } },
     './app-update': { updateStatusText: () => '' },
     './views': {
-      esc: (s) => s, lookupBody: ({ result }) => JSON.stringify(result), appBarHtml: (_t, q) => q, popupBarHtml: () => '', lexiconSenses: (r) => (r && r.definitions) || [],
+      esc: (s) => s, lookupBody: ({ result }) => JSON.stringify(result), appBarHtml: (_t, q) => q,
+      popupBarHtml: (_b, _f, _w, canPin, pinned) => (canPin ? `[pin:${pinned ? 'on' : 'off'}]` : '[pin:none]'),
+      lexiconSenses: (r) => (r && r.definitions) || [],
       // Settings state the shell creates at start-up; its shape does not matter here.
       emptyLibraryState: () => ({ openDetails: new Set(), packProgress: null, inspecting: null, inspectorEntering: false, packDetails: new Map() }),
       keyPresent: () => false,
@@ -142,6 +144,20 @@ async function startupAndGestures(floatingStrip) {
   events.touchend({ changedTouches: [{ clientX: 55, clientY: 100 }] });
   assert.equal(calls.filter((c) => c.method === 'expandStrip').length, floatingStrip ? 0 : 1);
   assert.ok(!root.innerHTML.includes('strip-actions'), 'extra button strip must be absent');
+  assert.ok(root.innerHTML.includes(floatingStrip ? '[pin:off]' : '[pin:none]'), 'pin control appears only on the floating pop-up');
+  const pinTarget = { dataset: { act: 'pin-strip' }, classList: { contains: () => false }, closest: () => null };
+  events.click({ target: { closest: (sel) => (sel === '[data-act]' ? pinTarget : null) } });
+  await tick();
+  if (floatingStrip) {
+    assert.ok(root.innerHTML.includes('[pin:on]'), 'tapping pin marks the floating pop-up pinned');
+    assert.deepEqual(calls.filter((c) => c.method === 'setPopupPinned').map((c) => c.params.pinned), [true]);
+    events.click({ target: { closest: (sel) => (sel === '[data-act]' ? pinTarget : null) } });
+    await tick();
+    assert.ok(root.innerHTML.includes('[pin:off]'), 'tapping pin again unpins the floating pop-up');
+    assert.deepEqual(calls.filter((c) => c.method === 'setPopupPinned').map((c) => c.params.pinned), [true, false]);
+  } else {
+    assert.deepEqual(calls.filter((c) => c.method === 'setPopupPinned'), [], 'non-floating sheet never calls setPopupPinned');
+  }
   window.__pvIncoming('third', 'process-text');
   assert.equal(lookups[2].q, 'third');
   releaseNotebook([]);

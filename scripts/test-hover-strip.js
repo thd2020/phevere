@@ -155,6 +155,7 @@ const context = vm.createContext({
   lastPopupAt: 0,
   lastPopupText: '',
   popupWindows: [],
+  popupFocusOrder: [],
   inFlightPopup: null,
   contextHubWired: false,
   contextCaptureHub: hub,
@@ -196,7 +197,7 @@ function declaration(name) {
   return statement.getText(ast);
 }
 vm.runInContext(transpile([
-  'stripTargets', 'closingPopups', 'panelAnchors', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'focusWentToNewerPopup', 'applyPanelTarget', 'setLastSelectionEvent', 'hoverYieldsToSelection',
+  'frontPopup', 'stripTargets', 'closingPopups', 'pinnedPopups', 'panelAnchors', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'focusWentToNewerPopup', 'applyPanelTarget', 'setLastSelectionEvent', 'hoverYieldsToSelection',
   'onTriggerShortcutAfterSelection', 'askPageForHoverWord', 'askPageAt', 'createPopupWindow', 'wireContextCaptureHubOnce',
 ].map(declaration).join('\n') + '\nglobalThis.createPopupWindow = createPopupWindow;'), context);
 context.wireContextCaptureHubOnce();

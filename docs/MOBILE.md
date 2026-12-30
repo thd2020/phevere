@@ -1,5 +1,7 @@
 # Phevere on Android and iOS
 
+2026-12-30: Android's floating pop-up now has a Pin button next to Close; while pinned, tapping outside leaves the pop-up open and keeps it in place while you interact with the app behind it.
+
 2026-12-26: Offline dictionary packs on Android and iOS now live in a dedicated on-disk `offline.sqlite` database streamed in small batches instead of inside the in-memory `phevere.sqlite` notebook, preventing out-of-memory crashes when installing multiple large packs or launching the app; existing packs inside `phevere.sqlite` are migrated and compacted automatically on startup without losing saved words.
 
 2026-12-25: Settings → Offline downloads and removals now confirm through the app's own dialog (fixing taps doing nothing on Android and iOS) and flush to disk before reporting completion; recent lookups now have a per-word remove button and Clear history with Undo.

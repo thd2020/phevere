@@ -36,6 +36,11 @@ final class BridgeRouter {
     void launchSaveFile(String name);
     void closeStrip();
     void expandToFullApp(String query);
+    /** True when the floating overlay pop-up can be pinned to ignore taps outside it. */
+    default boolean canPinPopup() {
+      return false;
+    }
+    default void setPopupPinned(boolean pinned) {}
     void requestOverlayPermission();
     void requestNotifications();
     void openNotificationSettings();
@@ -148,6 +153,7 @@ final class BridgeRouter {
                 String origin = host.takePendingOrigin();
                 out.put("text", text == null ? JSONObject.NULL : text);
                 out.put("origin", origin == null ? JSONObject.NULL : origin);
+                out.put("canPin", host.canPinPopup());
                 resolve(id, out);
               } catch (Exception e) { fail(id, e.getMessage()); }
             });
@@ -363,6 +369,12 @@ final class BridgeRouter {
             host.runUi(host::closeStrip);
             resolve(id, new JSONObject().put("ok", true));
             break;
+          case "setPopupPinned": {
+            boolean pinned = p.optBoolean("pinned", false);
+            host.runUi(() -> host.setPopupPinned(pinned));
+            resolve(id, new JSONObject().put("ok", true));
+            break;
+          }
           case "setBarSlot":
             CapturePrefs.setBarSlot(host.context(), p.optInt("slot", -1));
             resolve(id, new JSONObject().put("ok", true));

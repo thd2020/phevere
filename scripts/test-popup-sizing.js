@@ -76,7 +76,7 @@ async function visibleControls(label) {
       return { id: b.id || b.dataset.tab, left: r.left, right: r.right, bottom: r.bottom };
     }) };
   })()`);
-  assert.equal(data.controls.length, label === 'strip' ? 10 : 12, label);
+  assert.equal(data.controls.length, label === 'strip' ? 10 : 13, label);
   for (const b of data.controls) {
     assert.ok(b.left >= 0 && b.right <= data.width && b.bottom <= data.height,
       `${label}: ${b.id} clipped at ${JSON.stringify(data)}`);
@@ -100,7 +100,12 @@ app.whenReady().then(async () => {
       add: async payload => (entry = { ...payload, id:'test-entry' }),
       remove: async () => { entry = null; },
     });
+    contextBridge.exposeInMainWorld('popupAPI', {
+      setPinned: (pinned) => ipcRenderer.send('test-pin', !!pinned),
+    });
   `);
+  const pinEvents = [];
+  ipcMain.on('test-pin', (_event, pinned) => pinEvents.push(pinned));
   win = new BrowserWindow({ width: 315, height: 36, frame: false, show: false,
     webPreferences: { preload, contextIsolation: true, backgroundThrottling: false } });
   ipcMain.on('test-resize', (_event, request) => {
@@ -127,6 +132,15 @@ app.whenReady().then(async () => {
   await js(`document.getElementById('vocabHeartIcon').click()`);
   await tick();
   assert.equal(await js(`document.getElementById('vocabHeartIcon').getAttribute('aria-pressed')`), 'false');
+  await js(`document.getElementById('pinIcon').click()`);
+  await tick();
+  assert.equal(await js(`document.getElementById('pinIcon').getAttribute('aria-pressed')`), 'true');
+  assert.equal(await js(`document.getElementById('pinIcon').classList.contains('is-pinned')`), true);
+  assert.deepEqual(pinEvents, [true]);
+  await js(`document.getElementById('pinIcon').click()`);
+  await tick();
+  assert.equal(await js(`document.getElementById('pinIcon').getAttribute('aria-pressed')`), 'false');
+  assert.deepEqual(pinEvents, [true, false]);
   // Rapid collapse/expand queues height fitting before the native resize is observed.
   for (let i = 0; i < 10; i++) {
     await js(`collapseToolbar(); expandToolbar(); fitPanelHeight()`);

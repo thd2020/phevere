@@ -144,6 +144,7 @@ const ICO = {
   az: '<svg viewBox="0 0 24 24" class="ico-line"><path d="M3.5 17 7 7l3.5 10M4.8 13.5h4.4M14 7h6l-6 10h6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   copy: '<svg viewBox="0 0 24 24" class="ico-line"><path d="M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1zM5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   web: '<svg viewBox="0 0 24 24" class="ico-line"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM20 20l-4.8-4.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  pin: '<svg viewBox="0 0 24 24" class="ico-line"><path class="pin-fill" d="M14.5 4.5 19.5 9.5 16.5 10.5 13.5 13.5 13.5 16.5 7.5 10.5 10.5 10.5 13.5 7.5Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.5 13.5 4.5 19.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 
   back: '<svg viewBox="0 0 24 24"><path d="M15.5 19.5 8 12l7.5-7.5 1.5 1.5L11 12l6 6z"/></svg>',
   fwd: '<svg viewBox="0 0 24 24"><path d="M8.5 4.5 16 12l-7.5 7.5-1.5-1.5 6-6-6-6z"/></svg>',
@@ -193,8 +194,9 @@ export function appBarHtml(tab: Tab, query: string, canBack: boolean, canFwd: bo
     </div>`;
 }
 
-/** Pop-up: one slim row — history on the left, open-in-app and close on the right. */
-export function popupBarHtml(canBack: boolean, canFwd: boolean, hasWord = false): string {
+/** Pop-up: one slim row — history on the left, open-in-app, pin (when floating) and close on the right. */
+export function popupBarHtml(canBack: boolean, canFwd: boolean, hasWord = false, canPin = false, pinned = false): string {
+  const pinLabel = tHtml(pinned ? 'common.unpin' : 'common.pin');
   return `
     <div class="popup-bar">
       <button type="button" class="icon-btn" data-act="back" ${canBack ? '' : 'disabled'} aria-label="${tHtml('common.back')}">${ICO.back}</button>
@@ -203,6 +205,7 @@ export function popupBarHtml(canBack: boolean, canFwd: boolean, hasWord = false)
       ${hasWord ? `<button type="button" class="icon-btn" data-act="copy" aria-label="${tHtml('common.copy')}" title="${tHtml('common.copy')}">${ICO.copy}</button>
       <button type="button" class="icon-btn" data-act="web-search" aria-label="${tHtml('mobile.bar.searchWeb')}" title="${tHtml('mobile.bar.searchWeb')}">${ICO.web}</button>` : ''}
       <button type="button" class="icon-btn" data-act="expand-strip" aria-label="${tHtml('mobile.bar.openInApp')}" title="${tHtml('mobile.bar.openInApp')}">${ICO.expand}</button>
+      ${canPin ? `<button type="button" class="icon-btn icon-pin${pinned ? ' is-pinned' : ''}" data-act="pin-strip" aria-pressed="${pinned ? 'true' : 'false'}" aria-label="${pinLabel}" title="${pinLabel}">${ICO.pin}</button>` : ''}
       <button type="button" class="icon-btn" data-act="close-strip" aria-label="${tHtml('common.close')}">${ICO.close}</button>
     </div>`;
 }

@@ -305,7 +305,7 @@ function stopOutsideClickWatch(): void {
 }
 
 function frontPopup(): BrowserWindow | undefined {
-  const live = popupWindows.filter((w) => !w.isDestroyed() && w.isVisible());
+  const live = popupWindows.filter((w) => !w.isDestroyed() && w.isVisible() && !pinnedPopups.has(w));
   const ordered = [...popupFocusOrder].reverse().find((w) => live.includes(w));
   return ordered || live[live.length - 1];
 }
@@ -517,6 +517,8 @@ let inFlightPopup: BrowserWindow | null = null;
 const stripTargets = new WeakMap<BrowserWindow, { x: number; y: number; space: ScreenCoordSpace; text: string }>();
 /** Popups that started closing; they are still in popupWindows until 'closed'. */
 const closingPopups = new WeakSet<BrowserWindow>();
+/** Popups the user pinned open; they ignore blur/outside clicks and are not reused for new lookups. */
+const pinnedPopups = new WeakSet<BrowserWindow>();
 /**
  * Full pop-ups that a lookup opened (Settings → Capture → Open lookups as → Full pop-up),
  * with the word's point they sit next to. `moved` is set once the user drags or resizes
@@ -950,6 +952,8 @@ async function runQuickReplace(): Promise<void> {
   }
 }
 
+let quickPanelPinned = false;
+
 function quickPanelWindow(): BrowserWindow {
   if (quickPanel && !quickPanel.isDestroyed()) return quickPanel;
   quickPanel = new BrowserWindow(withWin11Chrome({
@@ -968,9 +972,15 @@ function quickPanelWindow(): BrowserWindow {
       contextIsolation: true,
     },
   }, 'solid'));
-  quickPanel.on('blur', () => closeQuickPanel(false));
+  quickPanel.on('blur', () => {
+    if (!quickPanelPinned) closeQuickPanel(false);
+  });
   quickPanel.on('closed', () => {
     quickPanel = null;
+    quickPanelPinned = false;
+  });
+  quickPanel.webContents.on('did-finish-load', () => {
+    quickPanelPinned = false;
   });
   void quickPanel.loadURL(QUICK_PANEL_WEBPACK_ENTRY);
   return quickPanel;
@@ -989,14 +999,17 @@ async function openQuickPanel(): Promise<void> {
     if (!text) return;
     quickSession = { text, backup, hwnd };
     const win = quickPanelWindow();
-    const cur = screen.getCursorScreenPoint();
-    const [w, h] = win.getSize();
-    const placed = placePopupNearPoint(cur.x, cur.y, w, h, { space: 'dip' });
-    win.setPosition(placed.x, placed.y);
+    if (!(quickPanelPinned && win.isVisible())) {
+      const cur = screen.getCursorScreenPoint();
+      const [w, h] = win.getSize();
+      const placed = placePopupNearPoint(cur.x, cur.y, w, h, { space: 'dip' });
+      win.setPosition(placed.x, placed.y);
+    }
     const payload = {
       text,
       from: quickPrefs.from,
       to: quickPrefs.to,
+      pinned: quickPanelPinned,
       providers: quickEngines(),
       languages: dictionaryService.getSupportedLanguages().map((l) => ({ code: l.code, name: l.name })),
     };
@@ -1019,6 +1032,7 @@ async function openQuickPanel(): Promise<void> {
 function closeQuickPanel(paste: string | false): void {
   const session = quickSession;
   quickSession = null;
+  quickPanelPinned = false;
   if (quickPanel && !quickPanel.isDestroyed() && quickPanel.isVisible()) quickPanel.hide();
   if (!session) return;
   focusWindowHandle(session.hwnd);
@@ -1041,6 +1055,9 @@ ipcMain.handle('quick-panel-translate', async (_e, req: { from?: string; to?: st
 });
 ipcMain.on('quick-panel-choose', (_e, text: string) => closeQuickPanel(String(text || '')));
 ipcMain.on('quick-panel-cancel', () => closeQuickPanel(false));
+ipcMain.on('quick-panel-set-pinned', (_e, pinned: boolean) => {
+  quickPanelPinned = !!pinned;
+});
 ipcMain.on('quick-panel-resize', (_e, height: number) => {
   if (!quickPanel || quickPanel.isDestroyed() || !Number.isFinite(height)) return;
   const b = quickPanel.getBounds();
@@ -2157,9 +2174,10 @@ const createPopupWindow = (x: number, y: number, space: ScreenCoordSpace = 'dip'
   }
 
   // Full pop-up mode keeps one pop-up for lookups: the next word, selected, hovered or
-  // asked for with the trigger, shows in it and moves it to that word.
+  // asked for with the trigger, shows in it and moves it to that word. A pinned pop-up stays
+  // on its own word, so a new lookup opens beside it instead of replacing it.
   if (opensFull) {
-    const livePanel = [...popupWindows].reverse().find((win) => isLivePopup(win) && panelAnchors.has(win));
+    const livePanel = [...popupWindows].reverse().find((win) => isLivePopup(win) && panelAnchors.has(win) && !pinnedPopups.has(win));
     if (livePanel) {
       if (!explicitTrigger && textForPopup && lastPopupText === textForPopup && nowTs - lastPopupAt < 1000) {
         log.debug('main', 'Skip duplicate popup (same text, 1s)');
@@ -2229,6 +2247,14 @@ const createPopupWindow = (x: number, y: number, space: ScreenCoordSpace = 'dip'
         if (newPopupWindow.isDestroyed()) return;
 
         const focused = BrowserWindow.getFocusedWindow();
+        if (pinnedPopups.has(newPopupWindow)) {
+          // Focus left Phevere's pop-ups from a pinned one: still dismiss any unpinned pop-up behind it.
+          if (!focused || !popupWindows.includes(focused)) {
+            const unpinned = frontPopup();
+            if (unpinned) closePopupForOutsideClick(unpinned);
+          }
+          return;
+        }
         const isPopupFocused = focused === newPopupWindow;
 
         if (!isPopupFocused && !focusWentToNewerPopup(newPopupWindow, focused)) {
@@ -2289,6 +2315,7 @@ const createPopupWindow = (x: number, y: number, space: ScreenCoordSpace = 'dip'
 
   // After the popup finishes loading, send the selected text to the renderer
   newPopupWindow.webContents.on('did-finish-load', () => {
+    pinnedPopups.delete(newPopupWindow);
     try {
       const target = stripTargets.get(newPopupWindow) || { x, y, space, text: textForPopup };
       const textToSend = target.text;
@@ -2320,6 +2347,7 @@ const createPopupWindow = (x: number, y: number, space: ScreenCoordSpace = 'dip'
   });
 
                 newPopupWindow.on('closed', () => {
+                pinnedPopups.delete(newPopupWindow);
                 if (inFlightPopup === newPopupWindow) inFlightPopup = null;
                 popupWindows = popupWindows.filter(win => win !== newPopupWindow);
                 // Hovering the word this strip showed may open a strip again.
@@ -3519,14 +3547,25 @@ ipcMain.on('in-page-hover', (_event, { x, y, text, requested }) => {
   });
 });
 
+ipcMain.on('popup-set-pinned', (event, pinned: boolean) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) return;
+  if (pinned) pinnedPopups.add(win);
+  else pinnedPopups.delete(win);
+});
+
 ipcMain.on('hide-popup', () => {
   cancelIpaSpeak();
+  const kept: BrowserWindow[] = [];
   popupWindows.forEach(win => {
-    if (win && !win.isDestroyed()) {
-      win.close();
+    if (!win || win.isDestroyed()) return;
+    if (pinnedPopups.has(win)) {
+      kept.push(win);
+      return;
     }
+    win.close();
   });
-  popupWindows = [];
+  popupWindows = kept;
 });
 
 // Settings → About: the installed version and the system, for the page and for bug reports.
@@ -5263,6 +5302,13 @@ function createDictionaryWindow(term: string, lang?: string): void {
       try {
         if (dictWindow.isDestroyed()) return;
         const focused = BrowserWindow.getFocusedWindow();
+        if (pinnedPopups.has(dictWindow)) {
+          if (!focused || !popupWindows.includes(focused)) {
+            const unpinned = frontPopup();
+            if (unpinned) closePopupForOutsideClick(unpinned);
+          }
+          return;
+        }
         if (focused === dictWindow) return;
         if (focusWentToNewerPopup(dictWindow, focused)) return;
         closePopupForOutsideClick(dictWindow);
@@ -5277,6 +5323,7 @@ function createDictionaryWindow(term: string, lang?: string): void {
     log.error('main', 'History lookup loadURL failed', { err: String(error) });
   });
   dictWindow.webContents.on('did-finish-load', () => {
+    pinnedPopups.delete(dictWindow);
     try {
       if (!dictWindow.isDestroyed() && term) {
         dictWindow.webContents.send('popup-text', term, Date.now(), lang);
@@ -5294,6 +5341,7 @@ function createDictionaryWindow(term: string, lang?: string): void {
   });
 
   dictWindow.on('closed', () => {
+    pinnedPopups.delete(dictWindow);
     popupWindows = popupWindows.filter((win) => win !== dictWindow);
   });
   popupWindows.push(dictWindow);

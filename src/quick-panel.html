@@ -54,6 +54,7 @@
     .qp-swap {
       display: grid;
       place-items: center;
+      flex: 0 0 auto;
       width: 28px;
       height: 28px;
       border: 0;
@@ -66,6 +67,44 @@
     .qp-swap:hover { background: var(--surface-low); }
     .qp-swap:disabled { opacity: 0.35; cursor: default; pointer-events: none; }
     .qp-swap svg { width: 16px; height: 16px; }
+    .qp-bar__actions {
+      margin-left: auto;
+      display: flex;
+      flex: 0 0 auto;
+      align-items: center;
+      gap: 2px;
+    }
+    .qp-btn {
+      display: grid;
+      place-items: center;
+      flex: 0 0 auto;
+      width: 28px;
+      height: 28px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--on-surface-variant);
+      cursor: pointer;
+      transition: color 0.14s var(--motion), background-color 0.14s var(--motion);
+    }
+    .qp-btn:hover { background: var(--surface-low); color: var(--on-surface); }
+    .qp-btn svg { width: 16px; height: 16px; }
+    .qp-pin .pin-fill {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.9;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .qp-pin.is-pinned {
+      color: var(--primary);
+      background: color-mix(in srgb, var(--primary) 13%, transparent);
+    }
+    .qp-pin.is-pinned:hover {
+      color: var(--primary);
+      background: color-mix(in srgb, var(--primary) 20%, transparent);
+    }
+    .qp-pin.is-pinned .pin-fill { fill: currentColor; }
     .qp-source {
       padding: 10px 14px 8px;
       color: var(--on-surface-variant);
@@ -131,6 +170,14 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h12l-3-3M17 17H5l3 3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" /></svg>
       </button>
       <select id="qpTo" class="qp-lang" aria-label="Translate to" data-i18n-attr="aria-label:popup.quick.to"></select>
+      <div class="qp-bar__actions">
+        <button type="button" id="qpPin" class="qp-btn qp-pin" aria-label="Pin" title="Pin" aria-pressed="false" data-i18n-attr="aria-label:common.pin; title:common.pin">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin-fill" d="M14.5 4.5 19.5 9.5 16.5 10.5 13.5 13.5 13.5 16.5 7.5 10.5 10.5 10.5 13.5 7.5Z"/><path d="M10.5 13.5 4.5 19.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button type="button" id="qpClose" class="qp-btn" aria-label="Close" title="Close" data-i18n-attr="aria-label:common.close; title:common.close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
     </div>
     <p class="qp-source" id="qpSource"></p>
     <ul class="qp-list" id="qpList" role="listbox" aria-label="Translations" data-i18n-attr="aria-label:popup.quick.translations" tabindex="0"></ul>

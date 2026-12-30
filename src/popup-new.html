@@ -130,7 +130,8 @@
         -webkit-app-region: drag;
       }
       .toolbar.collapsed .toolbar-spacer,
-      .toolbar.collapsed .lookup-nav { display: none; }
+      .toolbar.collapsed .lookup-nav,
+      .toolbar.collapsed .toolbar-pin { display: none; }
       .toolbar-divider {
         flex: 0 0 auto;
         width: 1px;
@@ -182,6 +183,22 @@
       }
       .toolbar-icon.toolbar-heart.is-saved { color: var(--tertiary); }
       .toolbar-icon.toolbar-heart.is-saved .heart-fill { fill: currentColor; }
+      .toolbar-icon.toolbar-pin .pin-fill {
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.9;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .toolbar-icon.toolbar-pin.is-pinned {
+        color: var(--primary);
+        background: color-mix(in srgb, var(--primary) 13%, transparent);
+      }
+      .toolbar:not(.collapsed) .toolbar-icon.toolbar-pin.is-pinned:hover {
+        color: var(--primary);
+        background: color-mix(in srgb, var(--primary) 20%, transparent);
+      }
+      .toolbar-icon.toolbar-pin.is-pinned .pin-fill { fill: currentColor; }
       .toolbar-icon[hidden] { display: none; }
       .toolbar-icon.is-speaking { color: var(--tertiary); }
       /* The speaker waiting for the word's recording: the icon fades in and out until the sound starts. */
@@ -1573,6 +1590,7 @@
               <button type="button" class="toolbar-icon toolbar-heart" id="vocabHeartIcon" title="Save to notebook" aria-pressed="false" aria-label="Save to notebook" data-i18n-attr="title:popup.toolbar.saveToNotebook; aria-label:popup.toolbar.saveToNotebook"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="heart-fill" d="M12 20s-7-4.4-8.9-8.6C1.8 8.4 3.6 5 6.9 5c2 0 3.3 1 5.1 3 1.8-2 3.1-3 5.1-3 3.3 0 5.1 3.4 3.8 6.4C19 15.6 12 20 12 20z"/></svg></button>
               <button type="button" class="toolbar-icon" id="bookAddIcon" title="Add to word book" aria-label="Add to word book" data-i18n-attr="title:popup.addToWordBook; aria-label:popup.addToWordBook" aria-haspopup="menu" aria-expanded="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19.5H7.5A2.5 2.5 0 0 1 5 17V4.5h9.5A2.5 2.5 0 0 1 17 7v5M5 17a2.5 2.5 0 0 1 2.5-2.5H12M18 15v6M15 18h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
               <button type="button" class="toolbar-icon" id="settingsIcon" title="Pop-up settings" aria-label="Pop-up settings" data-i18n-attr="title:popup.toolbar.settings; aria-label:popup.toolbar.settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 13.5l1.6 1.2-2 3.4-1.9-.7a7.6 7.6 0 0 1-2 1.2L14.8 21h-4l-.4-2.4a7.6 7.6 0 0 1-2-1.2l-2 .8-2-3.5 1.6-1.2a7.4 7.4 0 0 1 0-2.4L4.4 9.9l2-3.4 2 .7a7.6 7.6 0 0 1 2-1.2L10.8 3.6h4l.4 2.4a7.6 7.6 0 0 1 2 1.2l2-.8 2 3.5-1.6 1.2a7.4 7.4 0 0 1 0 2.4z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+              <button type="button" class="toolbar-icon toolbar-pin" id="pinIcon" title="Pin" aria-label="Pin" aria-pressed="false" data-i18n-attr="title:common.pin; aria-label:common.pin"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin-fill" d="M14.5 4.5 19.5 9.5 16.5 10.5 13.5 13.5 13.5 16.5 7.5 10.5 10.5 10.5 13.5 7.5Z"/><path d="M10.5 13.5 4.5 19.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
               <button type="button" class="toolbar-icon" id="closeIcon" title="Close (Esc)" aria-label="Close" data-i18n-attr="title:popup.toolbar.closeTitle; aria-label:common.close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
             </div>
           </div>
@@ -1711,6 +1729,7 @@
       var posJumpLock = false;
       var posJumpTimer = null;
       let isExpanded = false; // start collapsed
+      let isPinned = false;
       let lookupInFlight = null;
       let pendingHumanPlay = false;
       let lookupSeq = 0;
@@ -2067,6 +2086,9 @@
             });
             document.getElementById('bookAddIcon')?.addEventListener('click', () => {
               openBookAdd();
+            });
+            document.getElementById('pinIcon')?.addEventListener('click', () => {
+              setPopupPinned(!isPinned);
             });
             document.getElementById('closeIcon').addEventListener('click', () => {
               pvLog('[POPUP] Close clicked');
@@ -2551,8 +2573,24 @@
           return `<div class="etymology-chain" role="list" aria-label="${TH('popup.etymology.chain')}">${parts.join('')}</div>`;
         }
 
+      function setPopupPinned(next) {
+        isPinned = !!next;
+        const btn = document.getElementById('pinIcon');
+        if (btn) {
+          btn.classList.toggle('is-pinned', isPinned);
+          btn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
+          const label = T(isPinned ? 'common.unpin' : 'common.pin');
+          btn.title = label;
+          btn.setAttribute('aria-label', label);
+        }
+        if (isPinned) clearAutoCloseTimeout();
+        if (window.popupAPI && typeof window.popupAPI.setPinned === 'function') {
+          window.popupAPI.setPinned(isPinned);
+        }
+      }
+
 function startAutoCloseTimeout() {
-         if (isExpanded) return; // Don't start timeout if expanded
+         if (isExpanded || isPinned) return; // Don't start timeout if expanded or pinned
 
          clearAutoCloseTimeout(); // Clear any existing timeout
          pvLog('[POPUP] Starting 10-second auto-close timeout...');
@@ -2616,6 +2654,7 @@ function startAutoCloseTimeout() {
           resultsArea.classList.add('collapsed');
           document.body.classList.add('is-strip');
          isExpanded = false;
+         if (isPinned) setPopupPinned(false);
 
          pvLog('[POPUP] Toolbar collapsed, isExpanded:', isExpanded);
 
@@ -2679,10 +2718,15 @@ function startAutoCloseTimeout() {
          var icons = document.getElementById('toolbar-icons');
          if (toolbar && icons) {
            var tcs = window.getComputedStyle(toolbar);
+           var ics = window.getComputedStyle(icons);
+           var gap = parseFloat(ics.columnGap || ics.gap) || 0;
            var tpad = (parseFloat(tcs.paddingLeft) || 0) + (parseFloat(tcs.paddingRight) || 0);
            var kids = 0;
+           var shown = 0;
            for (var i = 0; i < icons.children.length; i++) {
              var c = icons.children[i];
+             if (window.getComputedStyle(c).display === 'none') continue;
+             if (shown++) kids += gap;
              if (c.classList.contains('toolbar-spacer')) { kids += 24; continue; }
              kids += elementOuterWidth(c);
            }
@@ -5056,7 +5100,12 @@ function startAutoCloseTimeout() {
          // offered: a book keeps spellings only (canAddToWordBook in vocab-payload.ts).
          const lx = window.phevereLexicon;
          const fits = !lx || !lx.canAddToWordBook || lx.canAddToWordBook(currentResult);
-         btn.hidden = !popupUserBooks.length || !fits;
+         const nextHidden = !popupUserBooks.length || !fits;
+         if (btn.hidden !== nextHidden) {
+           btn.hidden = nextHidden;
+           if (isExpanded) resizeToExpandedPanel();
+           else resizeToCollapsedStrip();
+         }
        }
 
        function openBookAdd() {

@@ -1853,6 +1853,12 @@ html[data-notify="ios"] .toast__action {
 }
 .popup-bar .icon-btn { width: 36px; height: 36px; }
 .popup-bar .icon-btn svg { width: 20px; height: 20px; }
+.popup-bar .icon-pin .pin-fill { fill: none; }
+.popup-bar .icon-pin.is-pinned {
+  color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-primary-container);
+}
+.popup-bar .icon-pin.is-pinned .pin-fill { fill: currentColor; }
 .popup-bar__gap { flex: 1; }
 
 /* Result tabs: icon segmented control (label in aria-label / title); adapts to 2 or 4 tabs. */
