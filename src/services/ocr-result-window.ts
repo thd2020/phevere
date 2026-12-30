@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import type { OcrPage } from '@phevere/core/ocr-layout';
 import { t } from '@phevere/core/i18n/runtime';
 import type { UnitResult } from '@phevere/core/ocr-translate';
-import { setWindowBounds } from './popup-placement';
+import { setWindowBounds, raiseFloatingWindowOnInteract } from './popup-placement';
 
 export interface ScreenRect {
   x: number;
@@ -460,6 +460,7 @@ export function openOcrResultWindow(opts: {
       contextIsolation: true,
     },
   });
+  raiseFloatingWindowOnInteract(win);
   if (pinned) applyPinState(win, true);
   if (opts.page.width > 0 && opts.page.height > 0) {
     const pageRatio = opts.page.width / opts.page.height;

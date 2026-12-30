@@ -37,7 +37,7 @@ import {
 import { pageTarget, translateUnits } from '@phevere/core/ocr-translate';
 import { isLookupWorthy } from './services/text-normalize';
 import { HoverLookupService, phevereWindowFocused } from './services/hover-lookup';
-import { placePopupNearPoint, placePanelNearPoint, eventCoordSpace, physicalToDip, setWindowBounds, type ScreenCoordSpace, type PanelSide } from './services/popup-placement';
+import { placePopupNearPoint, placePanelNearPoint, eventCoordSpace, physicalToDip, setWindowBounds, raiseFloatingWindowOnInteract, type ScreenCoordSpace, type PanelSide } from './services/popup-placement';
 import { popupSize } from './services/popup-size';
 import { showWorkProgress, updateWorkProgress, closeWorkProgress, closeWorkProgressAfter } from './services/work-progress';
 import { isAcceleratorPhysicallyHeld, isPrimaryMouseDown, primaryMousePressedSinceLastPoll } from './services/accelerator-key-state';
@@ -282,6 +282,7 @@ let popupWindows: BrowserWindow[] = [];
 let popupFocusOrder: BrowserWindow[] = [];
 
 function trackPopupFocus(win: BrowserWindow): void {
+  raiseFloatingWindowOnInteract(win);
   win.on('focus', () => {
     popupFocusOrder = popupFocusOrder.filter((w) => w !== win && !w.isDestroyed());
     popupFocusOrder.push(win);
@@ -975,6 +976,7 @@ function quickPanelWindow(): BrowserWindow {
       contextIsolation: true,
     },
   }, 'solid'));
+  raiseFloatingWindowOnInteract(quickPanel);
   quickPanel.on('blur', () => {
     if (!quickPanelPinned) closeQuickPanel(false);
   });
@@ -5227,6 +5229,7 @@ ipcMain.on('search-wikipedia', (_event, term: string, language?: string) => {
               }, 'none'));
 
               clipboardWindow.loadURL(MAIN_WINDOW_WEBPACK_ENTRY + '#clipboard');
+              raiseFloatingWindowOnInteract(clipboardWindow);
               markDurableWindowChrome(clipboardWindow);
               wireLiveResizeLite(clipboardWindow);
 

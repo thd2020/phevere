@@ -33,16 +33,40 @@ function declaration(name) {
   return statement.getText(ast);
 }
 
+const placementSource = fs.readFileSync(path.join(__dirname, '../src/services/popup-placement.ts'), 'utf8');
+const placementAst = ts.createSourceFile('popup-placement.ts', placementSource, ts.ScriptTarget.Latest, true);
+function placementDeclaration(name) {
+  const statement = placementAst.statements.find((node) =>
+    ts.isFunctionDeclaration(node) && node.name?.text === name);
+  assert.ok(statement, `Missing placement helper ${name}`);
+  return statement.getText(placementAst).replace(/^export\s+/, '');
+}
+
 let now = 10000;
 let created = 0;
 // Strips open off screen and never take focus, so the test does not disturb the desktop.
 class TrackedWindow extends BrowserWindow {
-  constructor(options) { super(options); created++; }
+  constructor(options) {
+    super(options);
+    created++;
+    this.moveTopCalls = 0;
+    this.hookedMessages = new Map();
+  }
   show() { this.showInactive(); }
   focus() {}
+  moveTop() {
+    this.moveTopCalls++;
+    return super.moveTop();
+  }
+  hookWindowMessage(message, callback) {
+    this.hookedMessages.set(message, callback);
+    return super.hookWindowMessage(message, callback);
+  }
 }
 const context = vm.createContext({
   BrowserWindow: TrackedWindow,
+  process,
+  Buffer,
   Date: { now: () => now },
   monitorSettings: { mode: 'shortcut' },
   TRIGGER_AFTER_SELECTION_MAX_MS: 60000,
@@ -62,14 +86,15 @@ const context = vm.createContext({
   uiLanguageArguments: () => [],
   POPUP_WINDOW_WEBPACK_ENTRY: 'data:text/html,<html><body>Lookup fixture</body></html>',
   interceptPopupHistoryKeys: () => {},
-  trackPopupFocus: () => {},
   closePopupForOutsideClick: (window) => window.close(),
   sendPopupText: (window, text) => { window.lookupText = text; },
   rememberLookupSource: () => {},
   log: { debug() {}, warn() {}, error() {} }, setTimeout,
 });
-vm.runInContext(ts.transpileModule(['frontPopup', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'applyPanelTarget', 'createPopupWindow', 'onTriggerShortcutAfterSelection']
-  .map(declaration).join('\n'), {}).outputText, context);
+vm.runInContext(ts.transpileModule([
+  placementDeclaration('raiseFloatingWindowOnInteract'),
+  ...['trackPopupFocus', 'frontPopup', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'applyPanelTarget', 'createPopupWindow', 'onTriggerShortcutAfterSelection'].map(declaration),
+].join('\n'), {}).outputText, context);
 const tick = () => new Promise((resolve) => setTimeout(resolve, 80));
 async function loaded(window) {
   if (!window.webContents.isLoadingMainFrame()) return;
@@ -180,6 +205,24 @@ app.whenReady().then(async () => {
     assert.equal(panel.lookupText, 'second', 'the pinned pop-up keeps its word');
     assert.equal(beside.lookupText, 'third', 'the new pop-up shows the new word');
     assert.equal(context.frontPopup(), beside, 'outside clicks still target the unpinned pop-up');
+    // Multiple pinned pop-ups: clicking/focusing a background pinned pop-up raises it immediately via moveTop().
+    context.pinnedPopups.add(beside);
+    const beforeFocusRaise = panel.moveTopCalls;
+    panel.emit('focus');
+    assert.ok(panel.moveTopCalls > beforeFocusRaise, 'focusing a pinned pop-up calls moveTop() immediately');
+    if (process.platform === 'win32') {
+      assert.ok(panel.hookedMessages.has(0x0021), 'Windows installs WM_MOUSEACTIVATE raise hook');
+      assert.ok(panel.hookedMessages.has(0x00a1), 'Windows installs WM_NCLBUTTONDOWN raise hook');
+      assert.ok(panel.hookedMessages.has(0x0210), 'Windows installs WM_PARENTNOTIFY raise hook');
+      const beforeHook = panel.moveTopCalls;
+      panel.hookedMessages.get(0x0021)();
+      assert.equal(panel.moveTopCalls, beforeHook + 1, 'WM_MOUSEACTIVATE immediately calls moveTop()');
+      const lbtn = Buffer.alloc(4);
+      lbtn.writeUInt16LE(0x0201, 0);
+      panel.hookedMessages.get(0x0210)(lbtn);
+      assert.equal(panel.moveTopCalls, beforeHook + 2, 'WM_PARENTNOTIFY WM_LBUTTONDOWN immediately calls moveTop()');
+    }
+    context.pinnedPopups.delete(beside);
     // Blurring the pinned pop-up to outside Phevere still dismisses the unpinned pop-up behind it.
     panel.emit('blur');
     await new Promise((resolve) => setTimeout(resolve, 220));

@@ -25,6 +25,43 @@ export function setWindowBounds(win: Pick<BrowserWindow, 'setBounds' | 'getBound
   }
 }
 
+/**
+ * Multiple always-on-top frameless windows on Windows can accept focus or a click without
+ * rising above sibling topmost windows until dragged. Raise the window immediately on focus
+ * and, on Windows, on the initial mouse-down messages (client activation, child HWND click,
+ * and -webkit-app-region: drag non-client click).
+ */
+export function raiseFloatingWindowOnInteract(win: BrowserWindow): void {
+  const raise = (): void => {
+    if (win.isDestroyed() || !win.isVisible()) return;
+    try {
+      win.moveTop();
+    } catch {
+      /* ignore */
+    }
+  };
+  win.on('focus', raise);
+  if (process.platform === 'win32') {
+    const WM_MOUSEACTIVATE = 0x0021;
+    const WM_NCLBUTTONDOWN = 0x00a1;
+    const WM_PARENTNOTIFY = 0x0210;
+    const WM_LBUTTONDOWN = 0x0201;
+    const WM_RBUTTONDOWN = 0x0204;
+    const WM_MBUTTONDOWN = 0x0207;
+    try {
+      win.hookWindowMessage(WM_MOUSEACTIVATE, raise);
+      win.hookWindowMessage(WM_NCLBUTTONDOWN, raise);
+      win.hookWindowMessage(WM_PARENTNOTIFY, (wParam: Buffer) => {
+        if (!wParam || wParam.length < 2) return;
+        const msg = wParam.readUInt16LE(0);
+        if (msg === WM_LBUTTONDOWN || msg === WM_RBUTTONDOWN || msg === WM_MBUTTONDOWN) raise();
+      });
+    } catch {
+      /* ignore if window hooks are unavailable */
+    }
+  }
+}
+
 export function eventCoordSpace(
   event?: Pick<ContextEvent, 'origin' | 'coordSpace'> | null,
 ): ScreenCoordSpace {
