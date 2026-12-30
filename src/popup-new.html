@@ -130,8 +130,7 @@
         -webkit-app-region: drag;
       }
       .toolbar.collapsed .toolbar-spacer,
-      .toolbar.collapsed .lookup-nav,
-      .toolbar.collapsed .toolbar-pin { display: none; }
+      .toolbar.collapsed .lookup-nav { display: none; }
       .toolbar-divider {
         flex: 0 0 auto;
         width: 1px;
@@ -194,7 +193,7 @@
         color: var(--primary);
         background: color-mix(in srgb, var(--primary) 13%, transparent);
       }
-      .toolbar:not(.collapsed) .toolbar-icon.toolbar-pin.is-pinned:hover {
+      .toolbar .toolbar-icon.toolbar-pin.is-pinned:hover {
         color: var(--primary);
         background: color-mix(in srgb, var(--primary) 20%, transparent);
       }
@@ -2584,6 +2583,7 @@
           btn.setAttribute('aria-label', label);
         }
         if (isPinned) clearAutoCloseTimeout();
+        else if (!isExpanded) startAutoCloseTimeout();
         if (window.popupAPI && typeof window.popupAPI.setPinned === 'function') {
           window.popupAPI.setPinned(isPinned);
         }
@@ -2654,7 +2654,6 @@ function startAutoCloseTimeout() {
           resultsArea.classList.add('collapsed');
           document.body.classList.add('is-strip');
          isExpanded = false;
-         if (isPinned) setPopupPinned(false);
 
          pvLog('[POPUP] Toolbar collapsed, isExpanded:', isExpanded);
 

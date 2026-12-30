@@ -105,25 +105,42 @@ app.whenReady().then(async () => {
     context.createPopupWindow(120, 100);
     assert.equal(created, 2, 'A new selection must retarget the open strip');
     assert.equal(reopened.lookupText, 'next', 'The retargeted strip must receive the new word, not the last one');
+    // Pinning a collapsed strip keeps it open on blur and leaves it alone on later selections.
+    context.pinnedPopups.add(reopened);
+    assert.equal(context.frontPopup(), undefined, 'frontPopup skips a pinned strip');
+    reopened.emit('blur');
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    assert.ok(!reopened.isDestroyed(), 'blur must not close a pinned strip');
+    now += 10;
+    context.lastSelectionEvent = { text: 'beside-strip', x: 140, y: 100, timestamp: now, coordSpace: 'dip' };
+    context.createPopupWindow(140, 100);
+    assert.equal(created, 3, 'A new selection opens a separate strip instead of stealing a pinned strip');
+    const secondStrip = context.popupWindows.at(-1);
+    await loaded(secondStrip);
+    assert.equal(reopened.lookupText, 'next', 'The pinned strip keeps its word');
+    assert.equal(secondStrip.lookupText, 'beside-strip', 'The new strip shows the new word');
+    await close(secondStrip);
+    context.pinnedPopups.delete(reopened);
+    context.lastSelectionEvent = { text: 'next', x: 120, y: 100, timestamp: now, coordSpace: 'dip' };
     reopened.setSize(600, 400);
     context.onTriggerShortcutAfterSelection();
-    assert.equal(created, 3, 'Explicit lookup may open a strip beside a retained expanded panel');
+    assert.equal(created, 4, 'Explicit lookup may open a strip beside a retained expanded panel');
     context.onTriggerShortcutAfterSelection();
-    assert.equal(created, 3, 'Repeated shortcut must reuse that new strip beside the expanded panel');
+    assert.equal(created, 4, 'Repeated shortcut must reuse that new strip beside the expanded panel');
     await tick();
     assert.deepEqual(reopened.getSize(), [600, 400], 'Existing expanded lookup must not shrink');
     now += 60001;
     context.onTriggerShortcutAfterSelection();
-    assert.equal(created, 3, 'Expired selection must not reopen');
+    assert.equal(created, 4, 'Expired selection must not reopen');
     context.monitorSettings.mode = 'off';
     context.lastSelectionEvent.timestamp = now;
     context.onTriggerShortcutAfterSelection();
-    assert.equal(created, 3, 'Disabled monitoring mode must not open a shortcut lookup');
+    assert.equal(created, 4, 'Disabled monitoring mode must not open a shortcut lookup');
     // Stale search-origin entry at (0,0) must not reopen via trigger shortcut when hover is off.
     context.monitorSettings.mode = 'shortcut';
     context.lastSelectionEvent = { text: 'stale-search', x: 0, y: 0, timestamp: now, origin: 'search', coordSpace: 'dip' };
     context.onTriggerShortcutAfterSelection();
-    assert.equal(created, 3, 'Trigger shortcut must not reopen a search-origin entry when hover is off');
+    assert.equal(created, 4, 'Trigger shortcut must not reopen a search-origin entry when hover is off');
     // Settings → Capture → Open lookups as → Full pop-up: one pop-up, opened full and reused.
     for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) await close(window);
     context.popupWindows.length = 0;
@@ -132,7 +149,7 @@ app.whenReady().then(async () => {
     now += 5000;
     context.lastSelectionEvent = { text: 'first', x: 200, y: 100, timestamp: now, coordSpace: 'dip' };
     context.onTriggerShortcutAfterSelection();
-    assert.equal(created, 4, 'the trigger opens a pop-up');
+    assert.equal(created, 5, 'the trigger opens a pop-up');
     const panel = context.popupWindows[0];
     assert.deepEqual(panel.getSize(), [460, 500], 'the pop-up opens full, not as a strip');
     assert.ok(panel.getURL().includes('lookup=panel') || panel.webContents.isLoadingMainFrame(), 'the page is told to open full');
@@ -141,13 +158,13 @@ app.whenReady().then(async () => {
     now += 10;
     context.lastSelectionEvent = { text: 'second', x: 300, y: 200, timestamp: now, coordSpace: 'dip' };
     context.createPopupWindow(300, 200);
-    assert.equal(created, 4, 'a new word shows in the open pop-up');
+    assert.equal(created, 5, 'a new word shows in the open pop-up');
     assert.equal(panel.lookupText, 'second');
     assert.deepEqual(panel.getPosition(), [300 - 4000, 214], 'the pop-up moves next to the new word');
     context.createPopupWindow(300, 200);
-    assert.equal(created, 4, 'a repeated event within a second is skipped');
+    assert.equal(created, 5, 'a repeated event within a second is skipped');
     context.onTriggerShortcutAfterSelection();
-    assert.equal(created, 4, 'the trigger shortcut reuses the full pop-up');
+    assert.equal(created, 5, 'the trigger shortcut reuses the full pop-up');
     // Pinning keeps the full pop-up open on blur and lets a new lookup open beside it.
     context.pinnedPopups.add(panel);
     assert.equal(context.frontPopup(), undefined, 'frontPopup skips pinned pop-ups for outside clicks');
@@ -157,7 +174,7 @@ app.whenReady().then(async () => {
     now += 10;
     context.lastSelectionEvent = { text: 'third', x: 340, y: 240, timestamp: now, coordSpace: 'dip' };
     context.createPopupWindow(340, 240);
-    assert.equal(created, 5, 'a new lookup opens a separate pop-up instead of overwriting a pinned one');
+    assert.equal(created, 6, 'a new lookup opens a separate pop-up instead of overwriting a pinned one');
     const beside = context.popupWindows.at(-1);
     await loaded(beside);
     assert.equal(panel.lookupText, 'second', 'the pinned pop-up keeps its word');
@@ -172,7 +189,7 @@ app.whenReady().then(async () => {
     await close(panel);
     now += 10;
     context.onTriggerShortcutAfterSelection();
-    assert.equal(created, 6, 'once closed, the trigger opens the word again');
+    assert.equal(created, 7, 'once closed, the trigger opens the word again');
     assert.deepEqual(context.popupWindows.at(-1).getSize(), [460, 500]);
     console.log('Popup retrigger passed immediate same-word reopen, loading-strip coalescing, automatic debounce, new-word retarget, expanded-panel preservation, pinning, expiry, disabled mode, and the full pop-up opened full and reused.');
   } finally {

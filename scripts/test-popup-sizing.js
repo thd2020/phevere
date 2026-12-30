@@ -76,7 +76,7 @@ async function visibleControls(label) {
       return { id: b.id || b.dataset.tab, left: r.left, right: r.right, bottom: r.bottom };
     }) };
   })()`);
-  assert.equal(data.controls.length, label === 'strip' ? 10 : 13, label);
+  assert.equal(data.controls.length, label === 'strip' ? 11 : 13, label);
   for (const b of data.controls) {
     assert.ok(b.left >= 0 && b.right <= data.width && b.bottom <= data.height,
       `${label}: ${b.id} clipped at ${JSON.stringify(data)}`);
@@ -106,7 +106,7 @@ app.whenReady().then(async () => {
   `);
   const pinEvents = [];
   ipcMain.on('test-pin', (_event, pinned) => pinEvents.push(pinned));
-  win = new BrowserWindow({ width: 315, height: 36, frame: false, show: false,
+  win = new BrowserWindow({ width: 345, height: 36, frame: false, show: false,
     webPreferences: { preload, contextIsolation: true, backgroundThrottling: false } });
   ipcMain.on('test-resize', (_event, request) => {
     resizeHandler(_event, request);
@@ -154,6 +154,24 @@ app.whenReady().then(async () => {
   await js(`collapseToolbar()`);
   await tick();
   await visibleControls('strip');
+  // Pinning on the collapsed strip stops auto-close and survives expanding and collapsing.
+  await js(`timeoutDuration = 350; startAutoCloseTimeout()`);
+  await js(`document.getElementById('pinIcon').click()`);
+  await tick(450);
+  assert.ok(!win.isDestroyed(), 'a pinned strip must not auto-close');
+  assert.equal(await js(`document.getElementById('pinIcon').getAttribute('aria-pressed')`), 'true');
+  assert.deepEqual(pinEvents.slice(-1), [true]);
+  await js(`expandToolbar()`);
+  await tick();
+  assert.equal(await js(`document.getElementById('pinIcon').getAttribute('aria-pressed')`), 'true', 'expanding keeps pin');
+  await js(`collapseToolbar()`);
+  await tick();
+  await visibleControls('strip');
+  assert.equal(await js(`document.getElementById('pinIcon').getAttribute('aria-pressed')`), 'true', 'collapsing keeps pin');
+  await js(`document.getElementById('pinIcon').click()`);
+  await tick();
+  assert.equal(await js(`document.getElementById('pinIcon').getAttribute('aria-pressed')`), 'false');
+  assert.deepEqual(pinEvents.slice(-1), [false]);
   // A strip moved to a new word gets its full auto-close time again.
   await js(`timeoutDuration = 700; startAutoCloseTimeout()`);
   await tick(450);

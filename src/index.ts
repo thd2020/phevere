@@ -2071,13 +2071,13 @@ function applyPanelTarget(
 }
 
 const createPopupWindow = (x: number, y: number, space: ScreenCoordSpace = 'dip', explicitTrigger = false): void => {
-  // Slim strip: ten 28px icons (four views, then audio, copy, search, save, options, close)
+  // Slim strip: eleven 28px icons (four views, then audio, copy, search, save, options, pin, close)
   // with 2px gaps, a divider and 4px padding. Keep in sync with the collapsed toolbar
   // in popup-new.html, which measures itself and corrects this after load.
   const POPUP_STRIP_ICON = 28;
   const POPUP_STRIP_GAP = 2;
   const POPUP_STRIP_PAD = 4;
-  const POPUP_STRIP_ICONS = 10;
+  const POPUP_STRIP_ICONS = 11;
   const POPUP_STRIP_DIVIDER = 7;
   const popupWidth =
     POPUP_STRIP_PAD * 2 +
@@ -2109,7 +2109,7 @@ const createPopupWindow = (x: number, y: number, space: ScreenCoordSpace = 'dip'
     !!win && !win.isDestroyed() && !closingPopups.has(win);
   const isCollapsedStrip = (win: BrowserWindow): boolean => {
     try {
-      if (!isLivePopup(win)) return false;
+      if (!isLivePopup(win) || pinnedPopups.has(win)) return false;
       const [, h] = win.getSize();
       return h <= STRIP_MAX_H;
     } catch {
