@@ -298,12 +298,13 @@ assert.match(didYouMeanHtml({ metadata: { suggestions: ['governess', 'governesse
   // Forms of one word open as that word.
   const forms = {
     gleaned: 'glean', vicissitudes: 'vicissitude', paparazzi: 'paparazzo', idiosyncracy: 'idiosyncrasy', went: 'go',
-    children: 'child', geese: 'goose', mice: 'mouse', oxen: 'ox', ran: 'run', taught: 'teach', men: 'man',
+    children: 'child', geese: 'goose', taught: 'teach', men: 'man',
     teeth: 'tooth', is: 'be', was: 'be', were: 'be', been: 'be', had: 'have',
   };
   for (const [w, lemma] of Object.entries(forms)) assert.equal(await opens(w), lemma, `${w} opens ${lemma}`);
-  // Words with meanings of their own stay (including participial adjectives like "rested").
-  for (const w of ['glasses', 'data', 'arms', 'news', 'savings', 'axes', 'bacteria', 'ironed', 'rested', 'glean', 'paparazzo', 'vicissitude', 'child', 'go', 'be']) {
+  // Any non-minor sense of its own in any part of speech keeps the word on its own page
+  // (no single-sense or part-of-speech carve-outs: ran, mice, oxen, rested all keep their own entries).
+  for (const w of ['glasses', 'data', 'arms', 'news', 'savings', 'axes', 'bacteria', 'ironed', 'rested', 'ran', 'mice', 'oxen', 'glean', 'paparazzo', 'vicissitude', 'child', 'go', 'be']) {
     assert.equal(await opens(w), null, `${w} is a word in its own right`);
   }
   const paginatedKaikki = [
@@ -421,8 +422,8 @@ assert.match(didYouMeanHtml({ metadata: { suggestions: ['governess', 'governesse
       ],
       'oxen',
     ),
-    'ox',
-    'one unrelated own sense in another POS on a noun plural does not block redirect',
+    null,
+    'any non-minor own sense in another POS keeps the word on its own page',
   );
   assert.equal(
     fo.formOfLemmaFromGlosses(

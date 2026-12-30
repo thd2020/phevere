@@ -116,44 +116,32 @@ export function formOfGlossLemma(meaning: string): string | null {
 export type GlossSense = string | { meaning: string; partOfSpeech?: string };
 
 /**
- * The lemma when every non-minor one of `senses` (Wiktionary's, as text or HTML) is a form of it
- * (allowing at most one own sense in another part of speech when parts of speech are supplied,
- * except for participial adjectives like "paginated" or "rested" and gerund/verbal nouns like
- * "typesetting" or "saying", which keep their own entries);
- * null when any sense has a meaning of its own or the senses name more than one lemma.
+ * The lemma when every non-minor one of `senses` (Wiktionary's, as text or HTML) is a form of it;
+ * null when any non-minor sense has a meaning of its own or the senses name more than one lemma.
  */
 export function formOfLemmaFromGlosses(senses: GlossSense[], word = ''): string | null {
   const items = senses
     .map((item) => {
       const raw = typeof item === 'string' ? item : item?.meaning || '';
-      const pos = typeof item === 'string' ? '' : String(item?.partOfSpeech || '').toLowerCase().trim();
-      return { raw, text: stripGlossText(raw), pos: pos === 'unknown' ? '' : pos };
+      return { raw, text: stripGlossText(raw) };
     })
     .filter((x) => x.text && !isCitationGloss(x.raw));
   const major = items.filter((x) => !isMinorGloss(x.raw));
   const list = major.length ? major : items;
   let lemma = '';
-  const formPos = new Set<string>();
-  let hasGerundForm = false;
-  const rest: Array<{ text: string; pos: string }> = [];
+  const rest: string[] = [];
   for (const s of list) {
     const l = formOfGlossLemma(s.text);
     if (!l) {
-      rest.push({ text: s.text, pos: s.pos });
+      rest.push(s.text);
       continue;
     }
     if (lemma && l.toLowerCase() !== lemma.toLowerCase()) return null;
-    if (s.pos) formPos.add(s.pos);
-    if (/\b(?:gerund|present\s+participle)\b/i.test(s.text)) hasGerundForm = true;
     lemma = l;
   }
   if (!lemma || lemma.toLowerCase() === word.trim().toLowerCase()) return null;
-  const own = rest.filter((s) => !isRestatement(s.text, [word, lemma]));
-  if (!own.length) return lemma;
-  const isParticipialAdj = formPos.has('verb') && (own[0].pos === 'adj' || own[0].pos === 'adjective');
-  const isGerundNoun = formPos.has('verb') && hasGerundForm && own[0].pos === 'noun';
-  if (own.length === 1 && own[0].pos && formPos.size > 0 && !formPos.has(own[0].pos) && !isParticipialAdj && !isGerundNoun) return lemma;
-  return null;
+  const own = rest.filter((s) => !isRestatement(s, [word, lemma]));
+  return own.length ? null : lemma;
 }
 
 /* ---------------------------------------------------------- kaikki senses */
@@ -239,11 +227,8 @@ function formLabel(tags: string[]): string {
 /**
  * Reads one kaikki.org page. Senses tagged obsolete, archaic, dialectal, rare, nonstandard or
  * misspelling, and regional spellings of another word ("is" as Geordie for us), are left out unless
- * nothing else is left. A single unrelated sense of its own in another part of speech does not stop
- * the word being a form: "mice" is also a rare Bermudan verb, "oxen" an adjective "oxlike", "ran" a
- * nautical noun, "was" the colloquial "there was" with a plural subject. Standalone participial
- * adjectives ("paginated", "rested"), gerund/verbal nouns ("typesetting", "saying"), or two senses
- * of their own ("glasses", "pants", "ironed") keep the word on its own page.
+ * nothing else is left. A word redirects only when every remaining sense is a form-of pointer (or
+ * restatement); any non-minor sense of its own in any part of speech keeps the word on its own page.
  */
 export function readFormOf(jsonl: string, word: string, lang = 'en'): FormOfReading {
   const none: FormOfReading = { lemmas: [], groups: [], plural: false };
@@ -299,19 +284,12 @@ export function readFormOf(jsonl: string, word: string, lang = 'en'): FormOfRead
   const formPos = new Set<string>();
   const labels = new Map<string, Set<string>>();
   let plural = false;
-  let hasGerundForm = false;
   for (const { s, pos } of use) {
     const names = splitLemma(lemmaOf(s)).filter((l) => l.toLowerCase() !== w.toLowerCase());
     if (names.length) {
       const tags = tagsOf(s);
       const gloss = String(s.glosses?.[0] || '');
       if (pos === 'noun' && tags.includes('plural') && s.form_of?.length) plural = true;
-      if (
-        pos === 'verb' &&
-        (tags.includes('gerund') || (tags.includes('present') && tags.includes('participle')) || /\b(?:gerund|present\s+participle)\b/i.test(gloss))
-      ) {
-        hasGerundForm = true;
-      }
       formPos.add(pos);
       for (const label of formLabels(tags, gloss)) {
         for (const l of names) {
@@ -343,18 +321,8 @@ export function readFormOf(jsonl: string, word: string, lang = 'en'): FormOfRead
       );
     },
   );
-  // One sense of its own in another part of speech is allowed for unrelated homographs (the verb
-  // "mice", the adjective "oxen", the nautical noun "ran"), but a verb participle with a standalone
-  // non-minor adjective entry ("paginated", "encrypted", "rested"), a gerund/present participle
-  // with a standalone non-minor noun entry ("typesetting", "saying"), or a modal/auxiliary verb
-  // ("must", "shall", "ought") stays on its own page so its primary senses are never lost.
-  const isParticipialAdj = formPos.has('verb') && (own[0]?.pos === 'adj' || own[0]?.pos === 'adjective');
-  const isGerundNoun = formPos.has('verb') && hasGerundForm && own[0]?.pos === 'noun';
-  const isModalOrAux = (x?: { s: KaikkiSense; pos: string }) =>
-    !!x && x.pos === 'verb' && tagsOf(x.s).some((t) => t === 'auxiliary' || t === 'modal');
-  if (!own.length || (own.length === 1 && !formPos.has(own[0].pos) && !isParticipialAdj && !isGerundNoun && !isModalOrAux(own[0]))) {
-    return { lemmas, groups, plural, labels, ipa };
-  }
+  // Universal rule: any non-minor sense of its own in any part of speech keeps the word on its own page.
+  if (!own.length) return { lemmas, groups, plural, labels, ipa };
   return none;
 }
 

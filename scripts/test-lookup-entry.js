@@ -292,7 +292,8 @@ configureCore({ ...coreConfig, lookupCache: { get: () => null, set: () => {} } }
   };
   rest.ox = { en: [{ partOfSpeech: 'Noun', language: 'English', definitions: [{ definition: 'An adult castrated male of cattle.' }] }] };
   const oxen = await new DictionaryService().lookup('oxen', 'zh');
-  assert.equal(oxen.word, 'ox', 'noun plural oxen still redirects despite its single unrelated adjective sense');
+  assert.equal(oxen.word, 'oxen', 'oxen stays on its own page because it has a non-minor adjective sense');
+  assert.match(oxen.definitions[0].meaning, /oxlike/i, 'oxen shows its own adjective sense before plural of ox');
 
   rest.superceded = { en: [{ partOfSpeech: 'Verb', language: 'English', definitions: [{ definition: 'Variant spelling of supercede.' }] }] };
   rest.supercede = { en: [{ partOfSpeech: 'Verb', language: 'English', definitions: [{ definition: 'Alternative spelling of supersede.' }] }] };
