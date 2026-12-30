@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.4.3] - 2026-12-31
+
+### Added
+
+- Pin button on floating lookup pop-ups and quick-translate panels (2026-12-31): added a Pin toggle to desktop lookup strips, expanded lookup pop-ups, the quick-translate panel, and Android floating pop-ups so pinned lookups stay open above other apps and leave subsequent lookups free to open in a fresh window.
+- Multi-monitor Region Scan and Pin screenshot capture (2026-12-31): Region Scan and Pin overlays now cover every connected display at each screen's native DPI; moving the cursor moves the mode bar between monitors, Scan/Pin stays synced across displays, right-click or `Esc` cancels from any screen, and dragging across monitor bezels (including mixed-DPI setups) stitches a single capture.
+
+### Changed
+
+- Standalone word-form entries preserved (2026-12-31): words that carry a real sense of their own (such as standalone gerund nouns like `typesetting` or established derived forms) now keep their own headword definitions instead of redirecting away to their base verb lemma.
+
+### Fixed
+
+- Spatial hover and selection priority across external apps and Phevere's own windows (2026-12-31): unified hover lookup and the trigger shortcut (`Alt+C`) under one spatial rule across Windows UIA, macOS Accessibility, Linux AT-SPI, and Phevere's in-page DOM — selection wins while dragging or while the pointer sits on selected text, moving onto another word triggers hover or shortcut lookup for that word without clearing the selection, and pressing the shortcut on blank space falls back to the active selection; also fixed macOS Accessibility coordinate handling, `<input>`/`<textarea>` selections, and Z-order routing over pinned pop-ups.
+- Background pinned pop-ups not rising on click (2026-12-31): clicking the body, content, or toolbar of any always-on-top lookup pop-up, quick-translate panel, clipboard window, or pinned OCR screenshot now raises it to the front immediately instead of waiting until dragged.
+
 ## [4.4.2] - 2026-12-28
 
 ### Added
