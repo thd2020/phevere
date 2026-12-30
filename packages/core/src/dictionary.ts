@@ -1281,7 +1281,7 @@ export class DictionaryService extends BaseService {
       !opts?.noFormRedirect && depth < 2 && kaikkiOn
         ? this.cachedSource(
             'formOf',
-            `v2:${lang}:${headword}`,
+            `v3:${lang}:${headword}`,
             async () => ({
               lemma: await withBudget(formOrProper(), FORM_CHECK_MS, [KAIKKI, WIKTIONARY], 2, 'form-of'),
             }),

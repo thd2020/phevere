@@ -311,6 +311,32 @@ assert.match(didYouMeanHtml({ metadata: { suggestions: ['governess', 'governesse
     JSON.stringify({ lang_code: 'en', word: 'paginated', pos: 'adj', senses: [{ tags: ['not-comparable'], glosses: ['(of text) Whose pages have been numbered'] }] }),
   ].join('\n');
   assert.deepEqual(fo.formOfLemmasFromKaikki(paginatedKaikki, 'paginated'), [], 'participial adjective "paginated" stays itself');
+  const typesettingKaikki = [
+    JSON.stringify({ lang_code: 'en', word: 'typesetting', pos: 'noun', senses: [{ tags: ['countable', 'uncountable'], glosses: ['The setting of written material into type.'] }] }),
+    JSON.stringify({ lang_code: 'en', word: 'typesetting', pos: 'verb', senses: [{ tags: ['form-of', 'gerund', 'participle', 'present'], form_of: [{ word: 'typeset' }], glosses: ['present participle and gerund of typeset'] }] }),
+  ].join('\n');
+  assert.deepEqual(fo.formOfLemmasFromKaikki(typesettingKaikki, 'typesetting'), [], 'gerund noun "typesetting" stays itself');
+  const typesettingsKaikki = JSON.stringify({
+    lang_code: 'en', word: 'typesettings', pos: 'noun',
+    senses: [{ tags: ['form-of', 'plural'], form_of: [{ word: 'typesetting' }], glosses: ['plural of typesetting'] }],
+  });
+  assert.deepEqual(fo.formOfLemmasFromKaikki(typesettingsKaikki, 'typesettings'), ['typesetting'], 'plural "typesettings" resolves to "typesetting"');
+  const talkingKaikki = [
+    JSON.stringify({ lang_code: 'en', word: 'talking', pos: 'noun', senses: [{ tags: ['countable', 'uncountable'], glosses: ['The action of the verb talk.'] }] }),
+    JSON.stringify({ lang_code: 'en', word: 'talking', pos: 'verb', senses: [{ tags: ['form-of', 'gerund', 'participle', 'present'], form_of: [{ word: 'talk' }], glosses: ['present participle and gerund of talk'] }] }),
+  ].join('\n');
+  assert.deepEqual(fo.formOfLemmasFromKaikki(talkingKaikki, 'talking'), ['talk'], 'tautological verbal noun "The action of the verb talk." still redirects to "talk"');
+  const nestedSubSenseKaikki = [
+    JSON.stringify({
+      lang_code: 'en', word: 'baking', pos: 'noun',
+      senses: [
+        { tags: ['uncountable'], glosses: ['The action of the verb to bake.'] },
+        { tags: ['uncountable'], glosses: ['The action of the verb to bake.', 'The cooking of bread or pastry in an oven.'] },
+      ],
+    }),
+    JSON.stringify({ lang_code: 'en', word: 'baking', pos: 'verb', senses: [{ tags: ['form-of', 'gerund', 'participle', 'present'], form_of: [{ word: 'bake' }], glosses: ['present participle and gerund of bake'] }] }),
+  ].join('\n');
+  assert.deepEqual(fo.formOfLemmasFromKaikki(nestedSubSenseKaikki, 'baking'), [], 'nested sub-sense under a tautological umbrella gloss keeps the verbal noun');
   await assert.rejects(fo.resolveFormOf(http, 'nosuchword'), 'no page is no answer, so the caller falls back');
 
   // Wiktionary's REST senses as text, the fallback.
@@ -353,6 +379,39 @@ assert.match(didYouMeanHtml({ metadata: { suggestions: ['governess', 'governesse
     ),
     null,
     'paginated keeps its adjective sense',
+  );
+  assert.equal(
+    fo.formOfLemmaFromGlosses(
+      [
+        { partOfSpeech: 'Noun', meaning: 'The setting of written material into type.' },
+        { partOfSpeech: 'Verb', meaning: 'present participle and gerund of typeset' },
+      ],
+      'typesetting',
+    ),
+    null,
+    'gerund noun typesetting keeps its noun sense in REST fallback',
+  );
+  assert.equal(
+    fo.formOfLemmaFromGlosses(
+      [
+        { partOfSpeech: 'Noun', meaning: '(uncountable) The action of the verb to "study".' },
+        { partOfSpeech: 'Verb', meaning: 'present participle and gerund of study' },
+      ],
+      'studying',
+    ),
+    'study',
+    'tautological verbal noun stub with leading parens/quotes in REST fallback still redirects to base verb',
+  );
+  assert.equal(
+    fo.formOfLemmaFromGlosses(
+      [
+        { partOfSpeech: 'Noun', meaning: 'verbal noun of walk.' },
+        { partOfSpeech: 'Verb', meaning: 'present participle and gerund of walk' },
+      ],
+      'walking',
+    ),
+    'walk',
+    'verbal noun pointer in REST fallback matches Kaikki and redirects to base verb',
   );
   assert.equal(
     fo.formOfLemmaFromGlosses(

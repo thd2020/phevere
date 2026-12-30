@@ -71,14 +71,18 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** "Paparazzi taken as a group.": a sense that only restates the word. */
+/** "Paparazzi taken as a group." or "The action of the verb talk.": a sense that only restates the word. */
 function isRestatement(gloss: string, words: string[]): boolean {
   const names = words.filter(Boolean).map((w) => `${escapeRe(w)}s?`).join('|');
   if (!names) return false;
-  return new RegExp(
-    `^(?:the\\s+)?(?:${names})\\s+(?:taken\\s+)?(?:as\\s+a\\s+(?:group|whole|body|class|collective)|collectively)\\.?$`,
-    'iu',
-  ).test(gloss.trim());
+  const g = stripGlossText(gloss).replace(LEADING_PARENS, '').trim();
+  return (
+    new RegExp(
+      `^(?:the\\s+)?(?:${names})\\s+(?:taken\\s+)?(?:as\\s+a\\s+(?:group|whole|body|class|collective)|collectively)\\.?$`,
+      'iu',
+    ).test(g) ||
+    new RegExp(`^(?:the\\s+)?action\\s+of\\s+(?:the\\s+verb\\s+)?(?:to\\s+)?["'“‘]?(?:${names})["'”’]?\\.?$`, 'iu').test(g)
+  );
 }
 
 /** Whether a plain-text gloss starts with a minor register label such as "(obsolete except UK, dialectal)". */
@@ -114,7 +118,8 @@ export type GlossSense = string | { meaning: string; partOfSpeech?: string };
 /**
  * The lemma when every non-minor one of `senses` (Wiktionary's, as text or HTML) is a form of it
  * (allowing at most one own sense in another part of speech when parts of speech are supplied,
- * except for participial adjectives like "paginated" or "rested" which keep their adjective entry);
+ * except for participial adjectives like "paginated" or "rested" and gerund/verbal nouns like
+ * "typesetting" or "saying", which keep their own entries);
  * null when any sense has a meaning of its own or the senses name more than one lemma.
  */
 export function formOfLemmaFromGlosses(senses: GlossSense[], word = ''): string | null {
@@ -129,6 +134,7 @@ export function formOfLemmaFromGlosses(senses: GlossSense[], word = ''): string 
   const list = major.length ? major : items;
   let lemma = '';
   const formPos = new Set<string>();
+  let hasGerundForm = false;
   const rest: Array<{ text: string; pos: string }> = [];
   for (const s of list) {
     const l = formOfGlossLemma(s.text);
@@ -138,13 +144,15 @@ export function formOfLemmaFromGlosses(senses: GlossSense[], word = ''): string 
     }
     if (lemma && l.toLowerCase() !== lemma.toLowerCase()) return null;
     if (s.pos) formPos.add(s.pos);
+    if (/\b(?:gerund|present\s+participle)\b/i.test(s.text)) hasGerundForm = true;
     lemma = l;
   }
   if (!lemma || lemma.toLowerCase() === word.trim().toLowerCase()) return null;
   const own = rest.filter((s) => !isRestatement(s.text, [word, lemma]));
   if (!own.length) return lemma;
   const isParticipialAdj = formPos.has('verb') && (own[0].pos === 'adj' || own[0].pos === 'adjective');
-  if (own.length === 1 && own[0].pos && formPos.size > 0 && !formPos.has(own[0].pos) && !isParticipialAdj) return lemma;
+  const isGerundNoun = formPos.has('verb') && hasGerundForm && own[0].pos === 'noun';
+  if (own.length === 1 && own[0].pos && formPos.size > 0 && !formPos.has(own[0].pos) && !isParticipialAdj && !isGerundNoun) return lemma;
   return null;
 }
 
@@ -231,10 +239,11 @@ function formLabel(tags: string[]): string {
 /**
  * Reads one kaikki.org page. Senses tagged obsolete, archaic, dialectal, rare, nonstandard or
  * misspelling, and regional spellings of another word ("is" as Geordie for us), are left out unless
- * nothing else is left. A single sense of its own beside the form-of senses does not stop the word
- * being a form: "mice" is also a rare Bermudan verb, "oxen" an adjective "oxlike", "rested" an
- * adjective "recovered", "was" the colloquial "there was" with a plural subject. Two senses of its
- * own do ("glasses", "pants", "ironed").
+ * nothing else is left. A single unrelated sense of its own in another part of speech does not stop
+ * the word being a form: "mice" is also a rare Bermudan verb, "oxen" an adjective "oxlike", "ran" a
+ * nautical noun, "was" the colloquial "there was" with a plural subject. Standalone participial
+ * adjectives ("paginated", "rested"), gerund/verbal nouns ("typesetting", "saying"), or two senses
+ * of their own ("glasses", "pants", "ironed") keep the word on its own page.
  */
 export function readFormOf(jsonl: string, word: string, lang = 'en'): FormOfReading {
   const none: FormOfReading = { lemmas: [], groups: [], plural: false };
@@ -290,12 +299,21 @@ export function readFormOf(jsonl: string, word: string, lang = 'en'): FormOfRead
   const formPos = new Set<string>();
   const labels = new Map<string, Set<string>>();
   let plural = false;
+  let hasGerundForm = false;
   for (const { s, pos } of use) {
     const names = splitLemma(lemmaOf(s)).filter((l) => l.toLowerCase() !== w.toLowerCase());
     if (names.length) {
-      if (pos === 'noun' && tagsOf(s).includes('plural') && s.form_of?.length) plural = true;
+      const tags = tagsOf(s);
+      const gloss = String(s.glosses?.[0] || '');
+      if (pos === 'noun' && tags.includes('plural') && s.form_of?.length) plural = true;
+      if (
+        pos === 'verb' &&
+        (tags.includes('gerund') || (tags.includes('present') && tags.includes('participle')) || /\b(?:gerund|present\s+participle)\b/i.test(gloss))
+      ) {
+        hasGerundForm = true;
+      }
       formPos.add(pos);
-      for (const label of formLabels(tagsOf(s), String(s.glosses?.[0] || ''))) {
+      for (const label of formLabels(tags, gloss)) {
         for (const l of names) {
           const set = labels.get(l.toLowerCase()) || new Set<string>();
           set.add(label);
@@ -313,22 +331,28 @@ export function readFormOf(jsonl: string, word: string, lang = 'en'): FormOfRead
   // Plural-only senses of a plural ("teeth": power to enforce; "men": enlisted personnel) are uses
   // the singular's entry covers; a plural that is a word of its own is caught by pluralHasOwnSense.
   const own = others.filter(
-    ({ s }) =>
-      !isRestatement(String(s.glosses?.[0] || ''), [w, ...lemmas]) &&
-      !(plural && tagsOf(s).includes('plural-only')) &&
-      // "had" forming the past perfect is a use of have its own entry describes; only skip auxiliary
-      // senses when the word actually has a verb form-of ("had" -> "have"), never for modal verbs
-      // like "must" whose only alt-of is an unrelated noun ("musth").
-      !(formPos.has('verb') && tagsOf(s).includes('auxiliary')),
+    ({ s }) => {
+      const leafGloss = s.glosses?.length ? String(s.glosses[s.glosses.length - 1] || '') : '';
+      return (
+        !isRestatement(leafGloss, [w, ...lemmas]) &&
+        !(plural && tagsOf(s).includes('plural-only')) &&
+        // "had" forming the past perfect is a use of have its own entry describes; only skip auxiliary
+        // senses when the word actually has a verb form-of ("had" -> "have"), never for modal verbs
+        // like "must" whose only alt-of is an unrelated noun ("musth").
+        !(formPos.has('verb') && tagsOf(s).includes('auxiliary'))
+      );
+    },
   );
   // One sense of its own in another part of speech is allowed for unrelated homographs (the verb
-  // "mice", the adjective "oxen"), but a verb participle with a standalone non-minor adjective
-  // entry ("paginated", "encrypted", "rested") or a modal/auxiliary verb ("must", "shall", "ought")
-  // stays on its own page so its primary senses are never lost.
+  // "mice", the adjective "oxen", the nautical noun "ran"), but a verb participle with a standalone
+  // non-minor adjective entry ("paginated", "encrypted", "rested"), a gerund/present participle
+  // with a standalone non-minor noun entry ("typesetting", "saying"), or a modal/auxiliary verb
+  // ("must", "shall", "ought") stays on its own page so its primary senses are never lost.
   const isParticipialAdj = formPos.has('verb') && (own[0]?.pos === 'adj' || own[0]?.pos === 'adjective');
+  const isGerundNoun = formPos.has('verb') && hasGerundForm && own[0]?.pos === 'noun';
   const isModalOrAux = (x?: { s: KaikkiSense; pos: string }) =>
     !!x && x.pos === 'verb' && tagsOf(x.s).some((t) => t === 'auxiliary' || t === 'modal');
-  if (!own.length || (own.length === 1 && !formPos.has(own[0].pos) && !isParticipialAdj && !isModalOrAux(own[0]))) {
+  if (!own.length || (own.length === 1 && !formPos.has(own[0].pos) && !isParticipialAdj && !isGerundNoun && !isModalOrAux(own[0]))) {
     return { lemmas, groups, plural, labels, ipa };
   }
   return none;
