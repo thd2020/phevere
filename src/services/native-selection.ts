@@ -42,6 +42,8 @@ export interface WordAtPoint {
   bounds?: { x: number; y: number; width: number; height: number };
   /** The point is over one of Phevere's own windows (Windows only); nothing there to look up. */
   own?: boolean;
+  /** The active or hovered text control already has a non-empty selection (suppress hover). */
+  hasSelection?: boolean;
 }
 
 export interface NativeSelectionService {
@@ -188,6 +190,7 @@ class AddonBackedNativeSelectionService implements NativeSelectionService {
       y: typeof result?.y === 'number' ? result.y : y,
       ...(result?.bounds && typeof result.bounds.width === 'number' ? { bounds: result.bounds } : {}),
       ...(result?.own ? { own: true } : {}),
+      ...(result?.hasSelection ? { hasSelection: true } : {}),
     });
     try {
       const result = this.nativeAddon.getWordAtPoint(x, y);

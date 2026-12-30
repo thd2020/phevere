@@ -32,10 +32,10 @@ export interface HoverLookupOptions {
   isMouseDown?: () => boolean;
   /** True if the primary mouse button was pressed between polls (catches fast clicks). */
   wasMousePressed?: () => boolean;
+  /** True while the pointer is over one of Phevere's own windows (clicking there does not deselect an external app). */
+  isOverOwnWindow?: () => boolean;
   /** Longest a selection keeps hover quiet when no press is seen. */
   selectionHoldMs?: number;
-  /** Longest a selection holds off hover once the pointer moves away from it. */
-  selectionAwayHoldMs?: number;
   /**
    * A result counts only while the pointer is still this close (DIP) to where the dwell
    * started. UIA and OCR take hundreds of ms, and a word read after the pointer left
@@ -63,7 +63,6 @@ const DEFAULTS = {
    */
   ocrHalfWidthPx: 180,
   selectionHoldMs: 60_000,
-  selectionAwayHoldMs: 3_000,
   staleTolerancePx: 24,
 };
 
@@ -88,12 +87,17 @@ export class HoverLookupService {
   private generation = 0;
   private heldAt = 0;
   private heldSawRelease = false;
-  private heldPoint: { x: number; y: number } | null = null;
-  private heldLeftAt = 0;
+  private heldInternal = false;
   private readonly opts: Required<
-    Omit<HoverLookupOptions, 'isBlocked' | 'getWordAtPoint' | 'onOwnWindow' | 'skipOcr' | 'cursor' | 'isMouseDown' | 'wasMousePressed'>
+    Omit<
+      HoverLookupOptions,
+      'isBlocked' | 'getWordAtPoint' | 'onOwnWindow' | 'skipOcr' | 'cursor' | 'isMouseDown' | 'wasMousePressed' | 'isOverOwnWindow'
+    >
   > &
-    Pick<HoverLookupOptions, 'isBlocked' | 'getWordAtPoint' | 'onOwnWindow' | 'skipOcr' | 'cursor' | 'isMouseDown' | 'wasMousePressed'>;
+    Pick<
+      HoverLookupOptions,
+      'isBlocked' | 'getWordAtPoint' | 'onOwnWindow' | 'skipOcr' | 'cursor' | 'isMouseDown' | 'wasMousePressed' | 'isOverOwnWindow'
+    >;
 
   constructor(options: HoverLookupOptions = {}) {
     this.opts = { ...DEFAULTS, ...options };
@@ -127,17 +131,13 @@ export class HoverLookupService {
   }
 
   /**
-   * A text selection outranks hover. Drop any probe already running and stay quiet
-   * near the selection until a click, a hover on another word, or moving away.
+   * A text selection outranks hover everywhere. Drop any probe already running and
+   * stay quiet until the next click outside Phevere (or inside Phevere for in-app selections).
    */
-  holdForSelection(point?: { x: number; y: number } | null): void {
+  holdForSelection(opts?: { internal?: boolean }): void {
     this.generation += 1;
     this.heldAt = Date.now();
-    this.heldLeftAt = 0;
-    this.heldPoint =
-      point && Number.isFinite(point.x) && Number.isFinite(point.y)
-        ? { x: point.x, y: point.y }
-        : this.cursorPoint();
+    this.heldInternal = !!opts?.internal;
     this.heldSawRelease = !this.opts.isMouseDown?.();
     this.opts.wasMousePressed?.();
   }
@@ -146,14 +146,7 @@ export class HoverLookupService {
   clearSelectionHold(): void {
     this.heldAt = 0;
     this.heldSawRelease = false;
-    this.heldPoint = null;
-    this.heldLeftAt = 0;
-  }
-
-  /** Renew an active selection hold without changing its origin point. */
-  refreshSelectionHold(): void {
-    if (!this.isHeldBySelection()) return;
-    this.heldAt = Date.now();
+    this.heldInternal = false;
   }
 
   /** True while the latest selection still holds hover off. */
@@ -166,39 +159,24 @@ export class HoverLookupService {
     return true;
   }
 
-  /** True while hover at `point` is still close enough to the selection to yield to it. */
-  isPointHeldBySelection(point?: { x: number; y: number } | null, now = Date.now()): boolean {
-    if (!this.isHeldBySelection(now)) return false;
-    if (!this.heldPoint || !point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return true;
-    return Math.hypot(point.x - this.heldPoint.x, point.y - this.heldPoint.y) <= this.opts.staleTolerancePx;
-  }
-
   /**
-   * Track the selection hold: clear on a new mouse press or after moving away long enough,
-   * block hovering near the selection, and allow probing once the cursor moves elsewhere.
+   * The press that ends a hold must start after the selection, not be the drag that made it,
+   * and for external selections must land outside Phevere's own windows (clicking tabs, Pin,
+   * or Save on a pop-up does not deselect text in the app behind it).
    */
-  private watchSelectionHold(pos = this.cursorPoint()): 'clear' | 'block' | 'probe' {
-    if (!this.isHeldBySelection()) return 'clear';
+  private watchSelectionHold(): boolean {
+    if (!this.isHeldBySelection()) return false;
     const down = !!this.opts.isMouseDown?.();
     const pressed = !!this.opts.wasMousePressed?.();
     if (!down) this.heldSawRelease = true;
-    if ((this.heldSawRelease && down) || pressed) {
+    if (this.heldSawRelease && (down || pressed)) {
+      if (!this.heldInternal && this.opts.isOverOwnWindow?.()) {
+        return true;
+      }
       this.clearSelectionHold();
-      return 'clear';
+      return false;
     }
-    if (!this.heldPoint) return 'block';
-    const away = Math.hypot(pos.x - this.heldPoint.x, pos.y - this.heldPoint.y) > this.opts.staleTolerancePx;
-    if (!away) {
-      this.heldLeftAt = 0;
-      return 'block';
-    }
-    const now = Date.now();
-    if (!this.heldLeftAt) this.heldLeftAt = now;
-    if (now - this.heldLeftAt >= this.opts.selectionAwayHoldMs) {
-      this.clearSelectionHold();
-      return 'clear';
-    }
-    return 'probe';
+    return true;
   }
 
   /** True while the pointer is still on the spot (DIP) a hover word was read at. */
@@ -252,8 +230,9 @@ export class HoverLookupService {
 
     const pos = this.cursorPoint();
 
-    // A trigger pressed while still holding near a selection is not carried over.
-    if (this.watchSelectionHold(pos) === 'block') {
+    // A trigger pressed during a selection hold or a drag is not carried over to
+    // wherever the pointer is once it ends.
+    if (this.watchSelectionHold()) {
       this.forcedUntil = 0;
       this.resetDwell(pos.x, pos.y);
       return;
@@ -316,6 +295,8 @@ export class HoverLookupService {
           if (forced) this.opts.onOwnWindow?.(x, y);
           return;
         }
+        // Active text selection in the focused or hovered app: suppress hover and OCR.
+        if (hit?.hasSelection) return;
         if (hit && hit.text && !wordBoxHolds(hit, nativePt)) {
           console.log('UIA word is beside the cursor; reading pixels instead', hit.text);
         } else if (hit && hit.text && isLookupWorthy(hit.text)) {
@@ -338,8 +319,8 @@ export class HoverLookupService {
     }
 
     if (!text) return;
-    // UIA and OCR take hundreds of ms; a selection made meanwhile near this spot wins.
-    if (generation !== this.generation || this.isPointHeldBySelection({ x: anchorX, y: anchorY }) || this.opts.isBlocked?.()) return;
+    // UIA and OCR take hundreds of ms; a selection made meanwhile wins.
+    if (generation !== this.generation || this.isHeldBySelection() || this.opts.isBlocked?.()) return;
     // The pointer left while UIA or OCR ran. The dwell at the new spot looks that word up.
     if (!this.pointerNear(anchorX, anchorY)) return;
     // Jitter inside one word restarts the dwell; that must not move the strip. The same
@@ -357,7 +338,6 @@ export class HoverLookupService {
       return;
     }
 
-    this.clearSelectionHold();
     this.lastEmitText = text;
     this.lastEmitAt = now;
     this.lastEmitPoint = { x: anchorX, y: anchorY };

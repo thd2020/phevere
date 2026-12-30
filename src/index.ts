@@ -403,23 +403,13 @@ function setLastSelectionEvent(event: ContextEvent): void {
   lastSelectionEvent = { ...event, timestamp: Math.max(raw, prev + 1) };
   lastSelectedText = event.text || '';
   if (event.origin === 'selection' || event.origin === 'manual') {
-    const point =
-      typeof event.x === 'number' && typeof event.y === 'number'
-        ? eventCoordSpace(event) === 'physical'
-          ? physicalToDip(event.x, event.y)
-          : { x: event.x, y: event.y }
-        : undefined;
-    hoverLookup?.holdForSelection(point);
+    hoverLookup?.holdForSelection({ internal: event.origin === 'manual' });
   }
 }
 
-/** Hover yields only while an active selection still holds the spot the pointer is on. */
-function hoverYieldsToSelection(point?: { x: number; y: number } | null): boolean {
-  if (!hoverLookup) return false;
-  if (typeof hoverLookup.isPointHeldBySelection === 'function') {
-    return hoverLookup.isPointHeldBySelection(point);
-  }
-  return hoverLookup.isHeldBySelection();
+/** Hover yields whenever a text selection is active. */
+function hoverYieldsToSelection(): boolean {
+  return !!hoverLookup?.isHeldBySelection();
 }
 
 type DesktopNotifyTarget =
@@ -669,12 +659,7 @@ function onTriggerShortcutAfterSelection(): void {
       const leftHover = !hover.pointerNear(at.x, at.y, 6);
       readUnderPointer = leftHover || now - ev.timestamp > TRIGGER_AFTER_SELECTION_MAX_MS;
     } else if (ev.origin === 'selection' || ev.origin === 'manual') {
-      readUnderPointer = left && (!hover.isHeldBySelection() || now - ev.timestamp > 3_000);
-      if (readUnderPointer) {
-        hover.clearSelectionHold?.();
-      } else {
-        hover.refreshSelectionHold?.();
-      }
+      readUnderPointer = left && !hover.isHeldBySelection();
     } else {
       // A word opened from a list ('search') was never under the pointer; other origins
       // ('ocr', 'clipboard', 'media') only stay valid while the pointer stays nearby.
@@ -2444,11 +2429,10 @@ function wireContextCaptureHubOnce(): void {
       return;
     }
 
-    // Hover must not replace a selection while the pointer is still on it.
-    if (event.origin === 'hover' && hoverYieldsToSelection({ x: event.x, y: event.y })) {
+    // Hover must not replace an active selection (explicit trigger requests still run).
+    if (event.origin === 'hover' && event.requested !== true && hoverYieldsToSelection()) {
       return;
     }
-    if (event.origin === 'hover') hoverLookup?.clearSelectionHold?.();
 
     setLastSelectionEvent(event);
 
@@ -3380,6 +3364,18 @@ function linuxHoverCursor(): { point: () => { x: number; y: number }; start: () 
   };
 }
 
+function isCursorOverPhevereWindow(): boolean {
+  const focused = BrowserWindow.getFocusedWindow();
+  const p = screen.getCursorScreenPoint();
+  return BrowserWindow.getAllWindows().some((w) => {
+    if (w.isDestroyed() || !w.isVisible() || w.isMinimized()) return false;
+    // Ignore occluded non-focused windows (e.g. mainWindow sitting behind Chrome) and click-through toasts.
+    if (w !== focused && (!w.isAlwaysOnTop() || !w.isFocusable())) return false;
+    const b = w.getBounds();
+    return p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
+  });
+}
+
 function ensureHoverLookup(): HoverLookupService {
   if (!hoverLookup) {
     hoverLookup = new HoverLookupService({
@@ -3393,12 +3389,13 @@ function ensureHoverLookup(): HoverLookupService {
       onOwnWindow: askOwnWindowAt,
       isMouseDown: isPrimaryMouseDown,
       wasMousePressed: primaryMousePressedSinceLastPoll,
+      isOverOwnWindow: isCursorOverPhevereWindow,
       isBlocked: () =>
         isPrimaryMouseDown() ||
         hasOpenOcrOverlay() ||
         phevereWindowFocused(mainWindow, popupWindows, settingsWindow, ocrOverlayWindows.keys(), externalWindows),
       skipOcr: () => {
-        if (ocrScanInFlight) return true;
+        if (ocrScanInFlight || hoverYieldsToSelection()) return true;
         if (getOcrStatus().needsPack) return true;
         // Wayland without KWin capture: each OCR would open the screencast picker.
         if (!canCaptureWithoutPrompt()) return true;
@@ -3735,9 +3732,7 @@ ipcMain.on('show-popup', (_event, { x, y, text, sentence }) => {
 ipcMain.on('in-page-hover', (_event, { x, y, text, requested }) => {
   const word = String(text || '').trim();
   if (!word || word.length > 64 || !hoverLookup?.isRunning()) return;
-  const point = { x: Number(x) || 0, y: Number(y) || 0 };
-  if (isPrimaryMouseDown() || hoverYieldsToSelection(point)) return;
-  hoverLookup.clearSelectionHold();
+  if (isPrimaryMouseDown() || (requested !== true && hoverYieldsToSelection())) return;
   contextCaptureHub.emit({
     text: word,
     x: Number(x) || 0,

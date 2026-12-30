@@ -48,6 +48,8 @@ const hover = new HoverLookupService({
   cooldownMs: 0,
   cursor: { point: () => ({ x: 10, y: 10 }) },
   isMouseDown: () => mouseDown,
+  // Mirrors primaryMousePressedSinceLastPoll(): returns true while button is held too.
+  wasMousePressed: () => mouseDown,
   // Production blocks hover while the button is held (drag-select).
   isBlocked: () => mouseDown,
   getWordAtPoint: () => new Promise((resolve) => { resolveWord = resolve; }),
@@ -118,15 +120,18 @@ hover.start();
   assert.deepEqual(own, [[10, 10]], "the trigger's read over a Phevere window goes to that window");
   ownHover.stop();
 
-  // Moving away from a selection and hovering another word ends the hold without clicking.
+  // Moving away from a selection without clicking MUST still keep hover quiet, and
+  // clicking inside Phevere's own window must not clear an external selection hold.
   let awayCursor = { x: 100, y: 100 };
   let pressed = false;
+  let overOwn = false;
+  let liveHasSelection = false;
+  let ocrCalls = 0;
   emitted.length = 0;
   const awayHover = new HoverLookupService({
     dwellMs: 200,
     cooldownMs: 0,
     selectionHoldMs: 60_000,
-    selectionAwayHoldMs: 3_000,
     staleTolerancePx: 24,
     cursor: { point: () => awayCursor },
     isMouseDown: () => false,
@@ -135,38 +140,69 @@ hover.start();
       pressed = false;
       return p;
     },
-    getWordAtPoint: (x, y) => (x >= 300 ? { text: 'elsewhere', x, y } : { text: 'selected', x, y }),
-    skipOcr: () => true,
+    isOverOwnWindow: () => overOwn,
+    getWordAtPoint: (x, y) =>
+      liveHasSelection ? { text: '', x, y, hasSelection: true } : { text: x >= 300 ? 'elsewhere' : 'selected', x, y },
+    skipOcr: () => {
+      ocrCalls += 1;
+      return true;
+    },
   });
   awayHover.start();
-  awayHover.holdForSelection({ x: 100, y: 100 });
-  // Near the selection stays quiet.
-  now += 500;
+  awayHover.holdForSelection();
+  // Moving far away without clicking stays quiet (covers wide multi-word drags and reading).
+  awayCursor = { x: 350, y: 100 };
   await awayHover.tick();
-  assert.deepEqual(emitted, [], 'hovering on the held selection stays quiet');
-  // A fast click between ticks clears the hold even near the selection.
+  now += 5000;
+  await awayHover.tick();
+  assert.deepEqual(emitted, [], 'moving away while text is selected must not trigger hover');
+  assert.equal(awayHover.isHeldBySelection(), true, 'hold remains active until an outside click');
+
+  // Clicking inside Phevere (e.g. Pin/Translation on a pop-up) must not release an external selection hold.
+  overOwn = true;
   pressed = true;
   await awayHover.tick();
-  assert.equal(awayHover.isHeldBySelection(), false, 'wasMousePressed releases selection hold');
+  assert.equal(awayHover.isHeldBySelection(), true, 'clicking inside Phevere keeps an external selection hold');
+  overOwn = false;
+  now += 500;
+  await awayHover.tick();
+  assert.deepEqual(emitted, [], 'hover stays quiet after returning from clicking inside Phevere');
 
-  // Re-hold, move elsewhere without clicking, and hover a new word.
-  awayHover.holdForSelection({ x: 100, y: 100 });
-  awayCursor = { x: 350, y: 100 };
+  // Clicking outside Phevere clears the hold and hover resumes.
+  pressed = true;
+  await awayHover.tick();
+  assert.equal(awayHover.isHeldBySelection(), false, 'clicking outside Phevere releases the hold');
+  now += 250;
+  await awayHover.tick();
+  assert.deepEqual(emitted, ['elsewhere'], 'hover resumes once an outside click clears the selection');
+
+  // Live OS selection (e.g. Shift+Arrow / Ctrl+A or during debounce) suppresses both UIA and OCR hover.
+  emitted.length = 0;
+  ocrCalls = 0;
+  liveHasSelection = true;
+  awayCursor = { x: 420, y: 100 };
   await awayHover.tick();
   now += 250;
   await awayHover.tick();
-  assert.deepEqual(emitted, ['elsewhere'], 'moving elsewhere and dwelling emits the new word');
-  assert.equal(awayHover.isHeldBySelection(), false, 'emitting a new hovered word clears selection hold');
+  assert.deepEqual(emitted, [], 'live OS selection suppresses hover lookup');
+  assert.equal(ocrCalls, 0, 'live OS selection also skips OCR fallback');
 
-  // Staying away over blank space past selectionAwayHoldMs also clears the hold.
-  awayHover.holdForSelection({ x: 350, y: 100 });
-  awayCursor = { x: 100, y: 200 };
+  // Once the OS selection is gone, hover resumes immediately.
+  liveHasSelection = false;
+  awayCursor = { x: 460, y: 100 };
   await awayHover.tick();
-  now += 3100;
+  now += 250;
   await awayHover.tick();
-  assert.equal(awayHover.isHeldBySelection(), false, 'staying away past selectionAwayHoldMs clears the hold');
+  assert.deepEqual(emitted, ['elsewhere'], 'hover resumes immediately when OS selection clears');
+
+  // An in-app selection hold can be cleared by clicking inside Phevere.
+  awayHover.holdForSelection({ internal: true });
+  overOwn = true;
+  pressed = true;
+  await awayHover.tick();
+  assert.equal(awayHover.isHeldBySelection(), false, 'clicking inside Phevere clears an in-app selection hold');
   awayHover.stop();
 
   finished = true;
-  console.log('Hover selection passed: in-flight probe dropped, hold until next press, drag not counted, expiry, own windows answer the trigger.');
+  console.log('Hover selection passed: in-flight probe dropped, hold until outside click, own-window clicks preserve external hold, live OS selection suppresses UIA+OCR, drag not counted, expiry, own windows answer the trigger.');
 })().catch((error) => { console.error(error); process.exit(1); });

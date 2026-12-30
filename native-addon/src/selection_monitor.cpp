@@ -62,6 +62,7 @@ private:
     std::mutex capture_mutex;
     std::condition_variable capture_ready;
     bool capture_pending = false;
+    std::atomic<bool> capture_in_flight{false};
     int capture_x = 0;
     int capture_y = 0;
     uint64_t pending_capture_gen = 0;
@@ -200,12 +201,19 @@ public:
             std::lock_guard<std::mutex> lock(capture_mutex);
             capture_pending = false;
         }
+        capture_in_flight.store(false);
         {
             std::lock_guard<std::mutex> lock(debounce_mutex);
             pending_selection.clear();
         }
         
         if (debugEnabled) std::cout << "[UIA] Selection monitoring stopped" << std::endl;
+    }
+
+    bool is_selection_pending() {
+        if (capture_in_flight.load()) return true;
+        std::lock_guard<std::mutex> lock(debounce_mutex);
+        return !pending_selection.empty();
     }
 
     std::string get_current_selection() {
@@ -1129,6 +1137,7 @@ LRESULT CALLBACK UIAutomationSelectionMonitor::LowLevelMouseProc(int nCode, WPAR
                     instance->capture_y = dropY;
                     instance->pending_capture_gen = gen;
                     instance->capture_pending = true;
+                    instance->capture_in_flight.store(true);
                 }
                 instance->capture_ready.notify_one();
             }
@@ -1141,13 +1150,19 @@ void UIAutomationSelectionMonitor::captureLoop() {
     std::unique_lock<std::mutex> lock(capture_mutex);
     while (running.load()) {
         capture_ready.wait(lock, [this] { return !running.load() || capture_pending; });
-        if (!running.load()) break;
+        if (!running.load()) {
+            capture_in_flight.store(false);
+            break;
+        }
         const int x = capture_x;
         const int y = capture_y;
         const uint64_t gen = pending_capture_gen;
         capture_pending = false;
         if (capture_ready.wait_for(lock, std::chrono::milliseconds(kPostMouseUpSettleMs),
-                [this, gen] { return !running.load() || capture_gen.load() != gen; })) continue;
+                [this, gen] { return !running.load() || capture_gen.load() != gen; })) {
+            if (!capture_pending) capture_in_flight.store(false);
+            continue;
+        }
         lock.unlock();
         try {
             if (running.load() && capture_gen.load() == gen) runCaptureChain(x, y, gen);
@@ -1155,7 +1170,9 @@ void UIAutomationSelectionMonitor::captureLoop() {
             std::cerr << "[UIA] Capture failed: " << error.what() << std::endl;
         }
         lock.lock();
+        if (!capture_pending) capture_in_flight.store(false);
     }
+    capture_in_flight.store(false);
 }
 
 // Classifies keystrokes so the monitor can tell "the user is selecting" from
@@ -1311,7 +1328,10 @@ public:
         const int y = info[1].As<Napi::Number>().Int32Value();
 
         HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        const bool needUninit = (hrInit == S_OK || hrInit == S_FALSE);
+        struct ComUninitGuard {
+            bool active;
+            ~ComUninitGuard() { if (active) CoUninitialize(); }
+        } comGuard{ hrInit == S_OK || hrInit == S_FALSE };
 
         Napi::Object out = Napi::Object::New(env);
         out.Set("text", Napi::String::New(env, ""));
@@ -1321,60 +1341,125 @@ public:
         // Phevere's own windows, its file dialogs included: a UIA call into this process from its
         // own main thread blocks it (for over a minute behind a save dialog), and the page looks
         // up its own words anyway.
+        const DWORD selfPid = GetCurrentProcessId();
         {
             POINT ownPt = { x, y };
             HWND under = WindowFromPoint(ownPt);
             DWORD pid = 0;
             if (under) GetWindowThreadProcessId(under, &pid);
-            if (pid == GetCurrentProcessId()) {
+            if (pid == selfPid) {
                 out.Set("own", Napi::Boolean::New(env, true));
-                if (needUninit) CoUninitialize();
                 return out;
             }
+        }
+
+        // A drag-select / double-click capture or its debounce is still settling: do not let
+        // hover lookup race ahead of the selection.
+        if (monitor && monitor->is_selection_pending()) {
+            out.Set("hasSelection", Napi::Boolean::New(env, true));
+            return out;
         }
 
         CComPtr<IUIAutomation> automation;
         HRESULT hr = CoCreateInstance(__uuidof(CUIAutomation), NULL, CLSCTX_INPROC_SERVER,
                                       __uuidof(IUIAutomation), (void**)&automation);
         if (FAILED(hr) || !automation) {
-            if (needUninit) CoUninitialize();
             return out;
+        }
+
+        auto hasNonEmptySelection = [](IUIAutomationTextPattern* tp) -> bool {
+            if (!tp) return false;
+            CComPtr<IUIAutomationTextRangeArray> sel;
+            if (FAILED(tp->GetSelection(&sel)) || !sel) return false;
+            int len = 0;
+            sel->get_Length(&len);
+            if (len <= 0) return false;
+            for (int i = 0; i < len; ++i) {
+                CComPtr<IUIAutomationTextRange> r;
+                if (FAILED(sel->GetElement(i, &r)) || !r) continue;
+                BSTR s = nullptr;
+                if (SUCCEEDED(r->GetText(256, &s)) && s) {
+                    const UINT n = SysStringLen(s);
+                    bool nonWs = (n >= 256);
+                    for (UINT j = 0; j < n && !nonWs; ++j) {
+                        const wchar_t c = s[j];
+                        if (c != L' ' && c != L'\t' && c != L'\r' && c != L'\n' && c != L'\f' && c != L'\v') {
+                            nonWs = true;
+                        }
+                    }
+                    SysFreeString(s);
+                    if (nonWs) return true;
+                }
+            }
+            return false;
+        };
+
+        auto findTextPattern = [&automation](IUIAutomationElement* start) -> CComPtr<IUIAutomationTextPattern> {
+            CComPtr<IUIAutomationTextPattern> tp;
+            if (!start) return tp;
+            if (SUCCEEDED(start->GetCurrentPattern(UIA_TextPatternId, (IUnknown**)&tp)) && tp) return tp;
+            CComPtr<IUIAutomationTreeWalker> walker;
+            if (SUCCEEDED(automation->get_ControlViewWalker(&walker)) && walker) {
+                CComPtr<IUIAutomationElement> cur = start;
+                for (int i = 0; i < 5 && cur && !tp; ++i) {
+                    CComPtr<IUIAutomationElement> parent;
+                    if (FAILED(walker->GetParentElement(cur, &parent)) || !parent) break;
+                    cur = parent;
+                    tp.Release();
+                    cur->GetCurrentPattern(UIA_TextPatternId, (IUnknown**)&tp);
+                }
+            }
+            return tp;
+        };
+
+        // Live OS selection check on the active (non-Phevere) focused control: covers keyboard
+        // selections (Shift+Arrow, Ctrl+A) and selections kept after moving the pointer away.
+        HWND fg = GetForegroundWindow();
+        DWORD fgPid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &fgPid);
+        if (fg && fgPid != selfPid) {
+            CComPtr<IUIAutomationElement> focused;
+            if (SUCCEEDED(automation->GetFocusedElement(&focused)) && focused) {
+                VARIANT v;
+                VariantInit(&v);
+                DWORD focusedPid = 0;
+                if (SUCCEEDED(focused->GetCurrentPropertyValue(UIA_ProcessIdPropertyId, &v))) {
+                    if (v.vt == VT_I4) focusedPid = static_cast<DWORD>(v.lVal);
+                    else if (v.vt == VT_INT) focusedPid = static_cast<DWORD>(v.intVal);
+                }
+                VariantClear(&v);
+                if (focusedPid != selfPid) {
+                    CComPtr<IUIAutomationTextPattern> focusedTp = findTextPattern(focused);
+                    if (hasNonEmptySelection(focusedTp)) {
+                        out.Set("hasSelection", Napi::Boolean::New(env, true));
+                        return out;
+                    }
+                }
+            }
         }
 
         POINT pt = { x, y };
         CComPtr<IUIAutomationElement> element;
         hr = automation->ElementFromPoint(pt, &element);
         if (FAILED(hr) || !element) {
-            if (needUninit) CoUninitialize();
             return out;
         }
 
-        CComPtr<IUIAutomationTextPattern> textPattern;
-        hr = element->GetCurrentPattern(UIA_TextPatternId, (IUnknown**)&textPattern);
-        if (FAILED(hr) || !textPattern) {
-            // Walk up a few ancestors for embedded text hosts.
-            CComPtr<IUIAutomationTreeWalker> walker;
-            if (SUCCEEDED(automation->get_ControlViewWalker(&walker)) && walker) {
-                CComPtr<IUIAutomationElement> current = element;
-                for (int i = 0; i < 5 && current && !textPattern; ++i) {
-                    CComPtr<IUIAutomationElement> parent;
-                    if (FAILED(walker->GetParentElement(current, &parent)) || !parent) break;
-                    current = parent;
-                    textPattern.Release();
-                    current->GetCurrentPattern(UIA_TextPatternId, (IUnknown**)&textPattern);
-                }
-            }
+        CComPtr<IUIAutomationTextPattern> textPattern = findTextPattern(element);
+        if (!textPattern) {
+            return out;
         }
 
-        if (!textPattern) {
-            if (needUninit) CoUninitialize();
+        // Also suppress hover when the hovered text control itself currently has selected text
+        // (for example, while Phevere's pop-up has focus over the app holding the selection).
+        if (hasNonEmptySelection(textPattern)) {
+            out.Set("hasSelection", Napi::Boolean::New(env, true));
             return out;
         }
 
         CComPtr<IUIAutomationTextRange> range;
         hr = textPattern->RangeFromPoint(pt, &range);
         if (FAILED(hr) || !range) {
-            if (needUninit) CoUninitialize();
             return out;
         }
 
@@ -1444,7 +1529,6 @@ public:
             SafeArrayDestroy(rects);
         }
 
-        if (needUninit) CoUninitialize();
         return out;
     }
 };

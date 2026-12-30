@@ -201,6 +201,87 @@ static std::string stringForSelectedRange(AXUIElementRef el) {
   return text;
 }
 
+static bool hasNonWhitespaceCFString(CFStringRef s) {
+  if (!s) return false;
+  const CFIndex len = CFStringGetLength(s);
+  if (len <= 0) return false;
+  if (len >= 256) return true;
+  const CFIndex n = len;
+  for (CFIndex i = 0; i < n; ++i) {
+    const UniChar c = CFStringGetCharacterAtIndex(s, i);
+    if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '\f' && c != '\v') return true;
+  }
+  return false;
+}
+
+/** Fast non-empty selection check (no 8KB cap, so Cmd+A on long pages is still detected). */
+static bool elementHasNonEmptySelection(AXUIElementRef el) {
+  if (!el) return false;
+  CFTypeRef rangeVal = nullptr;
+  if (AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute, &rangeVal) == kAXErrorSuccess &&
+      rangeVal) {
+    CFRange r = CFRangeMake(0, 0);
+    const bool gotRange =
+        AXValueGetValue(static_cast<AXValueRef>(rangeVal), axValueType(kAXValueCFRangeType), &r);
+    if (gotRange && r.length > 0) {
+      if (r.length >= 256) {
+        CFRelease(rangeVal);
+        return true;
+      }
+      CFTypeRef strVal = nullptr;
+      const AXError err = AXUIElementCopyParameterizedAttributeValue(
+          el, kAXStringForRangeParameterizedAttribute, rangeVal, &strVal);
+      CFRelease(rangeVal);
+      if (err == kAXErrorSuccess && strVal) {
+        const bool nonWs = CFGetTypeID(strVal) == CFStringGetTypeID() &&
+                           hasNonWhitespaceCFString(static_cast<CFStringRef>(strVal));
+        CFRelease(strVal);
+        if (nonWs) return true;
+      }
+    } else {
+      CFRelease(rangeVal);
+    }
+  }
+  CFTypeRef selVal = nullptr;
+  if (AXUIElementCopyAttributeValue(el, kAXSelectedTextAttribute, &selVal) == kAXErrorSuccess && selVal) {
+    const bool nonWs = CFGetTypeID(selVal) == CFStringGetTypeID() &&
+                       hasNonWhitespaceCFString(static_cast<CFStringRef>(selVal));
+    CFRelease(selVal);
+    if (nonWs) return true;
+  }
+  CFTypeRef markerVal = nullptr;
+  if (AXUIElementCopyAttributeValue(el, CFSTR("AXSelectedTextMarkerRange"), &markerVal) == kAXErrorSuccess &&
+      markerVal) {
+    CFTypeRef strVal = nullptr;
+    const AXError err = AXUIElementCopyParameterizedAttributeValue(
+        el, CFSTR("AXStringForTextMarkerRange"), markerVal, &strVal);
+    CFRelease(markerVal);
+    if (err == kAXErrorSuccess && strVal) {
+      const bool nonWs = CFGetTypeID(strVal) == CFStringGetTypeID() &&
+                         hasNonWhitespaceCFString(static_cast<CFStringRef>(strVal));
+      CFRelease(strVal);
+      if (nonWs) return true;
+    }
+  }
+  return false;
+}
+
+static bool hasSelectionInAncestors(AXUIElementRef start, int maxDepth = 5) {
+  if (!start) return false;
+  AXUIElementRef cur = static_cast<AXUIElementRef>(CFRetain(start));
+  for (int i = 0; i < maxDepth && cur; ++i) {
+    if (elementHasNonEmptySelection(cur)) {
+      CFRelease(cur);
+      return true;
+    }
+    AXUIElementRef parent = copyParent(cur);
+    CFRelease(cur);
+    cur = parent;
+  }
+  if (cur) CFRelease(cur);
+  return false;
+}
+
 static std::string oneElementSelection(AXUIElementRef el) {
   std::string t = selectedTextFromElement(el);
   if (!t.empty()) return t;
@@ -538,13 +619,31 @@ class AXSelectionMonitor {
     return last_selection;
   }
 
+  bool is_selection_pending() {
+    if (fallback_inflight.load() != 0) return true;
+    std::lock_guard<std::mutex> lock(debounce_mutex);
+    return !pending_selection.empty();
+  }
+
   static bool trusted(bool prompt) { return isTrusted(prompt); }
 
-  static void wordAtPoint(int x, int y, std::string* text, int* outX, int* outY) {
+  static void wordAtPoint(int x, int y, std::string* text, int* outX, int* outY, bool* hasSelection) {
     *text = "";
     *outX = x;
     *outY = y;
+    if (hasSelection) *hasSelection = false;
     if (!isTrusted(false)) return;
+
+    const pid_t selfPid = getpid();
+    if (AXUIElementRef focused = copyFocusedElement()) {
+      const bool hasSel =
+          pidOf(focused) != selfPid && !isSecureChain(focused) && hasSelectionInAncestors(focused, 5);
+      CFRelease(focused);
+      if (hasSel) {
+        if (hasSelection) *hasSelection = true;
+        return;
+      }
+    }
 
     CGFloat cx = 0, cy = 0;
     topLeftToCocoa(x, y, &cx, &cy);
@@ -555,6 +654,12 @@ class AXSelectionMonitor {
     AXUIElementCopyElementAtPosition(systemWide, static_cast<float>(cx), static_cast<float>(cy), &el);
     CFRelease(systemWide);
     if (!el) return;
+
+    if (pidOf(el) != selfPid && !isSecureChain(el) && hasSelectionInAncestors(el, 5)) {
+      CFRelease(el);
+      if (hasSelection) *hasSelection = true;
+      return;
+    }
 
     CGPoint cocoaPt = CGPointMake(cx, cy);
     AXValueRef pointVal = AXValueCreate(axValueType(kAXValueCGPointType), &cocoaPt);
@@ -591,10 +696,6 @@ class AXSelectionMonitor {
         CFRelease(boundsVal);
       }
       CFRelease(rangeVal);
-    }
-
-    if (found.empty()) {
-      found = expandToWord(selectedTextFromElement(el));
     }
 
     CFRelease(el);
@@ -1117,13 +1218,23 @@ class AXSelectionMonitorWrapper : public Napi::ObjectWrap<AXSelectionMonitorWrap
     }
     const int x = info[0].As<Napi::Number>().Int32Value();
     const int y = info[1].As<Napi::Number>().Int32Value();
+    if (monitor && monitor->is_selection_pending()) {
+      Napi::Object out = Napi::Object::New(env);
+      out.Set("text", Napi::String::New(env, ""));
+      out.Set("x", Napi::Number::New(env, x));
+      out.Set("y", Napi::Number::New(env, y));
+      out.Set("hasSelection", Napi::Boolean::New(env, true));
+      return out;
+    }
     std::string text;
     int ox = x, oy = y;
-    AXSelectionMonitor::wordAtPoint(x, y, &text, &ox, &oy);
+    bool hasSelection = false;
+    AXSelectionMonitor::wordAtPoint(x, y, &text, &ox, &oy, &hasSelection);
     Napi::Object out = Napi::Object::New(env);
     out.Set("text", Napi::String::New(env, text));
     out.Set("x", Napi::Number::New(env, ox));
     out.Set("y", Napi::Number::New(env, oy));
+    if (hasSelection) out.Set("hasSelection", Napi::Boolean::New(env, true));
     return out;
   }
 };

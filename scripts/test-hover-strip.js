@@ -220,13 +220,13 @@ async function dwellOn(word, extraMs = 0) {
   await hover.tick();
   await flush();
 }
-/** Where placePopupNearPoint puts a 315x36 strip for a DIP point. */
-const expected = (p) => placement.placePopupNearPoint(p.x, p.y, 315, 36, { space: 'dip' });
+/** Where placePopupNearPoint puts a 345x36 strip for a DIP point. */
+const expected = (p) => placement.placePopupNearPoint(p.x, p.y, 345, 36, { space: 'dip' });
 function assertStripAt(win, word, message) {
   const want = expected(center(word));
   const got = win.getBounds();
   assert.deepEqual({ x: got.x, y: got.y, width: got.width, height: got.height },
-    { x: want.x, y: want.y, width: 315, height: 36 }, message);
+    { x: want.x, y: want.y, width: 345, height: 36 }, message);
   assert.equal(win.text, word.text, `${message}: strip shows ${word.text}`);
 }
 
@@ -619,8 +619,8 @@ function assertStripAt(win, word, message) {
   // Close the expanded test pop-up so it doesn't cover the test words below.
   for (const w of strips()) { w.close(); w.closed(); }
 
-  // Moving away from a selected word (even while its pop-up stays open) and hovering
-  // another word updates the pop-up without needing a click or 10s+ wait.
+  // While text is selected, moving away and dwelling over another word must NOT trigger
+  // hover lookup or replace the selection pop-up until the user clicks elsewhere.
   now += 2000;
   mouseDown = false;
   await hover.tick();
@@ -630,15 +630,26 @@ function assertStripAt(win, word, message) {
   assert.ok(selStrip, 'selection opens a pop-up');
   selStrip.finishLoad();
   assert.equal(selStrip.text, 'selected');
-  assert.equal(context.hoverYieldsToSelection({ x: 300, y: 600 }), true, 'selection holds its own spot');
-  assert.equal(context.hoverYieldsToSelection({ x: 100, y: 100 }), false, 'hovering elsewhere does not yield to selection');
+  assert.equal(context.hoverYieldsToSelection(), true, 'active selection holds hover off everywhere');
   const betaWord = words.find((w) => w.text === 'beta') || words[0];
   await dwellOn(betaWord);
   await flush();
-  assert.equal(selStrip.text, betaWord.text, 'hovering elsewhere updates the pop-up while open');
-  assert.equal(hover.isHeldBySelection(), false, 'hovering elsewhere releases the selection hold');
+  assert.equal(selStrip.text, 'selected', 'moving away and dwelling while selected must not replace the selection pop-up');
+  assert.equal(hover.isHeldBySelection(), true, 'selection hold remains active until a click');
 
-  // After staying away > 3s in shortcut mode, pressing the trigger reads under the pointer.
+  // Clicking elsewhere releases the hold, after which hovering another word works again.
+  mouseDown = true;
+  await hover.tick();
+  mouseDown = false;
+  assert.equal(hover.isHeldBySelection(), false, 'an outside click releases the selection hold');
+  now += 2000;
+  await dwellOn(betaWord);
+  await flush();
+  assert.equal(selStrip.text, betaWord.text, 'hover resumes after clicking to clear the selection');
+
+  // In shortcut mode, moving away while a selection is still held opens the selected text
+  // on trigger; once a click clears the hold, trigger reads the word under the pointer.
+  for (const w of strips()) { w.close(); w.closed(); }
   now += 2000;
   context.monitorSettings.mode = 'shortcut';
   context.contextCaptureHub.emit({ text: 'selected', x: 300, y: 600, timestamp: now, origin: 'selection', coordSpace: 'dip' });
@@ -648,7 +659,20 @@ function assertStripAt(win, word, message) {
   context.onTriggerShortcutAfterSelection();
   await hover.tick();
   await flush();
-  assert.equal(strips()[0]?.text, betaWord.text, 'shortcut after 3s away reads the word under the pointer');
+  assert.equal(strips().length, 1, 'shortcut while selection is still held opens a strip');
+  strips()[0].finishLoad();
+  assert.equal(strips()[0]?.text, 'selected', 'shortcut while selection is still held opens the selected text');
+  for (const w of strips()) { w.close(); w.closed(); }
+  mouseDown = true;
+  await hover.tick();
+  mouseDown = false;
+  now += 2000;
+  context.onTriggerShortcutAfterSelection();
+  await hover.tick();
+  await flush();
+  assert.equal(strips().length, 1, 'shortcut after clicking away opens a strip');
+  strips()[0].finishLoad();
+  assert.equal(strips()[0]?.text, betaWord.text, 'shortcut after clicking away reads the word under the pointer');
   for (const w of strips()) { w.close(); w.closed(); }
 
   // Moving > 6 DIP across adjacent small words (even within 24 DIP) re-reads at the pointer.

@@ -604,6 +604,7 @@ struct WordResult {
   std::string text;
   int x = 0, y = 0;
   bool hasBounds = false;
+  bool hasSelection = false;
   int bx = 0, by = 0, bw = 0, bh = 0;
 };
 
@@ -626,6 +627,42 @@ static WordResult wordAtPoint(int x, int y) {
     return out;
   }
   GError* err = nullptr;
+  const gint nSel = atspi_text_get_n_selections(text, &err);
+  if (err) {
+    g_error_free(err);
+    err = nullptr;
+  }
+  for (gint i = 0; i < nSel && !out.hasSelection; ++i) {
+    AtspiRange* sel = atspi_text_get_selection(text, i, &err);
+    if (err) {
+      g_error_free(err);
+      err = nullptr;
+    }
+    if (sel) {
+      if (sel->end_offset > sel->start_offset) {
+        const gint end = sel->end_offset - sel->start_offset > 256 ? sel->start_offset + 256 : sel->end_offset;
+        gchar* raw = atspi_text_get_text(text, sel->start_offset, end, &err);
+        if (err) {
+          g_error_free(err);
+          err = nullptr;
+        }
+        if (raw) {
+          std::string sample(raw);
+          g_free(raw);
+          if (sample.size() >= 256 || sample.find_first_not_of(" \t\r\n\f\v") != std::string::npos) {
+            out.hasSelection = true;
+          }
+        }
+      }
+      g_free(sel);
+    }
+  }
+  if (out.hasSelection) {
+    g_object_unref(text);
+    g_object_unref(acc);
+    return out;
+  }
+
   const gint offset = atspi_text_get_offset_at_point(text, x, y, ATSPI_COORD_TYPE_SCREEN, &err);
   if (err || offset < 0) {
     if (err) g_error_free(err);
@@ -855,6 +892,7 @@ class LinuxSelectionMonitorWrapper : public Napi::ObjectWrap<LinuxSelectionMonit
     out.Set("text", Napi::String::New(env, r.text));
     out.Set("x", Napi::Number::New(env, r.x));
     out.Set("y", Napi::Number::New(env, r.y));
+    if (r.hasSelection) out.Set("hasSelection", Napi::Boolean::New(env, true));
     if (r.hasBounds) {
       Napi::Object b = Napi::Object::New(env);
       b.Set("x", Napi::Number::New(env, r.bx));
