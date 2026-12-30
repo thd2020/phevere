@@ -42,8 +42,12 @@ export interface WordAtPoint {
   bounds?: { x: number; y: number; width: number; height: number };
   /** The point is over one of Phevere's own windows (Windows only); nothing there to look up. */
   own?: boolean;
-  /** The active or hovered text control already has a non-empty selection (suppress hover). */
+  /** The pointer is on an active text selection (or a selection gesture is still settling). */
   hasSelection?: boolean;
+  /** True while a brand-new drag/double-click selection is still settling (do not fall back to a stale selection). */
+  selectionPending?: boolean;
+  /** Selected text under the pointer when `hasSelection` matched a live selection range. */
+  selectionText?: string;
 }
 
 export interface NativeSelectionService {
@@ -191,6 +195,10 @@ class AddonBackedNativeSelectionService implements NativeSelectionService {
       ...(result?.bounds && typeof result.bounds.width === 'number' ? { bounds: result.bounds } : {}),
       ...(result?.own ? { own: true } : {}),
       ...(result?.hasSelection ? { hasSelection: true } : {}),
+      ...(result?.selectionPending ? { selectionPending: true } : {}),
+      ...(typeof result?.selectionText === 'string' && result.selectionText.trim()
+        ? { selectionText: result.selectionText.trim() }
+        : {}),
     });
     try {
       const result = this.nativeAddon.getWordAtPoint(x, y);

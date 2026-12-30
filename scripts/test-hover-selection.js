@@ -120,13 +120,16 @@ hover.start();
   assert.deepEqual(own, [[10, 10]], "the trigger's read over a Phevere window goes to that window");
   ownHover.stop();
 
-  // Moving away from a selection without clicking MUST still keep hover quiet, and
-  // clicking inside Phevere's own window must not clear an external selection hold.
+  // Spatial selection rule: hovering on or near the selected spot stays quiet, while moving
+  // onto another word elsewhere triggers hover immediately without needing an outside click.
   let awayCursor = { x: 100, y: 100 };
   let pressed = false;
   let overOwn = false;
   let liveHasSelection = false;
+  let liveSelectionText = '';
   let ocrCalls = 0;
+  const selectionHits = [];
+  const emptyForced = [];
   emitted.length = 0;
   const awayHover = new HoverLookupService({
     dwellMs: 200,
@@ -141,68 +144,351 @@ hover.start();
       return p;
     },
     isOverOwnWindow: () => overOwn,
-    getWordAtPoint: (x, y) =>
-      liveHasSelection ? { text: '', x, y, hasSelection: true } : { text: x >= 300 ? 'elsewhere' : 'selected', x, y },
+    getWordAtPoint: (x, y) => {
+      if (liveHasSelection) {
+        return { text: '', x, y, hasSelection: true, ...(liveSelectionText ? { selectionText: liveSelectionText } : {}) };
+      }
+      if (x >= 300) return { text: 'elsewhere', x, y };
+      if (x >= 112 && x <= 140) return { text: 'neighbor', x, y };
+      if (x >= 90 && x <= 110) return { text: 'selected', x, y };
+      return { text: '', x, y };
+    },
+    onSelectionHit: (x, y, text) => selectionHits.push({ x, y, text: text || '' }),
+    onEmptyForced: (x, y) => emptyForced.push({ x, y }),
     skipOcr: () => {
       ocrCalls += 1;
       return true;
     },
   });
   awayHover.start();
-  awayHover.holdForSelection();
-  // Moving far away without clicking stays quiet (covers wide multi-word drags and reading).
-  awayCursor = { x: 350, y: 100 };
-  await awayHover.tick();
-  now += 5000;
-  await awayHover.tick();
-  assert.deepEqual(emitted, [], 'moving away while text is selected must not trigger hover');
-  assert.equal(awayHover.isHeldBySelection(), true, 'hold remains active until an outside click');
+  awayHover.holdForSelection({ x: 100, y: 100 }, { text: 'selected' });
 
-  // Clicking inside Phevere (e.g. Pin/Translation on a pop-up) must not release an external selection hold.
+  // Staying on the selected word keeps passive hover quiet and does not run OCR.
+  await awayHover.tick();
+  now += 500;
+  await awayHover.tick();
+  assert.deepEqual(emitted, [], 'dwelling on the selected word stays quiet');
+  assert.equal(ocrCalls, 0, 'dwelling on the selected word does not run OCR');
+
+  // Pressing the trigger while still on the selected word reports a selection hit.
+  awayHover.requestNow();
+  await awayHover.tick();
+  assert.deepEqual(selectionHits, [{ x: 100, y: 100, text: '' }], 'trigger on the selected spot resolves to selection');
+  assert.deepEqual(emitted, [], 'trigger on the selected spot does not emit hover');
+
+  // Clicking inside Phevere keeps the external selection hold at (100, 100).
   overOwn = true;
   pressed = true;
   await awayHover.tick();
-  assert.equal(awayHover.isHeldBySelection(), true, 'clicking inside Phevere keeps an external selection hold');
+  assert.equal(awayHover.isPointHeldBySelection({ x: 100, y: 100 }), true, 'own-window click keeps external hold');
   overOwn = false;
-  now += 500;
-  await awayHover.tick();
-  assert.deepEqual(emitted, [], 'hover stays quiet after returning from clicking inside Phevere');
 
-  // Clicking outside Phevere clears the hold and hover resumes.
+  // Moving just 15px onto an adjacent different word triggers hover right away (even inside 24px!).
+  awayCursor = { x: 115, y: 100 };
+  await awayHover.tick();
+  now += 250;
+  await awayHover.tick();
+  assert.deepEqual(emitted, ['neighbor'], 'moving onto an adjacent word triggers hover without clicking');
+
+  // Moving far away onto another word also triggers hover immediately without clicking.
+  emitted.length = 0;
+  awayCursor = { x: 350, y: 100 };
+  await awayHover.tick();
+  now += 250;
+  await awayHover.tick();
+  assert.deepEqual(emitted, ['elsewhere'], 'moving far away onto another word triggers hover without clicking');
+  assert.equal(awayHover.isPointHeldBySelection({ x: 100, y: 100 }), true, 'original selection spot stays held until clicked');
+
+  // Moving back onto the selected spot stays quiet again.
+  emitted.length = 0;
+  awayCursor = { x: 100, y: 100 };
+  await awayHover.tick();
+  now += 250;
+  await awayHover.tick();
+  assert.deepEqual(emitted, [], 'returning to the selected spot stays quiet');
+
+  // Clicking outside Phevere clears the hold so hovering (100, 100) works again.
   pressed = true;
   await awayHover.tick();
   assert.equal(awayHover.isHeldBySelection(), false, 'clicking outside Phevere releases the hold');
   now += 250;
   await awayHover.tick();
-  assert.deepEqual(emitted, ['elsewhere'], 'hover resumes once an outside click clears the selection');
+  assert.deepEqual(emitted, ['selected'], 'hover resumes on the original spot after an outside click');
 
-  // Live OS selection (e.g. Shift+Arrow / Ctrl+A or during debounce) suppresses both UIA and OCR hover.
+  // Live OS selection under the pointer (e.g. wide selection or Shift+Arrow) suppresses passive
+  // hover + OCR, and returns the selected text on an explicit trigger.
   emitted.length = 0;
+  selectionHits.length = 0;
   ocrCalls = 0;
   liveHasSelection = true;
+  liveSelectionText = 'wide selected phrase';
   awayCursor = { x: 420, y: 100 };
   await awayHover.tick();
   now += 250;
   await awayHover.tick();
-  assert.deepEqual(emitted, [], 'live OS selection suppresses hover lookup');
-  assert.equal(ocrCalls, 0, 'live OS selection also skips OCR fallback');
+  assert.deepEqual(emitted, [], 'live OS selection at pointer suppresses passive hover');
+  assert.equal(ocrCalls, 0, 'live OS selection at pointer skips OCR');
+  awayHover.requestNow();
+  await awayHover.tick();
+  assert.deepEqual(
+    selectionHits,
+    [{ x: 420, y: 100, text: 'wide selected phrase' }],
+    'trigger over live OS selection reports its selected text',
+  );
 
-  // Once the OS selection is gone, hover resumes immediately.
+  // Moving off the live selection onto another word resumes hover immediately.
   liveHasSelection = false;
+  liveSelectionText = '';
   awayCursor = { x: 460, y: 100 };
   await awayHover.tick();
   now += 250;
   await awayHover.tick();
-  assert.deepEqual(emitted, ['elsewhere'], 'hover resumes immediately when OS selection clears');
+  assert.deepEqual(emitted, ['elsewhere'], 'hover resumes immediately once pointer leaves live OS selection');
 
-  // An in-app selection hold can be cleared by clicking inside Phevere.
-  awayHover.holdForSelection({ internal: true });
-  overOwn = true;
-  pressed = true;
+  // Trigger over blank space (no word, no selection at point) calls onEmptyForced.
+  emitted.length = 0;
+  emptyForced.length = 0;
+  awayCursor = { x: 50, y: 100 };
+  awayHover.requestNow();
   await awayHover.tick();
-  assert.equal(awayHover.isHeldBySelection(), false, 'clicking inside Phevere clears an in-app selection hold');
+  assert.deepEqual(emptyForced, [{ x: 50, y: 100 }], 'trigger over blank space invokes onEmptyForced');
+
+  // Stale in-flight passive probe at (50, 100) must NOT swallow Alt+C after moving to (350, 100).
+  let releaseSlow = null;
+  emitted.length = 0;
+  emptyForced.length = 0;
+  let staleCursor = { x: 50, y: 100 };
+  const staleHover = new HoverLookupService({
+    dwellMs: 0,
+    cooldownMs: 0,
+    cursor: { point: () => staleCursor },
+    getWordAtPoint: (x, y) => {
+      if (x === 50) return new Promise((resolve) => { releaseSlow = () => resolve({ text: '', x, y }); });
+      return { text: 'target', x, y };
+    },
+    onEmptyForced: (x, y) => emptyForced.push({ x, y }),
+    skipOcr: () => true,
+  });
+  staleHover.start();
+  const slowProbe = staleHover.tick();
+  assert.equal(typeof releaseSlow, 'function', 'slow probe at (50, 100) started');
+  staleCursor = { x: 350, y: 100 };
+  staleHover.requestNow();
+  releaseSlow();
+  await slowProbe;
+  await new Promise((r) => setImmediate(r));
+  await staleHover.tick();
+  assert.deepEqual(emptyForced, [], 'stale probe at old point must not fire onEmptyForced for Alt+C');
+  assert.deepEqual(emitted, ['target'], 'Alt+C still probes the new cursor position after stale probe drops');
+  staleHover.stop();
+
+  // CJK & repeated substring matching inside held selection text.
+  emitted.length = 0;
+  awayHover.holdForSelection({ x: 100, y: 100 }, { text: '今天天气不错' });
+  const cjkHover = new HoverLookupService({
+    dwellMs: 0,
+    cooldownMs: 0,
+    cursor: { point: () => ({ x: 100, y: 100 }) },
+    getWordAtPoint: (x, y) => ({ text: '天气', x, y }),
+    skipOcr: () => true,
+  });
+  cjkHover.start();
+  cjkHover.holdForSelection({ x: 100, y: 100 }, { text: '今天天气不错' });
+  await cjkHover.tick();
+  assert.deepEqual(emitted, [], 'CJK sub-word inside held CJK selection stays quiet');
+  cjkHover.holdForSelection({ x: 100, y: 100 }, { text: 'another other' });
+  const repHover = new HoverLookupService({
+    dwellMs: 0,
+    cooldownMs: 0,
+    cursor: { point: () => ({ x: 100, y: 100 }) },
+    getWordAtPoint: (x, y) => ({ text: 'other', x, y }),
+    skipOcr: () => true,
+  });
+  repHover.start();
+  repHover.holdForSelection({ x: 100, y: 100 }, { text: 'another other' });
+  await repHover.tick();
+  assert.deepEqual(emitted, [], 'repeated word token ("other" in "another other") stays quiet on selection');
+  cjkHover.stop();
+  repHover.stop();
   awayHover.stop();
 
+  // In-page hover (src/in-page-hover.ts): exact same spatial rule inside Phevere's own windows.
+  const inPageSrc = fs.readFileSync(path.join(__dirname, '../src/in-page-hover.ts'), 'utf8');
+  const inPageJs = ts.transpileModule(inPageSrc, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+
+  // Fake minimal DOM with two words on line 1 ("mendicant" at x=10..90, "Christian" at x=96..170)
+  // and one word on line 2 ("order" at x=10..60, y=30..46).
+  const fullText = 'mendicant Christian order';
+  const textNode = {
+    nodeType: 3, // Node.TEXT_NODE
+    data: fullText,
+    parentElement: { isContentEditable: false, closest: () => null },
+  };
+  const wordRects = [
+    { start: 0, end: 9, rect: { left: 10, top: 10, right: 90, bottom: 26, width: 80, height: 16 } }, // mendicant
+    { start: 10, end: 19, rect: { left: 96, top: 10, right: 170, bottom: 26, width: 74, height: 16 } }, // Christian
+    { start: 20, end: 25, rect: { left: 10, top: 30, right: 60, bottom: 46, width: 50, height: 16 } }, // order
+  ];
+  let mockSelText = '';
+  let mockSelRects = [];
+  const docListeners = new Map();
+  let pendingTimer = null;
+  const fakeDoc = {
+    defaultView: {
+      getSelection: () =>
+        mockSelText
+          ? {
+              isCollapsed: false,
+              rangeCount: 1,
+              toString: () => mockSelText,
+              getRangeAt: () => ({ getClientRects: () => mockSelRects }),
+            }
+          : { isCollapsed: true, rangeCount: 0, toString: () => '', getRangeAt: () => ({ getClientRects: () => [] }) },
+    },
+    caretRangeFromPoint: (x, y) => {
+      const w = wordRects.find((it) => x >= it.rect.left && x <= it.rect.right && y >= it.rect.top && y <= it.rect.bottom);
+      return w ? { startContainer: textNode, startOffset: w.start + 1 } : null;
+    },
+    createRange: () => {
+      let s = 0;
+      let e = 0;
+      return {
+        setStart: (_n, off) => { s = off; },
+        setEnd: (_n, off) => { e = off; },
+        getClientRects: () => {
+          const w = wordRects.find((it) => it.start === s && it.end === e);
+          return w ? [w.rect] : [];
+        },
+      };
+    },
+    addEventListener: (type, fn) => {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+  };
+  const inPageMod = { exports: {} };
+  vm.runInNewContext(inPageJs, {
+    module: inPageMod,
+    exports: inPageMod.exports,
+    Node: { TEXT_NODE: 3 },
+    Intl,
+    document: fakeDoc,
+    window: { addEventListener: () => {}, getSelection: fakeDoc.defaultView.getSelection },
+    setTimeout: (fn) => {
+      pendingTimer = fn;
+      return 1;
+    },
+    clearTimeout: () => {
+      pendingTimer = null;
+    },
+  });
+  const { resolveTargetAtPoint, wireInPageHover } = inPageMod.exports;
+
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+
+  // Select "mendicant" inside a lookup window.
+  mockSelText = 'mendicant';
+  mockSelRects = [wordRects[0].rect];
+  // 1. Trigger on the selection itself -> selection wins.
+  assert.deepEqual(
+    plain(resolveTargetAtPoint(fakeDoc, 40, 18, true)),
+    { text: 'mendicant', kind: 'selection' },
+    'in-page trigger on selection looks up selection',
+  );
+  // 2. Trigger moved 6px onto adjacent word "Christian" -> word under cursor wins.
+  const adj = resolveTargetAtPoint(fakeDoc, 110, 18, true);
+  assert.equal(adj?.text, 'Christian', 'in-page trigger on adjacent word looks up hovered word');
+  assert.equal(adj?.kind, 'hover');
+  // 3. Trigger on another line "order" -> word under cursor wins.
+  const otherLine = resolveTargetAtPoint(fakeDoc, 30, 38, true);
+  assert.equal(otherLine?.text, 'order', 'in-page trigger on another line looks up hovered word');
+  assert.equal(otherLine?.kind, 'hover');
+  // 4. Trigger on blank space -> falls back to active selection.
+  assert.deepEqual(
+    plain(resolveTargetAtPoint(fakeDoc, 250, 100, true)),
+    { text: 'mendicant', kind: 'selection' },
+    'in-page trigger on blank space falls back to active selection',
+  );
+  // 5. With allowHover=false, trigger still returns active selection even over another word.
+  assert.deepEqual(
+    plain(resolveTargetAtPoint(fakeDoc, 110, 18, false)),
+    { text: 'mendicant', kind: 'selection' },
+    'in-page trigger with hover disabled looks up active selection',
+  );
+
+  // 6. Wire passive hover + onRequest and verify dwell on selection vs adjacent word.
+  const pageSent = [];
+  let triggerPage = null;
+  wireInPageHover(
+    (sx, sy, word, requested, kind) => pageSent.push({ sx, sy, word, requested: !!requested, kind }),
+    (answer) => { triggerPage = answer; },
+  );
+  const fireMove = (x, y) => {
+    for (const fn of docListeners.get('mousemove') || []) {
+      fn({ clientX: x, clientY: y, screenX: x + 100, screenY: y + 100, buttons: 0 });
+    }
+    if (pendingTimer) {
+      const fn = pendingTimer;
+      pendingTimer = null;
+      fn();
+    }
+  };
+  // Dwell on selected "mendicant" -> stays quiet.
+  fireMove(40, 18);
+  assert.deepEqual(pageSent, [], 'in-page passive hover stays quiet over active selection');
+  // Dwell on adjacent "Christian" (while "mendicant" stays selected) -> hovers "Christian".
+  fireMove(110, 18);
+  assert.deepEqual(
+    pageSent,
+    [{ sx: 210, sy: 118, word: 'Christian', requested: false, kind: 'hover' }],
+    'in-page passive hover fires on adjacent word without clearing selection',
+  );
+  // Explicit trigger on multi-word selection ("mendicant Christian") -> looks up full phrase.
+  pageSent.length = 0;
+  mockSelText = 'mendicant Christian';
+  mockSelRects = [wordRects[0].rect, wordRects[1].rect];
+  triggerPage(110, 18, 210, 118, true);
+  assert.deepEqual(
+    pageSent,
+    [{ sx: 210, sy: 118, word: 'mendicant Christian', requested: true, kind: 'selection' }],
+    'in-page trigger on multi-word selection looks up the full selection',
+  );
+  // Explicit trigger moved onto "order" on line 2 -> looks up "order".
+  pageSent.length = 0;
+  triggerPage(30, 38, 130, 138, true);
+  assert.deepEqual(
+    pageSent,
+    [{ sx: 130, sy: 138, word: 'order', requested: true, kind: 'hover' }],
+    'in-page trigger moved onto unselected word looks up that word',
+  );
+  // Explicit trigger on blank space with NO selection sends kind='empty' so unfocused popups can fall back.
+  pageSent.length = 0;
+  mockSelText = '';
+  mockSelRects = [];
+  triggerPage(250, 100, 350, 200, true);
+  assert.deepEqual(
+    pageSent,
+    [{ sx: 350, sy: 200, word: '', requested: true, kind: 'empty' }],
+    'in-page trigger on blank space without selection emits kind=empty',
+  );
+  // Selection inside an <input> element is recognised by getActiveSelection / resolveTargetAtPoint.
+  fakeDoc.activeElement = {
+    tagName: 'INPUT',
+    type: 'text',
+    value: 'search friar now',
+    selectionStart: 7,
+    selectionEnd: 12,
+    getBoundingClientRect: () => ({ left: 200, top: 200, right: 320, bottom: 224, width: 120, height: 24 }),
+  };
+  assert.deepEqual(
+    plain(resolveTargetAtPoint(fakeDoc, 220, 210, true)),
+    { text: 'friar', kind: 'selection' },
+    'in-page trigger inside <input> looks up the highlighted input text',
+  );
+  fakeDoc.activeElement = null;
+
   finished = true;
-  console.log('Hover selection passed: in-flight probe dropped, hold until outside click, own-window clicks preserve external hold, live OS selection suppresses UIA+OCR, drag not counted, expiry, own windows answer the trigger.');
+  console.log('Hover selection passed: spatial external + in-page rules verified (in-flight drop, unknown-point hold, own-window click, adjacent word hover, live OS selection + trigger, blank-space fallback, multi-word DOM selection rects).');
 })().catch((error) => { console.error(error); process.exit(1); });

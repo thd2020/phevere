@@ -71,6 +71,7 @@ const context = vm.createContext({
   monitorSettings: { mode: 'shortcut' },
   TRIGGER_AFTER_SELECTION_MAX_MS: 60000,
   lastSelectionEvent: { text: 'repeat', x: 100, y: 100, timestamp: now, coordSpace: 'dip' },
+  activeExternalSelection: null,
   lastSelectedText: 'repeat', lastPopupAt: 0, lastPopupText: '', popupWindows: [], inFlightPopup: null,
   placePopupNearPoint: (x, y) => ({ x: x - 4000, y, displayId: 1 }),
   setWindowBounds: (window, rect) => window.setBounds(rect, false),
@@ -89,11 +90,12 @@ const context = vm.createContext({
   closePopupForOutsideClick: (window) => window.close(),
   sendPopupText: (window, text) => { window.lookupText = text; },
   rememberLookupSource: () => {},
+  askPageForHoverWord: () => false,
   log: { debug() {}, warn() {}, error() {} }, setTimeout,
 });
 vm.runInContext(ts.transpileModule([
   placementDeclaration('raiseFloatingWindowOnInteract'),
-  ...['trackPopupFocus', 'frontPopup', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'applyPanelTarget', 'createPopupWindow', 'onTriggerShortcutAfterSelection'].map(declaration),
+  ...['trackPopupFocus', 'frontPopup', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'applyPanelTarget', 'createPopupWindow', 'openStoredSelectionForTrigger', 'onTriggerShortcutAfterSelection'].map(declaration),
 ].join('\n'), {}).outputText, context);
 const tick = () => new Promise((resolve) => setTimeout(resolve, 80));
 async function loaded(window) {

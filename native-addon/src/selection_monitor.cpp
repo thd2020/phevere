@@ -1353,21 +1353,63 @@ public:
             }
         }
 
-        // A drag-select / double-click capture or its debounce is still settling: do not let
-        // hover lookup race ahead of the selection.
-        if (monitor && monitor->is_selection_pending()) {
-            out.Set("hasSelection", Napi::Boolean::New(env, true));
-            return out;
-        }
+        const bool selectionPending = monitor && monitor->is_selection_pending();
 
         CComPtr<IUIAutomation> automation;
         HRESULT hr = CoCreateInstance(__uuidof(CUIAutomation), NULL, CLSCTX_INPROC_SERVER,
                                       __uuidof(IUIAutomation), (void**)&automation);
         if (FAILED(hr) || !automation) {
+            if (selectionPending) {
+                out.Set("hasSelection", Napi::Boolean::New(env, true));
+                out.Set("selectionPending", Napi::Boolean::New(env, true));
+            }
             return out;
         }
 
-        auto hasNonEmptySelection = [](IUIAutomationTextPattern* tp) -> bool {
+        auto trimInPlace = [](std::string& s) {
+            const char* ws = " \t\r\n\f\v";
+            size_t a = s.find_first_not_of(ws);
+            if (a == std::string::npos) { s.clear(); return; }
+            size_t b = s.find_last_not_of(ws);
+            s = s.substr(a, b - a + 1);
+        };
+
+        auto pointInRangeRects = [](IUIAutomationTextRange* r, POINT pt, bool& hadValidRect) -> bool {
+            hadValidRect = false;
+            SAFEARRAY* rects = nullptr;
+            if (FAILED(r->GetBoundingRectangles(&rects)) || !rects) return false;
+            LONG lBound = 0, uBound = -1;
+            SafeArrayGetLBound(rects, 1, &lBound);
+            SafeArrayGetUBound(rects, 1, &uBound);
+            LONG count = (uBound >= lBound) ? (uBound - lBound + 1) : 0;
+            bool hit = false;
+            if (count >= 4) {
+                double* data = nullptr;
+                if (SUCCEEDED(SafeArrayAccessData(rects, (void**)&data)) && data) {
+                    const double pad = 2.0;
+                    for (LONG i = 0; i + 3 < count; i += 4) {
+                        const double left = data[i];
+                        const double top = data[i + 1];
+                        const double width = data[i + 2];
+                        const double height = data[i + 3];
+                        if (width <= 0 || height <= 0) continue;
+                        hadValidRect = true;
+                        if (pt.x >= left - pad && pt.x <= left + width + pad &&
+                            pt.y >= top - pad && pt.y <= top + height + pad) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    SafeArrayUnaccessData(rects);
+                }
+            }
+            SafeArrayDestroy(rects);
+            return hit;
+        };
+
+        // Spatial check: true only when `pt` lands on an active non-empty selection range.
+        // Moving the pointer onto another word elsewhere in the same control does not match.
+        auto selectionAtPoint = [&](IUIAutomationTextPattern* tp, POINT pt, std::string& outSelText) -> bool {
             if (!tp) return false;
             CComPtr<IUIAutomationTextRangeArray> sel;
             if (FAILED(tp->GetSelection(&sel)) || !sel) return false;
@@ -1377,19 +1419,38 @@ public:
             for (int i = 0; i < len; ++i) {
                 CComPtr<IUIAutomationTextRange> r;
                 if (FAILED(sel->GetElement(i, &r)) || !r) continue;
+                bool hadValidRect = false;
+                bool onRange = pointInRangeRects(r, pt, hadValidRect);
+                if (hadValidRect && !onRange) continue;
+
                 BSTR s = nullptr;
-                if (SUCCEEDED(r->GetText(256, &s)) && s) {
-                    const UINT n = SysStringLen(s);
-                    bool nonWs = (n >= 256);
-                    for (UINT j = 0; j < n && !nonWs; ++j) {
-                        const wchar_t c = s[j];
-                        if (c != L' ' && c != L'\t' && c != L'\r' && c != L'\n' && c != L'\f' && c != L'\v') {
-                            nonWs = true;
-                        }
+                if (FAILED(r->GetText(2000, &s)) || !s) continue;
+                std::string raw = bstrToUtf8(s);
+                SysFreeString(s);
+                trimInPlace(raw);
+                if (raw.empty()) continue;
+
+                if (!onRange) {
+                    // Fallback for legacy controls that omit selection bounding rects:
+                    // compare the character range at `pt` against the selection endpoints.
+                    CComPtr<IUIAutomationTextRange> ptRange;
+                    if (FAILED(tp->RangeFromPoint(pt, &ptRange)) || !ptRange) continue;
+                    int cmpStart = 1, cmpEnd = 0;
+                    if (FAILED(r->CompareEndpoints(TextPatternRangeEndpoint_Start, ptRange,
+                                                   TextPatternRangeEndpoint_Start, &cmpStart)) ||
+                        FAILED(r->CompareEndpoints(TextPatternRangeEndpoint_End, ptRange,
+                                                   TextPatternRangeEndpoint_Start, &cmpEnd))) {
+                        continue;
                     }
-                    SysFreeString(s);
-                    if (nonWs) return true;
+                    if (cmpStart > 0 || cmpEnd <= 0) continue;
+                    ptRange->ExpandToEnclosingUnit(TextUnit_Character);
+                    bool hadCharRect = false;
+                    bool onChar = pointInRangeRects(ptRange, pt, hadCharRect);
+                    if (hadCharRect && !onChar) continue;
                 }
+
+                outSelText = std::move(raw);
+                return true;
             }
             return false;
         };
@@ -1401,7 +1462,7 @@ public:
             CComPtr<IUIAutomationTreeWalker> walker;
             if (SUCCEEDED(automation->get_ControlViewWalker(&walker)) && walker) {
                 CComPtr<IUIAutomationElement> cur = start;
-                for (int i = 0; i < 5 && cur && !tp; ++i) {
+                for (int i = 0; i < 16 && cur && !tp; ++i) {
                     CComPtr<IUIAutomationElement> parent;
                     if (FAILED(walker->GetParentElement(cur, &parent)) || !parent) break;
                     cur = parent;
@@ -1412,48 +1473,40 @@ public:
             return tp;
         };
 
-        // Live OS selection check on the active (non-Phevere) focused control: covers keyboard
-        // selections (Shift+Arrow, Ctrl+A) and selections kept after moving the pointer away.
-        HWND fg = GetForegroundWindow();
-        DWORD fgPid = 0;
-        if (fg) GetWindowThreadProcessId(fg, &fgPid);
-        if (fg && fgPid != selfPid) {
-            CComPtr<IUIAutomationElement> focused;
-            if (SUCCEEDED(automation->GetFocusedElement(&focused)) && focused) {
-                VARIANT v;
-                VariantInit(&v);
-                DWORD focusedPid = 0;
-                if (SUCCEEDED(focused->GetCurrentPropertyValue(UIA_ProcessIdPropertyId, &v))) {
-                    if (v.vt == VT_I4) focusedPid = static_cast<DWORD>(v.lVal);
-                    else if (v.vt == VT_INT) focusedPid = static_cast<DWORD>(v.intVal);
-                }
-                VariantClear(&v);
-                if (focusedPid != selfPid) {
-                    CComPtr<IUIAutomationTextPattern> focusedTp = findTextPattern(focused);
-                    if (hasNonEmptySelection(focusedTp)) {
-                        out.Set("hasSelection", Napi::Boolean::New(env, true));
-                        return out;
-                    }
-                }
-            }
-        }
-
         POINT pt = { x, y };
         CComPtr<IUIAutomationElement> element;
         hr = automation->ElementFromPoint(pt, &element);
         if (FAILED(hr) || !element) {
+            if (selectionPending) {
+                out.Set("hasSelection", Napi::Boolean::New(env, true));
+                out.Set("selectionPending", Napi::Boolean::New(env, true));
+            }
             return out;
         }
 
         CComPtr<IUIAutomationTextPattern> textPattern = findTextPattern(element);
         if (!textPattern) {
+            if (selectionPending) {
+                out.Set("hasSelection", Napi::Boolean::New(env, true));
+                out.Set("selectionPending", Napi::Boolean::New(env, true));
+            }
             return out;
         }
 
-        // Also suppress hover when the hovered text control itself currently has selected text
-        // (for example, while Phevere's pop-up has focus over the app holding the selection).
-        if (hasNonEmptySelection(textPattern)) {
+        // Pointer is directly on an active selection: let selection win (suppress hover/OCR,
+        // and hand back the selected text for explicit trigger requests).
+        std::string selText;
+        if (selectionAtPoint(textPattern, pt, selText)) {
             out.Set("hasSelection", Napi::Boolean::New(env, true));
+            if (!selText.empty()) out.Set("selectionText", Napi::String::New(env, selText));
+            return out;
+        }
+
+        // A drag/double-click selection just finished and is still settling: do not let hover
+        // race ahead of it, and mark selectionPending so explicit triggers won't replay an old selection.
+        if (selectionPending) {
+            out.Set("hasSelection", Napi::Boolean::New(env, true));
+            out.Set("selectionPending", Napi::Boolean::New(env, true));
             return out;
         }
 
@@ -1474,13 +1527,6 @@ public:
             bstr = nullptr;
         }
 
-        auto trimInPlace = [](std::string& s) {
-            const char* ws = " \t\r\n\f\v";
-            size_t a = s.find_first_not_of(ws);
-            if (a == std::string::npos) { s.clear(); return; }
-            size_t b = s.find_last_not_of(ws);
-            s = s.substr(a, b - a + 1);
-        };
         trimInPlace(text);
 
         if (text.empty() || text.size() > 64) {

@@ -51,26 +51,117 @@ export function wordAtPoint(doc: Document, x: number, y: number): HoverWord | nu
   return null;
 }
 
+/** Tolerance around a selection's visual rects (CSS px), matching UIA/AX/AT-SPI hit-testing. */
+const SELECTION_PAD_PX = 2;
+
+export interface ActiveSelection {
+  text: string;
+  rects: DOMRect[];
+}
+
+/** Active non-empty DOM text selection (including input/textarea) and its visual rects. */
+export function getActiveSelection(doc: Document): ActiveSelection | null {
+  const sel = doc.defaultView?.getSelection?.();
+  if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+    const text = sel.toString().trim();
+    if (text) {
+      const rects: DOMRect[] = [];
+      for (let i = 0; i < sel.rangeCount; i += 1) {
+        const range = sel.getRangeAt(i);
+        if (typeof range.getClientRects === 'function') {
+          for (const r of [...range.getClientRects()]) {
+            if (r.width > 0 && r.height > 0) rects.push(r);
+          }
+        }
+      }
+      return { text, rects };
+    }
+  }
+  // Chromium keeps <input>/<textarea> selections in shadow DOM rather than window.getSelection().
+  const active = doc.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+  if (
+    active &&
+    (active.tagName === 'TEXTAREA' || (active.tagName === 'INPUT' && active.type !== 'password')) &&
+    typeof active.selectionStart === 'number' &&
+    typeof active.selectionEnd === 'number' &&
+    active.selectionEnd > active.selectionStart &&
+    typeof active.value === 'string'
+  ) {
+    const text = active.value.slice(active.selectionStart, active.selectionEnd).trim();
+    if (text) {
+      const rect = typeof active.getBoundingClientRect === 'function' ? active.getBoundingClientRect() : null;
+      return { text, rects: rect && rect.width > 0 && rect.height > 0 ? [rect] : [] };
+    }
+  }
+  return null;
+}
+
+/** True when `(x, y)` lies inside any of `rects` (expanded by `pad` CSS px). */
+export function pointInRects(rects: DOMRect[], x: number, y: number, pad = SELECTION_PAD_PX): boolean {
+  return rects.some(
+    (b) => x >= b.left - pad && x <= b.right + pad && y >= b.top - pad && y <= b.bottom + pad,
+  );
+}
+
 /**
- * Looks up the word the pointer rests on. `send` gets the pointer's screen point and the word; a
- * word is sent once until the pointer leaves it, and nothing is sent while a button is held or text
- * is selected (selecting has its own lookup).
+ * Spatial target resolution for an explicit trigger (`Alt+C`) at `(x, y)`:
+ *   1. Pointer is on the active selection → selection wins.
+ *   2. Pointer moved onto another word (and hover is allowed) → word under pointer wins.
+ *   3. Pointer is on blank space while a selection is active → fall back to the selection.
+ */
+export function resolveTargetAtPoint(
+  doc: Document,
+  x: number,
+  y: number,
+  allowHover = true,
+): { text: string; kind: 'selection' | 'hover'; hit?: HoverWord } | null {
+  const sel = getActiveSelection(doc);
+  if (sel && pointInRects(sel.rects, x, y, SELECTION_PAD_PX)) {
+    return { text: sel.text, kind: 'selection' };
+  }
+  if (allowHover) {
+    const hit = wordAtPoint(doc, x, y);
+    if (hit) return { text: hit.word, kind: 'hover', hit };
+  }
+  if (sel) {
+    return { text: sel.text, kind: 'selection' };
+  }
+  return null;
+}
+
+/**
+ * Looks up the word the pointer rests on. Uses the same spatial rule as external apps:
+ *   - While dragging (button held) or while the pointer sits on an active selection, passive
+ *     hover stays quiet so it never overwrites the selected phrase.
+ *   - Moving the pointer onto another word elsewhere triggers hover normally while leaving
+ *     the existing selection intact.
  *
- * `onRequest` hears the trigger shortcut pressed over this page: the native probe stands aside over
- * a focused Phevere window, so the page reads the word under the pointer then and sends it as asked
- * for, wherever the pointer has moved since the last word went.
+ * `onRequest` hears the trigger shortcut pressed over this page and applies the same spatial
+ * rule live against `window.getSelection()` and `wordAtPoint`.
  */
 export function wireInPageHover(
-  send: (screenX: number, screenY: number, word: string, requested?: boolean) => void,
-  onRequest?: (answer: (x: number, y: number, screenX: number, screenY: number) => void) => void,
+  send: (
+    screenX: number,
+    screenY: number,
+    word: string,
+    requested?: boolean,
+    kind?: 'hover' | 'selection' | 'empty',
+  ) => void,
+  onRequest?: (
+    answer: (x: number, y: number, screenX: number, screenY: number, allowHover?: boolean) => void,
+  ) => void,
 ): void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let sent: HoverWord | null = null;
-  onRequest?.((x, y, screenX, screenY) => {
-    const hit = wordAtPoint(document, x, y);
-    if (!hit) return;
-    sent = hit;
-    send(screenX, screenY, hit.word, true);
+  onRequest?.((x, y, screenX, screenY, allowHover = true) => {
+    const target = resolveTargetAtPoint(document, x, y, allowHover);
+    if (!target) {
+      // Reply 'empty' so main can fall back to an active external selection if this window is unfocused.
+      send(screenX, screenY, '', true, 'empty');
+      return;
+    }
+    if (target.hit) sent = target.hit;
+    send(screenX, screenY, target.text, true, target.kind);
   });
   document.addEventListener(
     'mousemove',
@@ -82,11 +173,12 @@ export function wireInPageHover(
       if (e.buttons || sent) return;
       timer = setTimeout(() => {
         timer = null;
-        if ((window.getSelection()?.toString() || '').trim()) return;
+        const sel = getActiveSelection(document);
+        if (sel && pointInRects(sel.rects, x, y, SELECTION_PAD_PX)) return;
         const hit = wordAtPoint(document, x, y);
         if (!hit) return;
         sent = hit;
-        send(e.screenX, e.screenY, hit.word);
+        send(e.screenX, e.screenY, hit.word, false, 'hover');
       }, DWELL_MS);
     },
     { passive: true },

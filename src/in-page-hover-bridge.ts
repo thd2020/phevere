@@ -9,11 +9,22 @@ import { wireInPageHover } from './in-page-hover';
 export function installInPageHover(): void {
   const start = (): void =>
     wireInPageHover(
-      (x, y, word, requested) => ipcRenderer.send('in-page-hover', { x, y, text: word, requested: requested === true }),
+      (x, y, word, requested, kind) =>
+        ipcRenderer.send('in-page-hover', {
+          x,
+          y,
+          text: word,
+          requested: requested === true,
+          ...(kind ? { kind } : {}),
+        }),
       (answer) => {
         ipcRenderer.removeAllListeners('hover-word-request');
-        ipcRenderer.on('hover-word-request', (_event, p: { x: number; y: number; screenX: number; screenY: number }) =>
-          answer(p.x, p.y, p.screenX, p.screenY),
+        ipcRenderer.on(
+          'hover-word-request',
+          (
+            _event,
+            p: { x: number; y: number; screenX: number; screenY: number; allowHover?: boolean },
+          ) => answer(p.x, p.y, p.screenX, p.screenY, p.allowHover !== false),
         );
       },
     );

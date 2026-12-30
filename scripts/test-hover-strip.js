@@ -79,6 +79,8 @@ const hoverModule = loadModule('src/services/hover-lookup.ts', {
 }, 'linux');
 
 let mouseDown = false;
+let liveSelectionAtPoint = null;
+let liveSelectionPending = false;
 const hover = new hoverModule.HoverLookupService({
   dwellMs: 450,
   cooldownMs: 900,
@@ -86,10 +88,35 @@ const hover = new hoverModule.HoverLookupService({
   isMouseDown: () => mouseDown,
   isBlocked: () => mouseDown,
   getWordAtPoint: (x, y) => {
+    if (liveSelectionAtPoint && inside(liveSelectionAtPoint, { x, y })) {
+      return { text: '', x, y, hasSelection: true, selectionText: liveSelectionAtPoint.text };
+    }
+    if (liveSelectionPending) {
+      return { text: '', x, y, hasSelection: true, selectionPending: true };
+    }
     const hit = words.find((w) => inside(w, { x, y }));
     const answer = hit ? { text: hit.text, x, y } : { text: '', x, y };
     if (!wordDelay) return answer;
     return new Promise((resolve) => { wordDelay = () => resolve(answer); });
+  },
+  onSelectionHit: (x, y, selectionText, selectionPending) => {
+    const text = typeof selectionText === 'string' ? selectionText.trim() : '';
+    if (text) {
+      hub.emit({ text, x, y, timestamp: clock.now(), origin: 'selection', coordSpace: 'dip', confidence: 0.95, requested: true });
+      return;
+    }
+    if (selectionPending) return;
+    const ev = context.activeExternalSelection;
+    if (ev && hover.isHeldBySelection()) context.openStoredSelectionForTrigger(ev);
+  },
+  onEmptyForced: () => {
+    const ev = context.activeExternalSelection;
+    if (ev && hover.isHeldBySelection()) {
+      context.openStoredSelectionForTrigger(ev);
+    }
+  },
+  onSelectionHoldCleared: () => {
+    context.activeExternalSelection = null;
   },
 });
 
@@ -140,6 +167,7 @@ class FakeWindow {
 }
 FakeWindow.all = [];
 FakeWindow.getFocusedWindow = () => null;
+FakeWindow.getAllWindows = () => FakeWindow.all.filter((w) => !w.isDestroyed());
 
 let chordHeld = false;
 const context = vm.createContext({
@@ -151,6 +179,7 @@ const context = vm.createContext({
   monitorSettings: { mode: 'shortcut', triggerShortcut: 'Alt+C' },
   TRIGGER_AFTER_SELECTION_MAX_MS: 60000,
   lastSelectionEvent: null,
+  activeExternalSelection: null,
   lastSelectedText: '',
   lastPopupAt: 0,
   lastPopupText: '',
@@ -200,8 +229,8 @@ function declaration(name) {
 }
 vm.runInContext(transpile([
   'frontPopup', 'stripTargets', 'closingPopups', 'pinnedPopups', 'panelAnchors', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'focusWentToNewerPopup', 'applyPanelTarget', 'setLastSelectionEvent', 'hoverYieldsToSelection',
-  'onTriggerShortcutAfterSelection', 'askPageForHoverWord', 'askPageAt', 'createPopupWindow', 'wireContextCaptureHubOnce',
-].map(declaration).join('\n') + '\nglobalThis.createPopupWindow = createPopupWindow;'), context);
+  'openStoredSelectionForTrigger', 'onTriggerShortcutAfterSelection', 'askPageForHoverWord', 'askPageAt', 'askOwnWindowAt', 'createPopupWindow', 'wireContextCaptureHubOnce',
+].map(declaration).join('\n') + '\nglobalThis.createPopupWindow = createPopupWindow;\nglobalThis.openStoredSelectionForTrigger = openStoredSelectionForTrigger;'), context);
 context.wireContextCaptureHubOnce();
 hover.start();
 
@@ -436,18 +465,20 @@ function assertStripAt(win, word, message) {
   afterSelection.close();
   afterSelection.closed();
 
-  // Without a click, select-then-trigger still opens the selection where it is.
+  // Without a click, select-then-trigger on the selection opens the selection where it is.
   now += 1000;
+  cursor = { x: 300, y: 600 };
   context.setLastSelectionEvent({ text: 'selected', x: 300, y: 600, timestamp: now, origin: 'selection', coordSpace: 'dip' });
   context.onTriggerShortcutAfterSelection();
   const selected = strips()[0];
   selected.finishLoad();
-  assert.equal(selected.text, 'selected', 'select, then trigger, still looks up the selection');
+  assert.equal(selected.text, 'selected', 'select, then trigger on selection, looks up the selection');
   selected.close();
   selected.closed();
   mouseDown = true;
   await hover.tick();
   mouseDown = false;
+  cursor = center(beta);
 
   // Resting on a hover word for more than a minute: the trigger still reads it.
   now += 61_000;
@@ -619,61 +650,123 @@ function assertStripAt(win, word, message) {
   // Close the expanded test pop-up so it doesn't cover the test words below.
   for (const w of strips()) { w.close(); w.closed(); }
 
-  // While text is selected, moving away and dwelling over another word must NOT trigger
-  // hover lookup or replace the selection pop-up until the user clicks elsewhere.
+  // Spatial rule in "on" mode: staying on the selected text stays quiet, while deliberately
+  // moving onto another word triggers hover immediately (even without clicking to deselect).
   now += 2000;
   mouseDown = false;
   await hover.tick();
+  const selectedWord = { text: 'selected', x: 280, y: 590, width: 60, height: 20 };
+  words.push(selectedWord);
+  cursor = { x: 300, y: 600 };
   context.contextCaptureHub.emit({ text: 'selected', x: 300, y: 600, timestamp: now, origin: 'selection', coordSpace: 'dip' });
   await flush();
   const selStrip = strips()[0];
   assert.ok(selStrip, 'selection opens a pop-up');
   selStrip.finishLoad();
   assert.equal(selStrip.text, 'selected');
-  assert.equal(context.hoverYieldsToSelection(), true, 'active selection holds hover off everywhere');
-  const betaWord = words.find((w) => w.text === 'beta') || words[0];
-  await dwellOn(betaWord);
-  await flush();
-  assert.equal(selStrip.text, 'selected', 'moving away and dwelling while selected must not replace the selection pop-up');
-  assert.equal(hover.isHeldBySelection(), true, 'selection hold remains active until a click');
-
-  // Clicking elsewhere releases the hold, after which hovering another word works again.
-  mouseDown = true;
-  await hover.tick();
-  mouseDown = false;
-  assert.equal(hover.isHeldBySelection(), false, 'an outside click releases the selection hold');
+  assert.equal(context.hoverYieldsToSelection({ x: 300, y: 600 }), true, 'selection holds hover at the selected spot');
+  // Dwelling on the selection itself stays quiet.
   now += 2000;
+  await hover.tick();
+  await flush();
+  assert.equal(selStrip.text, 'selected', 'dwelling on the selection does not overwrite it');
+  // Moving away onto beta (without clicking!) counts as an intentional hover and opens beta.
+  const betaWord = words.find((w) => w.text === 'beta') || words[0];
+  assert.equal(context.hoverYieldsToSelection(center(betaWord)), false, 'hover is not held away from the selection');
   await dwellOn(betaWord);
   await flush();
-  assert.equal(selStrip.text, betaWord.text, 'hover resumes after clicking to clear the selection');
+  assert.equal(selStrip.text, betaWord.text, 'moving onto another word triggers hover without clicking to deselect');
+  words.pop();
 
-  // In shortcut mode, moving away while a selection is still held opens the selected text
-  // on trigger; once a click clears the hold, trigger reads the word under the pointer.
+  // Spatial rule in shortcut mode:
+  // 1) Trigger on the selection -> opens selection.
+  // 2) Trigger on far end of a wide selection (live selection hit) -> opens selection.
+  // 3) Trigger on blank space while unclicked selection exists -> falls back to selection.
+  // 4) Trigger moved onto another word (WITHOUT clicking!) -> opens the hovered word.
   for (const w of strips()) { w.close(); w.closed(); }
   now += 2000;
   context.monitorSettings.mode = 'shortcut';
   context.contextCaptureHub.emit({ text: 'selected', x: 300, y: 600, timestamp: now, origin: 'selection', coordSpace: 'dip' });
   await flush();
-  cursor = center(betaWord);
-  now += 3500;
+
+  // (1) Pointer on selection.
+  cursor = { x: 302, y: 600 };
+  context.onTriggerShortcutAfterSelection();
+  await flush();
+  assert.equal(strips().length, 1, 'shortcut on selection opens a strip');
+  strips()[0].finishLoad();
+  assert.equal(strips()[0]?.text, 'selected', 'shortcut on selection opens the selected text');
+  for (const w of strips()) { w.close(); w.closed(); }
+
+  // (2) Pointer on far right end of a wide live selection.
+  now += 2000;
+  liveSelectionAtPoint = { text: 'wide selected phrase', x: 300, y: 590, width: 400, height: 22 };
+  cursor = { x: 680, y: 600 };
   context.onTriggerShortcutAfterSelection();
   await hover.tick();
   await flush();
-  assert.equal(strips().length, 1, 'shortcut while selection is still held opens a strip');
+  assert.equal(strips().length, 1, 'shortcut on far end of wide selection opens a strip');
   strips()[0].finishLoad();
-  assert.equal(strips()[0]?.text, 'selected', 'shortcut while selection is still held opens the selected text');
+  assert.equal(strips()[0]?.text, 'wide selected phrase', 'shortcut on far end of wide selection opens the full selection');
+  liveSelectionAtPoint = null;
   for (const w of strips()) { w.close(); w.closed(); }
+
+  // (3) Pointer on blank space with an unclicked active selection -> falls back to selection.
+  now += 2000;
+  context.contextCaptureHub.emit({ text: 'selected', x: 300, y: 600, timestamp: now, origin: 'selection', coordSpace: 'dip' });
+  await flush();
+  cursor = { x: 1500, y: 900 };
+  context.onTriggerShortcutAfterSelection();
+  await hover.tick();
+  await flush();
+  assert.equal(strips().length, 1, 'shortcut on blank space with active selection opens a strip');
+  strips()[0].finishLoad();
+  assert.equal(strips()[0]?.text, 'selected', 'shortcut on blank space falls back to active selection');
+  for (const w of strips()) { w.close(); w.closed(); }
+
+  // (4) Pointer moved onto beta (WITHOUT clicking!) -> opens beta!
+  now += 2000;
+  cursor = center(betaWord);
+  context.onTriggerShortcutAfterSelection();
+  await hover.tick();
+  await flush();
+  assert.equal(strips().length, 1, 'shortcut moved onto another word opens a strip');
+  strips()[0].finishLoad();
+  assert.equal(strips()[0]?.text, betaWord.text, 'shortcut moved onto another word opens the word under the pointer');
+  for (const w of strips()) { w.close(); w.closed(); }
+
+  // (5) Even after passive hover overwrote lastSelectionEvent with beta, activeExternalSelection
+  // is still preserved: moving onto blank space and pressing Alt+C falls back to 'selected'.
+  now += 2000;
+  cursor = { x: 1500, y: 900 };
+  context.onTriggerShortcutAfterSelection();
+  await hover.tick();
+  await flush();
+  assert.equal(strips().length, 1, 'shortcut on blank space still falls back after hovering another word');
+  strips()[0].finishLoad();
+  assert.equal(strips()[0]?.text, 'selected', 'blank-space fallback still resolves activeExternalSelection');
+  for (const w of strips()) { w.close(); w.closed(); }
+
+  // (6) While a brand-new drag is still settling (selectionPending), Alt+C must not replay stale selection.
+  now += 2000;
+  liveSelectionPending = true;
+  cursor = center(alpha);
+  context.onTriggerShortcutAfterSelection();
+  await hover.tick();
+  await flush();
+  assert.equal(strips().length, 0, 'pending drag must not replay stale previous selection');
+  liveSelectionPending = false;
+
+  // Clicking blank space clears the selection hold; shortcut on blank space now opens nothing.
   mouseDown = true;
   await hover.tick();
   mouseDown = false;
   now += 2000;
+  cursor = { x: 1500, y: 900 };
   context.onTriggerShortcutAfterSelection();
   await hover.tick();
   await flush();
-  assert.equal(strips().length, 1, 'shortcut after clicking away opens a strip');
-  strips()[0].finishLoad();
-  assert.equal(strips()[0]?.text, betaWord.text, 'shortcut after clicking away reads the word under the pointer');
-  for (const w of strips()) { w.close(); w.closed(); }
+  assert.equal(strips().length, 0, 'shortcut on blank space after clicking away opens nothing');
 
   // Moving > 6 DIP across adjacent small words (even within 24 DIP) re-reads at the pointer.
   const leftSmall = { text: 'joble', x: 1000, y: 200, width: 16, height: 12 };

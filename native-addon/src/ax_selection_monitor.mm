@@ -110,12 +110,6 @@ static NSRect primaryScreenFrame() {
   return primary ? primary.frame : NSMakeRect(0, 0, 1440, 900);
 }
 
-static void topLeftToCocoa(int x, int y, CGFloat* outX, CGFloat* outY) {
-  const NSRect primary = primaryScreenFrame();
-  *outX = static_cast<CGFloat>(x);
-  *outY = NSMaxY(primary) - static_cast<CGFloat>(y);
-}
-
 static void cocoaRectToTopLeft(CGRect r, int* outX, int* outY) {
   const NSRect primary = primaryScreenFrame();
   *outX = static_cast<int>(r.origin.x);
@@ -201,87 +195,6 @@ static std::string stringForSelectedRange(AXUIElementRef el) {
   return text;
 }
 
-static bool hasNonWhitespaceCFString(CFStringRef s) {
-  if (!s) return false;
-  const CFIndex len = CFStringGetLength(s);
-  if (len <= 0) return false;
-  if (len >= 256) return true;
-  const CFIndex n = len;
-  for (CFIndex i = 0; i < n; ++i) {
-    const UniChar c = CFStringGetCharacterAtIndex(s, i);
-    if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '\f' && c != '\v') return true;
-  }
-  return false;
-}
-
-/** Fast non-empty selection check (no 8KB cap, so Cmd+A on long pages is still detected). */
-static bool elementHasNonEmptySelection(AXUIElementRef el) {
-  if (!el) return false;
-  CFTypeRef rangeVal = nullptr;
-  if (AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute, &rangeVal) == kAXErrorSuccess &&
-      rangeVal) {
-    CFRange r = CFRangeMake(0, 0);
-    const bool gotRange =
-        AXValueGetValue(static_cast<AXValueRef>(rangeVal), axValueType(kAXValueCFRangeType), &r);
-    if (gotRange && r.length > 0) {
-      if (r.length >= 256) {
-        CFRelease(rangeVal);
-        return true;
-      }
-      CFTypeRef strVal = nullptr;
-      const AXError err = AXUIElementCopyParameterizedAttributeValue(
-          el, kAXStringForRangeParameterizedAttribute, rangeVal, &strVal);
-      CFRelease(rangeVal);
-      if (err == kAXErrorSuccess && strVal) {
-        const bool nonWs = CFGetTypeID(strVal) == CFStringGetTypeID() &&
-                           hasNonWhitespaceCFString(static_cast<CFStringRef>(strVal));
-        CFRelease(strVal);
-        if (nonWs) return true;
-      }
-    } else {
-      CFRelease(rangeVal);
-    }
-  }
-  CFTypeRef selVal = nullptr;
-  if (AXUIElementCopyAttributeValue(el, kAXSelectedTextAttribute, &selVal) == kAXErrorSuccess && selVal) {
-    const bool nonWs = CFGetTypeID(selVal) == CFStringGetTypeID() &&
-                       hasNonWhitespaceCFString(static_cast<CFStringRef>(selVal));
-    CFRelease(selVal);
-    if (nonWs) return true;
-  }
-  CFTypeRef markerVal = nullptr;
-  if (AXUIElementCopyAttributeValue(el, CFSTR("AXSelectedTextMarkerRange"), &markerVal) == kAXErrorSuccess &&
-      markerVal) {
-    CFTypeRef strVal = nullptr;
-    const AXError err = AXUIElementCopyParameterizedAttributeValue(
-        el, CFSTR("AXStringForTextMarkerRange"), markerVal, &strVal);
-    CFRelease(markerVal);
-    if (err == kAXErrorSuccess && strVal) {
-      const bool nonWs = CFGetTypeID(strVal) == CFStringGetTypeID() &&
-                         hasNonWhitespaceCFString(static_cast<CFStringRef>(strVal));
-      CFRelease(strVal);
-      if (nonWs) return true;
-    }
-  }
-  return false;
-}
-
-static bool hasSelectionInAncestors(AXUIElementRef start, int maxDepth = 5) {
-  if (!start) return false;
-  AXUIElementRef cur = static_cast<AXUIElementRef>(CFRetain(start));
-  for (int i = 0; i < maxDepth && cur; ++i) {
-    if (elementHasNonEmptySelection(cur)) {
-      CFRelease(cur);
-      return true;
-    }
-    AXUIElementRef parent = copyParent(cur);
-    CFRelease(cur);
-    cur = parent;
-  }
-  if (cur) CFRelease(cur);
-  return false;
-}
-
 static std::string oneElementSelection(AXUIElementRef el) {
   std::string t = selectedTextFromElement(el);
   if (!t.empty()) return t;
@@ -309,6 +222,155 @@ static AXUIElementRef copyParent(AXUIElementRef el) {
   AXUIElementRef parent = nullptr;
   AXUIElementCopyAttributeValue(el, kAXParentAttribute, reinterpret_cast<CFTypeRef*>(&parent));
   return parent;
+}
+
+static std::string clampUtf8(const std::string& s, size_t maxBytes) {
+  if (s.size() <= maxBytes) return s;
+  size_t end = maxBytes;
+  while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0) == 0x80) --end;
+  return s.substr(0, end);
+}
+
+static bool axValueGet(CFTypeRef val, UInt32 type, void* out) {
+  if (!val || CFGetTypeID(val) != AXValueGetTypeID()) return false;
+  return AXValueGetValue(static_cast<AXValueRef>(val), axValueType(type), out);
+}
+
+/** Spatial selection check: true only when `axPt` (top-left Quartz coords) lies on a non-empty selection in `el`. */
+static bool elementSelectionAtPoint(AXUIElementRef el, CGPoint axPt, std::string* outSelectionText) {
+  if (!el) return false;
+  const CGFloat pad = 2.0;
+
+  CFTypeRef selRangeVal = nullptr;
+  if (AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute, &selRangeVal) == kAXErrorSuccess &&
+      selRangeVal) {
+    CFRange selRange = CFRangeMake(0, 0);
+    const bool gotSel = axValueGet(selRangeVal, kAXValueCFRangeType, &selRange);
+    if (gotSel && selRange.length > 0) {
+      bool onSelection = false;
+      bool checkedViaPos = false;
+      AXValueRef ptVal = AXValueCreate(axValueType(kAXValueCGPointType), &axPt);
+      CFTypeRef ptRangeVal = nullptr;
+      if (ptVal) {
+        if (AXUIElementCopyParameterizedAttributeValue(
+                el, kAXRangeForPositionParameterizedAttribute, ptVal, &ptRangeVal) == kAXErrorSuccess &&
+            ptRangeVal) {
+          CFRange ptRange = CFRangeMake(0, 0);
+          if (axValueGet(ptRangeVal, kAXValueCFRangeType, &ptRange)) {
+            checkedViaPos = true;
+            if (ptRange.location >= selRange.location &&
+                ptRange.location < selRange.location + selRange.length) {
+              onSelection = true;
+              CFTypeRef ptBoundsVal = nullptr;
+              if (AXUIElementCopyParameterizedAttributeValue(
+                      el, kAXBoundsForRangeParameterizedAttribute, ptRangeVal, &ptBoundsVal) ==
+                      kAXErrorSuccess &&
+                  ptBoundsVal) {
+                CGRect ptRect = CGRectZero;
+                if (axValueGet(ptBoundsVal, kAXValueCGRectType, &ptRect) && !CGRectIsEmpty(ptRect)) {
+                  onSelection = CGRectContainsPoint(CGRectInset(ptRect, -pad, -pad), axPt);
+                }
+                CFRelease(ptBoundsVal);
+              }
+            }
+          }
+          CFRelease(ptRangeVal);
+        }
+        CFRelease(ptVal);
+      }
+
+      if (!checkedViaPos) {
+        CFTypeRef selBoundsVal = nullptr;
+        if (AXUIElementCopyParameterizedAttributeValue(
+                el, kAXBoundsForRangeParameterizedAttribute, selRangeVal, &selBoundsVal) ==
+                kAXErrorSuccess &&
+            selBoundsVal) {
+          CGRect selRect = CGRectZero;
+          if (axValueGet(selBoundsVal, kAXValueCGRectType, &selRect) && !CGRectIsEmpty(selRect)) {
+            onSelection = CGRectContainsPoint(CGRectInset(selRect, -pad, -pad), axPt);
+          }
+          CFRelease(selBoundsVal);
+        }
+      }
+
+      if (onSelection) {
+        std::string text;
+        CFTypeRef strVal = nullptr;
+        if (AXUIElementCopyParameterizedAttributeValue(
+                el, kAXStringForRangeParameterizedAttribute, selRangeVal, &strVal) == kAXErrorSuccess &&
+            strVal) {
+          if (CFGetTypeID(strVal) == CFStringGetTypeID()) {
+            text = cfStringToUtf8(static_cast<CFStringRef>(strVal));
+            trimInPlace(text);
+          }
+          CFRelease(strVal);
+        }
+        if (text.empty()) text = oneElementSelection(el);
+        CFRelease(selRangeVal);
+        if (!text.empty()) {
+          if (outSelectionText) *outSelectionText = clampUtf8(text, 2000);
+          return true;
+        }
+        return false;
+      }
+    }
+    CFRelease(selRangeVal);
+  }
+
+  CFTypeRef markerVal = nullptr;
+  if (AXUIElementCopyAttributeValue(el, CFSTR("AXSelectedTextMarkerRange"), &markerVal) == kAXErrorSuccess &&
+      markerVal) {
+    bool onMarker = false;
+    CFTypeRef boundsVal = nullptr;
+    if (AXUIElementCopyParameterizedAttributeValue(
+            el, CFSTR("AXBoundsForTextMarkerRange"), markerVal, &boundsVal) == kAXErrorSuccess &&
+        boundsVal) {
+      CGRect rect = CGRectZero;
+      if (axValueGet(boundsVal, kAXValueCGRectType, &rect) && !CGRectIsEmpty(rect)) {
+        onMarker = CGRectContainsPoint(CGRectInset(rect, -pad, -pad), axPt);
+      }
+      CFRelease(boundsVal);
+    }
+    if (onMarker) {
+      std::string text;
+      CFTypeRef strVal = nullptr;
+      if (AXUIElementCopyParameterizedAttributeValue(
+              el, CFSTR("AXStringForTextMarkerRange"), markerVal, &strVal) == kAXErrorSuccess &&
+          strVal) {
+        if (CFGetTypeID(strVal) == CFStringGetTypeID()) {
+          text = cfStringToUtf8(static_cast<CFStringRef>(strVal));
+          trimInPlace(text);
+        }
+        CFRelease(strVal);
+      }
+      CFRelease(markerVal);
+      if (!text.empty()) {
+        if (outSelectionText) *outSelectionText = clampUtf8(text, 2000);
+        return true;
+      }
+      return false;
+    }
+    CFRelease(markerVal);
+  }
+
+  return false;
+}
+
+static bool selectionAtPointInAncestors(AXUIElementRef start, CGPoint axPt, std::string* outSelectionText,
+                                        int maxDepth = 8) {
+  if (!start) return false;
+  AXUIElementRef cur = static_cast<AXUIElementRef>(CFRetain(start));
+  for (int i = 0; i < maxDepth && cur; ++i) {
+    if (elementSelectionAtPoint(cur, axPt, outSelectionText)) {
+      CFRelease(cur);
+      return true;
+    }
+    AXUIElementRef parent = copyParent(cur);
+    CFRelease(cur);
+    cur = parent;
+  }
+  if (cur) CFRelease(cur);
+  return false;
 }
 
 static bool isSecureChain(AXUIElementRef start) {
@@ -627,42 +689,62 @@ class AXSelectionMonitor {
 
   static bool trusted(bool prompt) { return isTrusted(prompt); }
 
-  static void wordAtPoint(int x, int y, std::string* text, int* outX, int* outY, bool* hasSelection) {
+  static void wordAtPoint(int x, int y, bool selectionPending, std::string* text, int* outX, int* outY,
+                          bool* isOwn, bool* hasSelection, bool* outSelectionPending,
+                          std::string* selectionText) {
     *text = "";
     *outX = x;
     *outY = y;
+    if (isOwn) *isOwn = false;
     if (hasSelection) *hasSelection = false;
-    if (!isTrusted(false)) return;
-
-    const pid_t selfPid = getpid();
-    if (AXUIElementRef focused = copyFocusedElement()) {
-      const bool hasSel =
-          pidOf(focused) != selfPid && !isSecureChain(focused) && hasSelectionInAncestors(focused, 5);
-      CFRelease(focused);
-      if (hasSel) {
+    if (outSelectionPending) *outSelectionPending = false;
+    if (selectionText) selectionText->clear();
+    if (!isTrusted(false)) {
+      if (selectionPending) {
         if (hasSelection) *hasSelection = true;
-        return;
+        if (outSelectionPending) *outSelectionPending = true;
       }
+      return;
     }
 
-    CGFloat cx = 0, cy = 0;
-    topLeftToCocoa(x, y, &cx, &cy);
+    // HIServices AXUIElement C API uses top-left Quartz screen coordinates (Y down),
+    // matching Electron's cursor coordinates directly.
+    const pid_t selfPid = getpid();
+    CGPoint axPt = CGPointMake(static_cast<CGFloat>(x), static_cast<CGFloat>(y));
 
     AXUIElementRef systemWide = AXUIElementCreateSystemWide();
     if (!systemWide) return;
     AXUIElementRef el = nullptr;
-    AXUIElementCopyElementAtPosition(systemWide, static_cast<float>(cx), static_cast<float>(cy), &el);
+    AXUIElementCopyElementAtPosition(systemWide, static_cast<float>(axPt.x), static_cast<float>(axPt.y), &el);
     CFRelease(systemWide);
-    if (!el) return;
+    if (!el) {
+      if (selectionPending) {
+        if (hasSelection) *hasSelection = true;
+        if (outSelectionPending) *outSelectionPending = true;
+      }
+      return;
+    }
 
-    if (pidOf(el) != selfPid && !isSecureChain(el) && hasSelectionInAncestors(el, 5)) {
+    if (pidOf(el) == selfPid) {
+      CFRelease(el);
+      if (isOwn) *isOwn = true;
+      return;
+    }
+
+    if (!isSecureChain(el) && selectionAtPointInAncestors(el, axPt, selectionText, 8)) {
       CFRelease(el);
       if (hasSelection) *hasSelection = true;
       return;
     }
 
-    CGPoint cocoaPt = CGPointMake(cx, cy);
-    AXValueRef pointVal = AXValueCreate(axValueType(kAXValueCGPointType), &cocoaPt);
+    if (selectionPending) {
+      CFRelease(el);
+      if (hasSelection) *hasSelection = true;
+      if (outSelectionPending) *outSelectionPending = true;
+      return;
+    }
+
+    AXValueRef pointVal = AXValueCreate(axValueType(kAXValueCGPointType), &axPt);
     CFTypeRef rangeVal = nullptr;
     AXError err = kAXErrorFailure;
     if (pointVal) {
@@ -685,13 +767,9 @@ class AXSelectionMonitor {
               el, kAXBoundsForRangeParameterizedAttribute, rangeVal, &boundsVal) == kAXErrorSuccess &&
           boundsVal) {
         CGRect rect = CGRectZero;
-        if (AXValueGetValue(
-                static_cast<AXValueRef>(boundsVal), axValueType(kAXValueCGRectType), &rect) &&
-            !CGRectIsEmpty(rect)) {
-          cocoaRectToTopLeft(rect, outX, outY);
+        if (axValueGet(boundsVal, kAXValueCGRectType, &rect) && !CGRectIsEmpty(rect)) {
           *outX = static_cast<int>(rect.origin.x + rect.size.width / 2.0);
-          const NSRect primary = primaryScreenFrame();
-          *outY = static_cast<int>(NSMaxY(primary) - rect.origin.y);
+          *outY = static_cast<int>(rect.origin.y + rect.size.height);
         }
         CFRelease(boundsVal);
       }
@@ -1218,23 +1296,23 @@ class AXSelectionMonitorWrapper : public Napi::ObjectWrap<AXSelectionMonitorWrap
     }
     const int x = info[0].As<Napi::Number>().Int32Value();
     const int y = info[1].As<Napi::Number>().Int32Value();
-    if (monitor && monitor->is_selection_pending()) {
-      Napi::Object out = Napi::Object::New(env);
-      out.Set("text", Napi::String::New(env, ""));
-      out.Set("x", Napi::Number::New(env, x));
-      out.Set("y", Napi::Number::New(env, y));
-      out.Set("hasSelection", Napi::Boolean::New(env, true));
-      return out;
-    }
+    const bool pending = monitor && monitor->is_selection_pending();
     std::string text;
+    std::string selectionText;
     int ox = x, oy = y;
+    bool isOwn = false;
     bool hasSelection = false;
-    AXSelectionMonitor::wordAtPoint(x, y, &text, &ox, &oy, &hasSelection);
+    bool outPending = false;
+    AXSelectionMonitor::wordAtPoint(x, y, pending, &text, &ox, &oy, &isOwn, &hasSelection, &outPending,
+                                    &selectionText);
     Napi::Object out = Napi::Object::New(env);
     out.Set("text", Napi::String::New(env, text));
     out.Set("x", Napi::Number::New(env, ox));
     out.Set("y", Napi::Number::New(env, oy));
+    if (isOwn) out.Set("own", Napi::Boolean::New(env, true));
     if (hasSelection) out.Set("hasSelection", Napi::Boolean::New(env, true));
+    if (outPending) out.Set("selectionPending", Napi::Boolean::New(env, true));
+    if (!selectionText.empty()) out.Set("selectionText", Napi::String::New(env, selectionText));
     return out;
   }
 };
