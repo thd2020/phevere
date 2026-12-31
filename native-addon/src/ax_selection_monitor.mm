@@ -356,12 +356,64 @@ static bool elementSelectionAtPoint(AXUIElementRef el, CGPoint axPt, std::string
   return false;
 }
 
-static std::string oneElementSelectionInAncestors(AXUIElementRef start, int maxDepth = 8) {
+static bool selectionAnchorFromElement(AXUIElementRef el, int* outX, int* outY) {
+  if (!el || !outX || !outY) return false;
+  CFTypeRef selRangeVal = nullptr;
+  if (AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute, &selRangeVal) == kAXErrorSuccess &&
+      selRangeVal) {
+    CFRange r = CFRangeMake(0, 0);
+    if (axValueGet(selRangeVal, kAXValueCFRangeType, &r) && r.length > 0) {
+      CFTypeRef boundsVal = nullptr;
+      if (AXUIElementCopyParameterizedAttributeValue(
+              el, kAXBoundsForRangeParameterizedAttribute, selRangeVal, &boundsVal) == kAXErrorSuccess &&
+          boundsVal) {
+        CGRect rect = CGRectZero;
+        if (axValueGet(boundsVal, kAXValueCGRectType, &rect) && !CGRectIsEmpty(rect)) {
+          *outX = static_cast<int>(rect.origin.x + rect.size.width / 2.0);
+          *outY = static_cast<int>(rect.origin.y + rect.size.height);
+          CFRelease(boundsVal);
+          CFRelease(selRangeVal);
+          return true;
+        }
+        CFRelease(boundsVal);
+      }
+    }
+    CFRelease(selRangeVal);
+  }
+  CFTypeRef markerVal = nullptr;
+  if (AXUIElementCopyAttributeValue(el, CFSTR("AXSelectedTextMarkerRange"), &markerVal) == kAXErrorSuccess &&
+      markerVal) {
+    CFTypeRef boundsVal = nullptr;
+    if (AXUIElementCopyParameterizedAttributeValue(
+            el, CFSTR("AXBoundsForTextMarkerRange"), markerVal, &boundsVal) == kAXErrorSuccess &&
+        boundsVal) {
+      CGRect rect = CGRectZero;
+      if (axValueGet(boundsVal, kAXValueCGRectType, &rect) && !CGRectIsEmpty(rect)) {
+        *outX = static_cast<int>(rect.origin.x + rect.size.width / 2.0);
+        *outY = static_cast<int>(rect.origin.y + rect.size.height);
+        CFRelease(boundsVal);
+        CFRelease(markerVal);
+        return true;
+      }
+      CFRelease(boundsVal);
+    }
+    CFRelease(markerVal);
+  }
+  return false;
+}
+
+static std::string oneElementSelectionInAncestors(AXUIElementRef start, int maxDepth = 8,
+                                                  bool* outHasAnchor = nullptr,
+                                                  int* outAnchorX = nullptr,
+                                                  int* outAnchorY = nullptr) {
   if (!start) return {};
   AXUIElementRef cur = static_cast<AXUIElementRef>(CFRetain(start));
   for (int i = 0; i < maxDepth && cur; ++i) {
     std::string t = oneElementSelection(cur);
     if (!t.empty()) {
+      if (outHasAnchor && outAnchorX && outAnchorY && selectionAnchorFromElement(cur, outAnchorX, outAnchorY)) {
+        *outHasAnchor = true;
+      }
       CFRelease(cur);
       return t;
     }
@@ -708,7 +760,8 @@ class AXSelectionMonitor {
 
   static void wordAtPoint(int x, int y, bool selectionPending, std::string* text, int* outX, int* outY,
                           bool* isOwn, bool* hasSelection, bool* outPointInSelection, bool* outSelectionPending,
-                          std::string* selectionText) {
+                          std::string* selectionText, bool* outHasSelAnchor, int* outSelAnchorX,
+                          int* outSelAnchorY) {
     *text = "";
     *outX = x;
     *outY = y;
@@ -717,6 +770,9 @@ class AXSelectionMonitor {
     if (outPointInSelection) *outPointInSelection = false;
     if (outSelectionPending) *outSelectionPending = false;
     if (selectionText) selectionText->clear();
+    if (outHasSelAnchor) *outHasSelAnchor = false;
+    if (outSelAnchorX) *outSelAnchorX = 0;
+    if (outSelAnchorY) *outSelAnchorY = 0;
     if (!isTrusted(false)) {
       if (selectionPending) {
         if (hasSelection) *hasSelection = true;
@@ -765,7 +821,8 @@ class AXSelectionMonitor {
     // Check hovered element's ancestors first (works even while a Phevere pop-up holds focus),
     // then active non-Phevere focused element for blank-space fallback.
     if (selectionText && selectionText->empty()) {
-      std::string elSel = oneElementSelectionInAncestors(el, 8);
+      std::string elSel =
+          oneElementSelectionInAncestors(el, 8, outHasSelAnchor, outSelAnchorX, outSelAnchorY);
       if (!elSel.empty()) {
         if (hasSelection) *hasSelection = true;
         *selectionText = clampUtf8(elSel, 2000);
@@ -774,7 +831,8 @@ class AXSelectionMonitor {
     if (selectionText && selectionText->empty()) {
       if (AXUIElementRef focused = copyFocusedElement()) {
         if (pidOf(focused) != selfPid && pidOf(focused) == pidOf(el) && !isSecureChain(focused)) {
-          std::string focusedSel = oneElementSelectionInAncestors(focused, 8);
+          std::string focusedSel =
+              oneElementSelectionInAncestors(focused, 8, outHasSelAnchor, outSelAnchorX, outSelAnchorY);
           if (!focusedSel.empty()) {
             if (hasSelection) *hasSelection = true;
             *selectionText = clampUtf8(focusedSel, 2000);
@@ -1360,8 +1418,11 @@ class AXSelectionMonitorWrapper : public Napi::ObjectWrap<AXSelectionMonitorWrap
     bool hasSelection = false;
     bool pointInSelection = false;
     bool outPending = false;
+    bool hasSelAnchor = false;
+    int selAnchorX = 0, selAnchorY = 0;
     AXSelectionMonitor::wordAtPoint(x, y, pending, &text, &ox, &oy, &isOwn, &hasSelection,
-                                    &pointInSelection, &outPending, &selectionText);
+                                    &pointInSelection, &outPending, &selectionText,
+                                    &hasSelAnchor, &selAnchorX, &selAnchorY);
     Napi::Object out = Napi::Object::New(env);
     out.Set("text", Napi::String::New(env, text));
     out.Set("x", Napi::Number::New(env, ox));
@@ -1371,6 +1432,12 @@ class AXSelectionMonitorWrapper : public Napi::ObjectWrap<AXSelectionMonitorWrap
     out.Set("pointInSelection", Napi::Boolean::New(env, pointInSelection));
     if (outPending) out.Set("selectionPending", Napi::Boolean::New(env, true));
     if (!selectionText.empty()) out.Set("selectionText", Napi::String::New(env, selectionText));
+    if (hasSelAnchor) {
+      Napi::Object anchor = Napi::Object::New(env);
+      anchor.Set("x", Napi::Number::New(env, selAnchorX));
+      anchor.Set("y", Napi::Number::New(env, selAnchorY));
+      out.Set("selectionAnchor", anchor);
+    }
     return out;
   }
 };

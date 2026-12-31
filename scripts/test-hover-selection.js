@@ -455,23 +455,67 @@ hover.start();
     [{ sx: 210, sy: 118, word: 'Christian', requested: false }],
     'keyup clears in-page hover cache so an edited word re-emits right away',
   );
-  // Explicit trigger on multi-word selection ("mendicant Christian") -> pointInSelection=true + selectionText.
+  // Explicit trigger on multi-word selection ("mendicant Christian") -> pointInSelection=true + selectionText + selectionAnchor.
   pageSent.length = 0;
   mockSelText = 'mendicant Christian';
   mockSelRects = [wordRects[0].rect, wordRects[1].rect];
   triggerPage(110, 18, 210, 118, true, 7);
   assert.deepEqual(
     plain(pageSent),
-    [{ sx: 210, sy: 118, word: '', requested: true, meta: { hasSelection: true, selectionText: 'mendicant Christian', pointInSelection: true, seq: 7 } }],
-    'in-page trigger on multi-word selection reports pointInSelection and full selection text',
+    [{
+      sx: 210,
+      sy: 118,
+      word: '',
+      requested: true,
+      meta: {
+        hasSelection: true,
+        selectionText: 'mendicant Christian',
+        pointInSelection: true,
+        selectionAnchor: { x: 133, y: 26 },
+        seq: 7,
+      },
+    }],
+    'in-page trigger on multi-word selection reports pointInSelection, full selection text, and selectionAnchor',
   );
   // Explicit trigger moved onto "order" on line 2 -> reports hovered word + selectionText with pointInSelection=false.
   pageSent.length = 0;
   triggerPage(30, 38, 130, 138, true, 8);
   assert.deepEqual(
     plain(pageSent),
-    [{ sx: 130, sy: 138, word: 'order', requested: true, meta: { hasSelection: true, selectionText: 'mendicant Christian', pointInSelection: false, seq: 8 } }],
+    [{
+      sx: 130,
+      sy: 138,
+      word: 'order',
+      requested: true,
+      meta: {
+        hasSelection: true,
+        selectionText: 'mendicant Christian',
+        pointInSelection: false,
+        selectionAnchor: { x: 133, y: 26 },
+        seq: 8,
+      },
+    }],
     'in-page trigger moved onto unselected word reports that word alongside the selection',
+  );
+  // Explicit trigger with allowHover=false (outskirt blank outside window!) -> skips wordAtPoint, returns selection + selectionAnchor.
+  pageSent.length = 0;
+  triggerPage(900, 900, 1000, 1000, false, 10);
+  assert.deepEqual(
+    plain(pageSent),
+    [{
+      sx: 1000,
+      sy: 1000,
+      word: '',
+      requested: true,
+      meta: {
+        hasSelection: true,
+        selectionText: 'mendicant Christian',
+        pointInSelection: false,
+        selectionAnchor: { x: 133, y: 26 },
+        seq: 10,
+      },
+    }],
+    'in-page trigger from outskirt blank (allowHover=false) returns live selection and its viewport anchor',
   );
   // Explicit trigger on blank space with NO selection still replies so main can fall back or drop stale holds.
   pageSent.length = 0;
@@ -546,13 +590,22 @@ hover.start();
   assert.deepEqual(emitted, ['updated'], 'editing the word under the cursor emits the new word without moving mouse');
   editHover.stop();
 
-  // 8. Explicit pointInSelection=false alongside hasSelection=true must NOT skip OCR or falsely match selection!
+  // 8. Explicit pointInSelection=false alongside hasSelection=true must NOT skip OCR or falsely match selection,
+  //    and must preserve selectionAnchor so blank-space triggers pop up beside the selection!
   let triggerOcrSaw = 0;
   const ocrAwayHover = new HoverLookupService({
     dwellMs: 0,
     cooldownMs: 0,
     cursor: { point: () => ({ x: 400, y: 200 }) },
-    getWordAtPoint: (x, y) => ({ text: '', x, y, hasSelection: true, pointInSelection: false, selectionText: 'elsewhere' }),
+    getWordAtPoint: (x, y) => ({
+      text: '',
+      x,
+      y,
+      hasSelection: true,
+      pointInSelection: false,
+      selectionText: 'elsewhere',
+      selectionAnchor: { x: 120, y: 340 },
+    }),
     skipTriggerOcr: () => {
       triggerOcrSaw += 1;
       return true;
@@ -563,6 +616,7 @@ hover.start();
   assert.equal(resAway.pointInSelection, false, 'explicit pointInSelection=false must stay false even when hasSelection=true and text is empty');
   assert.equal(resAway.liveSelection, true);
   assert.equal(resAway.selectionText, 'elsewhere');
+  assert.deepEqual(plain(resAway.selectionAnchor), { x: 120, y: 340, space: 'dip' });
   assert.equal(triggerOcrSaw, 1, 'probeAtPoint still checks OCR when pointInSelection is explicitly false');
   ocrAwayHover.stop();
 

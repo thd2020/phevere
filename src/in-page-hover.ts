@@ -71,6 +71,8 @@ export interface PagePointInspection {
   selectionText: string;
   /** True when (x, y) lies directly inside any client rect of the live DOM selection. */
   pointInSelection: boolean;
+  /** Viewport CSS client anchor (center-bottom of the last visible selection rect), when visible. */
+  selectionAnchor?: { x: number; y: number };
 }
 
 /** Active non-empty DOM text selection (including input/textarea) and its visual rects. */
@@ -121,6 +123,26 @@ export function pointInRects(rects: DOMRect[], x: number, y: number, pad = SELEC
   );
 }
 
+/** Pick the center-bottom of the last visible selection rect in viewport CSS coordinates. */
+function selectionAnchorFromRects(
+  rects: DOMRect[],
+  win: Window | null | undefined,
+): { x: number; y: number } | undefined {
+  if (!rects.length) return undefined;
+  const vw = typeof win?.innerWidth === 'number' && win.innerWidth > 0 ? win.innerWidth : 0;
+  const vh = typeof win?.innerHeight === 'number' && win.innerHeight > 0 ? win.innerHeight : 0;
+  let picked: DOMRect | null = null;
+  for (const r of rects) {
+    if (r.width <= 0 || r.height <= 0) continue;
+    if (vw > 0 && vh > 0) {
+      if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
+    }
+    picked = r;
+  }
+  if (!picked) return undefined;
+  return { x: picked.left + picked.width / 2, y: picked.bottom };
+}
+
 /**
  * Inspect both the live DOM selection geometry and the word under `(x, y)` in one call.
  * Used by the trigger shortcut so selecting inside Phevere follows the exact same rule as outside:
@@ -136,11 +158,13 @@ export function inspectPoint(
   const sel = getActiveSelection(doc, win);
   const pointInSelection = !!(sel && pointInRects(sel.rects, x, y, SELECTION_PAD_PX));
   const hit = !pointInSelection && allowHover ? wordAtPoint(doc, x, y) : null;
+  const selectionAnchor = sel ? selectionAnchorFromRects(sel.rects, win ?? doc.defaultView) : undefined;
   return {
     word: hit?.word || '',
     hasSelection: !!sel,
     selectionText: sel?.text || '',
     pointInSelection,
+    ...(selectionAnchor ? { selectionAnchor } : {}),
   };
 }
 
@@ -174,6 +198,7 @@ export interface InPageHoverMeta {
   hasSelection?: boolean;
   selectionText?: string;
   pointInSelection?: boolean;
+  selectionAnchor?: { x: number; y: number };
   seq?: number;
 }
 
@@ -212,6 +237,7 @@ export function wireInPageHover(
       hasSelection: info.hasSelection,
       selectionText: info.selectionText,
       pointInSelection: info.pointInSelection,
+      ...(info.selectionAnchor ? { selectionAnchor: info.selectionAnchor } : {}),
       ...(typeof seq === 'number' ? { seq } : {}),
     });
   });

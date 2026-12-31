@@ -1506,7 +1506,8 @@ public:
             s = s.substr(a, b - a + 1);
         };
 
-        auto pointInRangeRects = [](IUIAutomationTextRange* r, POINT pt, bool& hadValidRect) -> bool {
+        auto pointInRangeRects = [](IUIAutomationTextRange* r, POINT pt, bool& hadValidRect,
+                                    double* outAnchorX = nullptr, double* outAnchorY = nullptr) -> bool {
             hadValidRect = false;
             SAFEARRAY* rects = nullptr;
             if (FAILED(r->GetBoundingRectangles(&rects)) || !rects) return false;
@@ -1515,6 +1516,7 @@ public:
             SafeArrayGetUBound(rects, 1, &uBound);
             LONG count = (uBound >= lBound) ? (uBound - lBound + 1) : 0;
             bool hit = false;
+            double lastX = 0.0, lastY = 0.0;
             if (count >= 4) {
                 double* data = nullptr;
                 if (SUCCEEDED(SafeArrayAccessData(rects, (void**)&data)) && data) {
@@ -1526,23 +1528,32 @@ public:
                         const double height = data[i + 3];
                         if (width <= 0 || height <= 0) continue;
                         hadValidRect = true;
-                        if (pt.x >= left - pad && pt.x <= left + width + pad &&
+                        lastX = left + width / 2.0;
+                        lastY = top + height;
+                        if (!hit &&
+                            pt.x >= left - pad && pt.x <= left + width + pad &&
                             pt.y >= top - pad && pt.y <= top + height + pad) {
                             hit = true;
-                            break;
+                            if (!outAnchorX && !outAnchorY) break;
                         }
                     }
                     SafeArrayUnaccessData(rects);
                 }
             }
             SafeArrayDestroy(rects);
+            if (hadValidRect) {
+                if (outAnchorX) *outAnchorX = lastX;
+                if (outAnchorY) *outAnchorY = lastY;
+            }
             return hit;
         };
 
-        // Inspect live selection in `tp`: records both whether a non-empty selection exists
-        // (`hasSel`, `selText`) and whether `pt` lands directly inside it (`ptInSel`).
+        // Inspect live selection in `tp`: records whether a non-empty selection exists
+        // (`hasSel`, `selText`), its visual anchor (`hasSelAnchor`, `selAnchorX`, `selAnchorY`),
+        // and whether `pt` lands directly inside it (`ptInSel`).
         auto inspectSelection = [&](IUIAutomationTextPattern* tp, POINT pt,
-                                    bool& hasSel, std::string& selText, bool& ptInSel) {
+                                    bool& hasSel, std::string& selText, bool& ptInSel,
+                                    bool& hasSelAnchor, double& selAnchorX, double& selAnchorY) {
             if (!tp) return;
             CComPtr<IUIAutomationTextRangeArray> sel;
             if (FAILED(tp->GetSelection(&sel)) || !sel) return;
@@ -1574,9 +1585,16 @@ public:
                 hasSel = true;
                 if (selText.empty() && !raw.empty()) selText = raw;
 
+                bool hadValidRect = false;
+                double ax = 0.0, ay = 0.0;
+                bool onRange = pointInRangeRects(r, pt, hadValidRect, &ax, &ay);
+                if (hadValidRect && (!hasSelAnchor || onRange)) {
+                    hasSelAnchor = true;
+                    selAnchorX = ax;
+                    selAnchorY = ay;
+                }
+
                 if (!ptInSel) {
-                    bool hadValidRect = false;
-                    bool onRange = pointInRangeRects(r, pt, hadValidRect);
                     if (!hadValidRect && !onRange) {
                         // Fallback for legacy controls that omit selection bounding rects:
                         // compare the character range at `pt` against the selection endpoints.
@@ -1658,10 +1676,12 @@ public:
         bool hasSel = selectionPending;
         std::string selText;
         bool ptInSel = false;
+        bool hasSelAnchor = false;
+        double selAnchorX = 0.0, selAnchorY = 0.0;
 
         // 1. Inspect the hovered text control first (works even while a Phevere pop-up has focus).
         if (textPattern) {
-            inspectSelection(textPattern, pt, hasSel, selText, ptInSel);
+            inspectSelection(textPattern, pt, hasSel, selText, ptInSel, hasSelAnchor, selAnchorX, selAnchorY);
         }
 
         // 2. If not found on the hovered control, check the active non-Phevere focused control
@@ -1685,7 +1705,7 @@ public:
                     VariantClear(&v);
                     if (focusedPid != selfPid && !isPasswordElement(focused)) {
                         CComPtr<IUIAutomationTextPattern> focusedTp = findTextPattern(focused);
-                        inspectSelection(focusedTp, pt, hasSel, selText, ptInSel);
+                        inspectSelection(focusedTp, pt, hasSel, selText, ptInSel, hasSelAnchor, selAnchorX, selAnchorY);
                     }
                 }
             }
@@ -1708,6 +1728,12 @@ public:
         if (hasSel) out.Set("hasSelection", Napi::Boolean::New(env, true));
         if (selectionPending) out.Set("selectionPending", Napi::Boolean::New(env, true));
         if (!selText.empty()) out.Set("selectionText", Napi::String::New(env, selText));
+        if (hasSelAnchor) {
+            Napi::Object anchor = Napi::Object::New(env);
+            anchor.Set("x", Napi::Number::New(env, selAnchorX));
+            anchor.Set("y", Napi::Number::New(env, selAnchorY));
+            out.Set("selectionAnchor", anchor);
+        }
         // Always emit explicit boolean pointInSelection so callers distinguish "live selection
         // exists elsewhere (pointInSelection === false)" from legacy mocks (undefined).
         out.Set("pointInSelection", Napi::Boolean::New(env, ptInSel));

@@ -203,6 +203,7 @@ const context = vm.createContext({
   lastTrueSelectionWinId: null,
   lastTrueSelectionTypingSeq: 0,
   triggerLookupSeq: 0,
+  pendingExternalBlank: null,
   lastTriggerHandledAt: 0,
   lastSelectedText: '',
   isLookupWorthy: (t) => !!String(t || '').trim(),
@@ -255,7 +256,7 @@ function declaration(name) {
 }
 vm.runInContext(transpile([
   'frontPopup', 'stripTargets', 'closingPopups', 'pinnedPopups', 'panelAnchors', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'focusWentToNewerPopup', 'applyPanelTarget', 'setLastSelectionEvent', 'hoverYieldsToSelection',
-  'resolveDynamicTrigger', 'activeTriggerFallback', 'openLookupFromTrigger', 'openStoredSelectionForTrigger', 'isCursorOverCollapsedStrip', 'findPhevereTextWindowAt',
+  'resolveDynamicTrigger', 'activeTriggerFallback', 'openLookupFromTrigger', 'openStoredSelectionForTrigger', 'isCursorOverCollapsedStrip', 'findPhevereTextWindowAt', 'findFocusedPhevereTextWindow',
   'onTriggerShortcutAfterSelection', 'askPageForHoverWord', 'askPageAt', 'askOwnWindowAt', 'createPopupWindow', 'wireContextCaptureHubOnce',
 ].map(declaration).join('\n') + '\nglobalThis.createPopupWindow = createPopupWindow;\nglobalThis.openStoredSelectionForTrigger = openStoredSelectionForTrigger;\nglobalThis.resolveDynamicTrigger = resolveDynamicTrigger;\nglobalThis.openLookupFromTrigger = openLookupFromTrigger;\nglobalThis.findPhevereTextWindowAt = findPhevereTextWindowAt;'), context);
 context.wireContextCaptureHubOnce();
@@ -936,6 +937,59 @@ function assertStripAt(win, word, message) {
     fallbackSelection: { text: 'old stale', x: 100, y: 100, timestamp: now, origin: 'selection', coordSpace: 'dip' },
   });
   assert.equal(rejected.kind, 'none', 'rejected >2000-char live selection must not replay unrelated older selection');
+
+  // Regression: blank-space trigger with live selectionAnchor pops up BESIDE THE SELECTION, not at blank-space cursor!
+  const blankAnchored = context.resolveDynamicTrigger({
+    cursor: { x: 1500, y: 900 },
+    word: '',
+    hasLiveSelection: true,
+    selectionText: 'anchored phrase',
+    selectionAnchor: { x: 260, y: 420, space: 'dip' },
+    pointInSelection: false,
+    selectionOrigin: 'selection',
+    fallbackSelection: null,
+  });
+  assert.equal(blankAnchored.kind, 'selection');
+  assert.equal(blankAnchored.x, 260, 'blank-space trigger anchors x beside the selection');
+  assert.equal(blankAnchored.y, 420, 'blank-space trigger anchors y beside the selection');
+  assert.equal(blankAnchored.anchorAtSelection, true);
+
+  // Regression: outskirt blank (outside focused Phevere window!) while text is selected inside Phevere
+  // asks the focused Phevere window with allowHover=false so its live DOM selection opens beside the selection!
+  const outskirtAsked = [];
+  const focusedMain = {
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    isFocusable: () => true,
+    isAlwaysOnTop: () => false,
+    getBounds: () => ({ x: 50, y: 50, width: 500, height: 400 }),
+    getContentBounds: () => ({ x: 50, y: 50, width: 500, height: 400 }),
+    webContents: {
+      id: 42,
+      getZoomFactor: () => 1,
+      send: (channel, payload) => outskirtAsked.push([channel, payload]),
+    },
+  };
+  FakeWindow.getFocusedWindow = () => focusedMain;
+  now += 2000;
+  cursor = { x: 1500, y: 900 }; // far outside focusedMain, over blank space!
+  context.onTriggerShortcutAfterSelection();
+  await flush();
+  assert.equal(outskirtAsked.length, 1, 'outskirt blank trigger asks the focused Phevere window for its live DOM selection');
+  assert.equal(outskirtAsked[0][0], 'hover-word-request');
+  assert.equal(outskirtAsked[0][1].allowHover, false, 'outskirt blank query only checks live selection (allowHover=false)');
+  // Whereas moving to an actual word (beta) OUTSIDE focusedMain still looks up beta, NOT focusedMain's selection!
+  outskirtAsked.length = 0;
+  cursor = center(betaWord);
+  context.onTriggerShortcutAfterSelection();
+  await flush();
+  assert.equal(outskirtAsked.length, 0, 'actual word outside focusedMain is looked up directly without asking focusedMain');
+  assert.equal(strips().length, 1);
+  strips()[0].finishLoad();
+  assert.equal(strips()[0].text, betaWord.text);
+  FakeWindow.getFocusedWindow = () => null;
+  for (const w of strips()) { w.close(); w.closed(); }
 
   // Regression: blank-space fallback must NOT drag heldPoint onto blank space.
   now += 2000;

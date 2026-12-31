@@ -607,6 +607,8 @@ struct WordResult {
   bool hasBounds = false;
   bool hasSelection = false;
   bool pointInSelection = false;
+  bool hasSelAnchor = false;
+  int selAnchorX = 0, selAnchorY = 0;
   int bx = 0, by = 0, bw = 0, bh = 0;
 };
 
@@ -673,6 +675,22 @@ static WordResult wordAtPoint(int x, int y) {
         if (!sample.empty()) {
           out.hasSelection = true;
           if (out.selectionText.empty()) out.selectionText = sample;
+          if (!out.hasSelAnchor) {
+            AtspiRect* selRect = atspi_text_get_range_extents(
+                text, sel->start_offset, sel->end_offset, ATSPI_COORD_TYPE_SCREEN, &err);
+            if (err) {
+              g_error_free(err);
+              err = nullptr;
+            }
+            if (selRect) {
+              if (selRect->width > 0 && selRect->height > 0) {
+                out.hasSelAnchor = true;
+                out.selAnchorX = selRect->x + selRect->width / 2;
+                out.selAnchorY = selRect->y + selRect->height;
+              }
+              g_free(selRect);
+            }
+          }
           if (offset >= sel->start_offset && offset < sel->end_offset) {
             bool onChar = true;
             AtspiRect* chRect = atspi_text_get_character_extents(text, offset, ATSPI_COORD_TYPE_SCREEN, &err);
@@ -928,6 +946,12 @@ class LinuxSelectionMonitorWrapper : public Napi::ObjectWrap<LinuxSelectionMonit
     if (r.hasSelection) out.Set("hasSelection", Napi::Boolean::New(env, true));
     out.Set("pointInSelection", Napi::Boolean::New(env, r.pointInSelection));
     if (!r.selectionText.empty()) out.Set("selectionText", Napi::String::New(env, r.selectionText));
+    if (r.hasSelAnchor) {
+      Napi::Object anchor = Napi::Object::New(env);
+      anchor.Set("x", Napi::Number::New(env, r.selAnchorX));
+      anchor.Set("y", Napi::Number::New(env, r.selAnchorY));
+      out.Set("selectionAnchor", anchor);
+    }
     if (r.hasBounds) {
       Napi::Object b = Napi::Object::New(env);
       b.Set("x", Napi::Number::New(env, r.bx));

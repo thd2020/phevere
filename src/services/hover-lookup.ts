@@ -88,6 +88,7 @@ export interface PointProbeResult {
   /** True only when the native OS control itself reported a live selection (false for non-UIA held-point fallback). */
   liveSelection: boolean;
   selectionText: string;
+  selectionAnchor?: { x: number; y: number; space: 'dip' | 'physical' };
   pointInSelection: boolean;
   selectionPending: boolean;
 }
@@ -346,6 +347,7 @@ export class HoverLookupService {
     let hasSelection = false;
     let liveSelection = false;
     let selectionText = '';
+    let selectionAnchor: { x: number; y: number; space: 'dip' | 'physical' } | undefined;
     let pointInSelection = false;
     let selectionPending = false;
 
@@ -370,6 +372,19 @@ export class HoverLookupService {
         liveSelection = !!hit?.hasSelection && !hit?.selectionPending;
         selectionPending = !!hit?.selectionPending;
         selectionText = typeof hit?.selectionText === 'string' ? hit.selectionText.trim() : '';
+        if (
+          hit?.selectionAnchor &&
+          typeof hit.selectionAnchor.x === 'number' &&
+          typeof hit.selectionAnchor.y === 'number' &&
+          Number.isFinite(hit.selectionAnchor.x) &&
+          Number.isFinite(hit.selectionAnchor.y)
+        ) {
+          selectionAnchor = {
+            x: hit.selectionAnchor.x,
+            y: hit.selectionAnchor.y,
+            space: process.platform === 'win32' ? 'physical' : 'dip',
+          };
+        }
         pointInSelection =
           !!hit?.pointInSelection ||
           (!!hit?.hasSelection && hit?.pointInSelection === undefined && !hit?.text && !selectionPending);
@@ -382,6 +397,7 @@ export class HoverLookupService {
             hasSelection: true,
             liveSelection: true,
             selectionText,
+            ...(selectionAnchor ? { selectionAnchor } : {}),
             pointInSelection: true,
             selectionPending,
           };
@@ -449,6 +465,7 @@ export class HoverLookupService {
       hasSelection,
       liveSelection,
       selectionText,
+      ...(selectionAnchor ? { selectionAnchor } : {}),
       pointInSelection,
       selectionPending,
     };

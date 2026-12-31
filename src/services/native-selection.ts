@@ -50,6 +50,8 @@ export interface WordAtPoint {
   selectionPending?: boolean;
   /** Selected text reported by the live control (capped to lookup limits). */
   selectionText?: string;
+  /** Visual anchor (center-bottom of the selection box) in native screen coords when known. */
+  selectionAnchor?: { x: number; y: number };
 }
 
 export interface NativeSelectionService {
@@ -203,6 +205,13 @@ class AddonBackedNativeSelectionService implements NativeSelectionService {
       ...(result?.selectionPending ? { selectionPending: true } : {}),
       ...(typeof result?.selectionText === 'string' && result.selectionText.trim()
         ? { selectionText: result.selectionText.trim() }
+        : {}),
+      ...(result?.selectionAnchor &&
+      typeof result.selectionAnchor.x === 'number' &&
+      typeof result.selectionAnchor.y === 'number' &&
+      Number.isFinite(result.selectionAnchor.x) &&
+      Number.isFinite(result.selectionAnchor.y)
+        ? { selectionAnchor: { x: result.selectionAnchor.x, y: result.selectionAnchor.y } }
         : {}),
     });
     try {

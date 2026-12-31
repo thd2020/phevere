@@ -18,6 +18,7 @@ export function installInPageHover(): void {
           ...(meta?.hasSelection ? { hasSelection: true } : {}),
           ...(meta?.selectionText ? { selectionText: meta.selectionText } : {}),
           ...(meta?.pointInSelection ? { pointInSelection: true } : {}),
+          ...(meta?.selectionAnchor ? { selectionAnchor: meta.selectionAnchor } : {}),
           ...(typeof meta?.seq === 'number' ? { seq: meta.seq } : {}),
         }),
       (answer) => {

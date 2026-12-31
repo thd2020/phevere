@@ -76,6 +76,7 @@ const context = vm.createContext({
   lastTrueSelectionTypingSeq: 0,
   readNativeTypingSeq: () => 0,
   triggerLookupSeq: 0,
+  pendingExternalBlank: null,
   lastTriggerHandledAt: 0,
   lastSelectedText: 'repeat', lastPopupAt: 0, lastPopupText: '', popupWindows: [], inFlightPopup: null,
   mainWindow: null, settingsWindow: null, ocrOverlayWindows: new Map(), externalWindows: [],
@@ -104,7 +105,7 @@ const context = vm.createContext({
 });
 vm.runInContext(ts.transpileModule([
   placementDeclaration('raiseFloatingWindowOnInteract'),
-  ...['trackPopupFocus', 'frontPopup', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'applyPanelTarget', 'createPopupWindow', 'openStoredSelectionForTrigger', 'findPhevereTextWindowAt', 'isCursorOverCollapsedStrip', 'askPageAt', 'onTriggerShortcutAfterSelection'].map(declaration),
+  ...['trackPopupFocus', 'frontPopup', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'applyPanelTarget', 'createPopupWindow', 'openStoredSelectionForTrigger', 'findPhevereTextWindowAt', 'findFocusedPhevereTextWindow', 'isCursorOverCollapsedStrip', 'askPageAt', 'onTriggerShortcutAfterSelection'].map(declaration),
 ].join('\n'), {}).outputText, context);
 const tick = () => new Promise((resolve) => setTimeout(resolve, 80));
 async function loaded(window) {

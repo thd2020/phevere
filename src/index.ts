@@ -408,6 +408,13 @@ let lastTrueSelectionWinId: number | null = null;
 let lastTrueSelectionTypingSeq = 0;
 /** Monotonic sequence for trigger shortcut lookups; drops stale async replies so two pop-ups never open. */
 let triggerLookupSeq = 0;
+/** External blank-space selection found by probeAtPoint before checking a focused Phevere page (keyed by seq). */
+let pendingExternalBlank: {
+  seq: number;
+  hasLiveSelection: boolean;
+  selectionText: string;
+  selectionAnchor?: { x: number; y: number; space: ScreenCoordSpace };
+} | null = null;
 /** Timestamp of the last trigger-initiated lookup; prevents a concurrent selection debounce from double-opening. */
 let lastTriggerHandledAt = 0;
 
@@ -689,17 +696,21 @@ type DynamicTriggerDecision =
       y: number;
       space: ScreenCoordSpace;
       origin: 'selection' | 'manual';
-      /** True when resolved via blank-space or stored fallback (do not move `heldPoint` onto blank space). */
+      /** True when resolved via blank-space or stored fallback. */
       fromFallback?: boolean;
+      /** True when `(x, y)` sits on the actual selection (safe to hold there, never blank space). */
+      anchorAtSelection?: boolean;
     }
   | { kind: 'word'; text: string; x: number; y: number; space: 'dip' }
   | { kind: 'none' };
 
 /**
  * Universal spatial trigger rule across external apps and Phevere's own windows:
- *   1. Cursor directly on the active selection → whole selection wins.
- *   2. Cursor away on another actual word → hovered word wins.
- *   3. Cursor on blank/white space → fall back to the active selection.
+ *   1. Cursor directly on the active selection → whole selection wins (anchored at cursor).
+ *   2. Cursor away on another actual word → hovered word wins (anchored at cursor).
+ *   3. Cursor on blank/white space → fall back to the active selection, anchored beside the
+ *      selection itself (`selectionAnchor`, or the stored selection's own position) rather than
+ *      at the blank-space cursor.
  * If a live selection exists right now but was rejected (>2000 chars or punctuation-only),
  * do not replay an unrelated older stored selection.
  */
@@ -708,6 +719,7 @@ function resolveDynamicTrigger(input: {
   word?: string;
   hasLiveSelection?: boolean;
   selectionText?: string;
+  selectionAnchor?: { x: number; y: number; space: ScreenCoordSpace } | null;
   pointInSelection?: boolean;
   selectionOrigin: 'selection' | 'manual';
   fallbackSelection?: ContextEvent | null;
@@ -728,6 +740,7 @@ function resolveDynamicTrigger(input: {
         space: 'dip',
         origin: input.selectionOrigin,
         fromFallback: false,
+        anchorAtSelection: true,
       };
     }
     if (liveRejected) return { kind: 'none' };
@@ -740,6 +753,7 @@ function resolveDynamicTrigger(input: {
         space: eventCoordSpace(fb),
         origin: fb.origin === 'manual' ? 'manual' : 'selection',
         fromFallback: true,
+        anchorAtSelection: true,
       };
     }
   }
@@ -749,6 +763,37 @@ function resolveDynamicTrigger(input: {
   }
 
   if (liveSel) {
+    // Blank-space trigger: pop up beside the selection itself whenever its bounds or stored anchor are known.
+    const liveAnchor =
+      input.selectionAnchor &&
+      Number.isFinite(input.selectionAnchor.x) &&
+      Number.isFinite(input.selectionAnchor.y)
+        ? input.selectionAnchor
+        : null;
+    if (liveAnchor) {
+      return {
+        kind: 'selection',
+        text: liveSel,
+        x: liveAnchor.x,
+        y: liveAnchor.y,
+        space: liveAnchor.space,
+        origin: input.selectionOrigin,
+        fromFallback: true,
+        anchorAtSelection: true,
+      };
+    }
+    if (fb && fb.text.trim() === liveSel) {
+      return {
+        kind: 'selection',
+        text: liveSel,
+        x: fb.x,
+        y: fb.y,
+        space: eventCoordSpace(fb),
+        origin: input.selectionOrigin,
+        fromFallback: true,
+        anchorAtSelection: true,
+      };
+    }
     return {
       kind: 'selection',
       text: liveSel,
@@ -757,6 +802,7 @@ function resolveDynamicTrigger(input: {
       space: 'dip',
       origin: input.selectionOrigin,
       fromFallback: true,
+      anchorAtSelection: false,
     };
   }
   if (liveRejected) return { kind: 'none' };
@@ -769,6 +815,7 @@ function resolveDynamicTrigger(input: {
       space: eventCoordSpace(fb),
       origin: fb.origin === 'manual' ? 'manual' : 'selection',
       fromFallback: true,
+      anchorAtSelection: true,
     };
   }
   return { kind: 'none' };
@@ -779,6 +826,10 @@ function activeTriggerFallback(hover: HoverLookupService | null, now: number, dr
     lastTrueSelection = null;
     lastTrueSelectionWinId = null;
     hover?.clearSelectionHold();
+  }
+  if (!hover && lastTrueSelection && readNativeTypingSeq() !== lastTrueSelectionTypingSeq) {
+    lastTrueSelection = null;
+    lastTrueSelectionWinId = null;
   }
   if (
     lastTrueSelection &&
@@ -822,9 +873,8 @@ function openLookupFromTrigger(decision: DynamicTriggerDecision, senderWinId?: n
           ? (typeof senderWinId === 'number' ? senderWinId : lastTrueSelectionWinId)
           : null;
       lastTrueSelectionTypingSeq = readNativeTypingSeq();
-      // Only pin heldPoint to the cursor when the cursor was directly on the selection;
-      // blank-space triggers must never drag heldPoint onto empty space and block nearby OCR.
-      if (decision.fromFallback !== true) {
+      // Only pin heldPoint when the anchor sits on the actual selection (never blank space).
+      if (decision.anchorAtSelection === true) {
         const pt =
           decision.space === 'physical'
             ? physicalToDip(decision.x, decision.y)
@@ -943,6 +993,32 @@ function findPhevereTextWindowAt(
   return null;
 }
 
+/**
+ * Find the focused Phevere text window (or the owning Phevere window behind a focused 36px strip)
+ * so pressing Alt+C on blank space outside the window still looks up its live DOM selection.
+ */
+function findFocusedPhevereTextWindow(): BrowserWindow | null {
+  const isTextWindow = (w: BrowserWindow | null | undefined): boolean => {
+    if (!w || w.isDestroyed() || isOcrOverlayWindow(w)) return false;
+    if (typeof w.isVisible === 'function' && !w.isVisible()) return false;
+    if (typeof w.isMinimized === 'function' && w.isMinimized()) return false;
+    if (typeof w.isFocusable === 'function' && !w.isFocusable()) return false;
+    const b = typeof w.getBounds === 'function' ? w.getBounds() : w.getContentBounds?.();
+    if (popupWindows.includes(w) && b && b.height <= 64) return false;
+    return true;
+  };
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && isTextWindow(focused)) return focused;
+  // When a collapsed 36px strip took focus after an in-app selection, keep checking that
+  // owning Phevere window on subsequent outskirt-blank triggers (never hijack external holds).
+  if (focused && popupWindows.includes(focused) && typeof lastTrueSelectionWinId === 'number') {
+    const all = typeof BrowserWindow.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : [];
+    const owner = all.find((w) => !w.isDestroyed() && w.webContents?.id === lastTrueSelectionWinId);
+    if (owner && isTextWindow(owner)) return owner;
+  }
+  return null;
+}
+
 function onTriggerShortcutAfterSelection(): void {
   if (monitorSettings.mode !== 'shortcut') {
     return;
@@ -953,6 +1029,7 @@ function onTriggerShortcutAfterSelection(): void {
   if (hover?.isPointerDown?.()) return;
 
   const seq = ++triggerLookupSeq;
+  pendingExternalBlank = null;
   const cursor =
     hover && typeof hover.getCursorPoint === 'function'
       ? hover.getCursorPoint()
@@ -969,9 +1046,11 @@ function onTriggerShortcutAfterSelection(): void {
   }
 
   if (isCursorOverCollapsedStrip(cursor)) {
-    const fb = hover
-      ? activeTriggerFallback(hover, now)
-      : lastTrueSelection || lastSelectionEvent;
+    const fb =
+      activeTriggerFallback(hover, now) ||
+      (!hover && lastSelectionEvent && lastSelectionEvent.origin !== 'selection' && lastSelectionEvent.origin !== 'manual'
+        ? lastSelectionEvent
+        : null);
     if (fb && fb.origin !== 'search' && now - fb.timestamp <= TRIGGER_AFTER_SELECTION_MAX_MS) {
       openLookupFromTrigger({
         kind: 'selection',
@@ -981,6 +1060,7 @@ function onTriggerShortcutAfterSelection(): void {
         space: eventCoordSpace(fb),
         origin: fb.origin === 'manual' ? 'manual' : 'selection',
         fromFallback: true,
+        anchorAtSelection: true,
       });
     }
     return;
@@ -992,9 +1072,14 @@ function onTriggerShortcutAfterSelection(): void {
     return;
   }
 
-  // Hover disabled: invalidate stale selection if the user typed since capturing it,
-  // then open the stored selection directly.
+  // Hover disabled: if a Phevere text window is focused while the cursor rests on outskirt
+  // blank space, still ask it for its live DOM selection before falling back to stored state.
   if (!hover) {
+    const focusedOwn = findFocusedPhevereTextWindow();
+    if (focusedOwn) {
+      askPageAt(focusedOwn, cursor, false, seq);
+      return;
+    }
     if (lastTrueSelection && readNativeTypingSeq() !== lastTrueSelectionTypingSeq) {
       lastTrueSelection = null;
       lastTrueSelectionWinId = null;
@@ -1028,6 +1113,7 @@ function onTriggerShortcutAfterSelection(): void {
             space: eventCoordSpace(fb),
             origin: fb.origin === 'manual' ? 'manual' : 'selection',
             fromFallback: true,
+            anchorAtSelection: true,
           });
         }
         return;
@@ -1037,6 +1123,24 @@ function onTriggerShortcutAfterSelection(): void {
       // or a hovered word yet, do not replay a stale previous selection.
       if (res.selectionPending && !res.selectionText && !res.word) {
         return;
+      }
+
+      // Outskirt blank space while a Phevere text window is focused: ask that Phevere window
+      // for its live DOM selection (and anchor beside it) before falling back to any external blank selection.
+      if (!res.word && !res.pointInSelection && !res.selectionPending) {
+        const focusedOwn = findFocusedPhevereTextWindow();
+        if (focusedOwn) {
+          if (res.liveSelection || res.selectionText) {
+            pendingExternalBlank = {
+              seq,
+              hasLiveSelection: res.liveSelection,
+              selectionText: res.selectionText,
+              ...(res.selectionAnchor ? { selectionAnchor: res.selectionAnchor } : {}),
+            };
+          }
+          askPageAt(focusedOwn, cursor, false, seq);
+          return;
+        }
       }
 
       const fallback = res.selectionPending ? null : activeTriggerFallback(hover, Date.now());
@@ -1055,6 +1159,7 @@ function onTriggerShortcutAfterSelection(): void {
         word: res.word,
         hasLiveSelection: res.liveSelection,
         selectionText: liveSelText,
+        selectionAnchor: res.selectionAnchor,
         pointInSelection: res.pointInSelection,
         selectionOrigin: 'selection',
         fallbackSelection: fallback,
@@ -4178,6 +4283,7 @@ ipcMain.on(
       hasSelection?: boolean;
       selectionText?: string;
       pointInSelection?: boolean;
+      selectionAnchor?: { x?: number; y?: number };
       seq?: number;
     },
   ) => {
@@ -4188,16 +4294,63 @@ ipcMain.on(
 
     if (payload?.requested === true) {
       if (typeof payload.seq === 'number' && payload.seq !== triggerLookupSeq) return;
+      const extBlank =
+        pendingExternalBlank && pendingExternalBlank.seq === triggerLookupSeq
+          ? pendingExternalBlank
+          : null;
+      pendingExternalBlank = null;
+
       const liveSel = String(payload.selectionText || '').trim();
       const hasLiveSel = payload.hasSelection === true || !!liveSel;
+
+      // Convert viewport CSS selection anchor inside this Phevere window into screen DIP coordinates.
+      let selectionAnchor: { x: number; y: number; space: ScreenCoordSpace } | null = null;
+      if (
+        payload.selectionAnchor &&
+        typeof payload.selectionAnchor.x === 'number' &&
+        typeof payload.selectionAnchor.y === 'number' &&
+        Number.isFinite(payload.selectionAnchor.x) &&
+        Number.isFinite(payload.selectionAnchor.y)
+      ) {
+        const senderWin = BrowserWindow.fromWebContents(event.sender);
+        if (senderWin && !senderWin.isDestroyed()) {
+          const c = senderWin.getContentBounds();
+          const zoom = senderWin.webContents.getZoomFactor() || 1;
+          selectionAnchor = {
+            x: Math.round(c.x + payload.selectionAnchor.x * zoom),
+            y: Math.round(c.y + payload.selectionAnchor.y * zoom),
+            space: 'dip',
+          };
+        }
+      }
+
+      const fallback = activeTriggerFallback(hoverLookup, Date.now(), hasLiveSel ? undefined : event.sender.id);
+      if (!hasLiveSel && !word && extBlank) {
+        // Outskirt blank probe checked a focused Phevere page that had no selection of its own;
+        // restore the external blank-space selection if one was present.
+        const decision = resolveDynamicTrigger({
+          cursor,
+          word: '',
+          hasLiveSelection: extBlank.hasLiveSelection,
+          selectionText: extBlank.selectionText,
+          selectionAnchor: extBlank.selectionAnchor,
+          pointInSelection: false,
+          selectionOrigin: 'selection',
+          fallbackSelection: fallback,
+        });
+        openLookupFromTrigger(decision);
+        return;
+      }
+
       const decision = resolveDynamicTrigger({
         cursor,
         word: hoverLookup?.isRunning() ? word : '',
         hasLiveSelection: hasLiveSel,
         selectionText: liveSel,
+        selectionAnchor,
         pointInSelection: payload.pointInSelection === true,
         selectionOrigin: 'manual',
-        fallbackSelection: activeTriggerFallback(hoverLookup, Date.now(), hasLiveSel ? undefined : event.sender.id),
+        fallbackSelection: fallback,
       });
       openLookupFromTrigger(decision, liveSel ? event.sender.id : undefined);
       return;
