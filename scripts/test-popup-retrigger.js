@@ -71,8 +71,17 @@ const context = vm.createContext({
   monitorSettings: { mode: 'shortcut' },
   TRIGGER_AFTER_SELECTION_MAX_MS: 60000,
   lastSelectionEvent: { text: 'repeat', x: 100, y: 100, timestamp: now, coordSpace: 'dip' },
-  activeExternalSelection: null,
+  lastTrueSelection: null,
+  lastTrueSelectionWinId: null,
+  lastTrueSelectionTypingSeq: 0,
+  readNativeTypingSeq: () => 0,
+  triggerLookupSeq: 0,
+  lastTriggerHandledAt: 0,
   lastSelectedText: 'repeat', lastPopupAt: 0, lastPopupText: '', popupWindows: [], inFlightPopup: null,
+  mainWindow: null, settingsWindow: null, ocrOverlayWindows: new Map(), externalWindows: [],
+  hasOpenOcrOverlay: () => false,
+  isOcrOverlayWindow: () => false,
+  screen: { getCursorScreenPoint: () => ({ x: 100, y: 100 }) },
   placePopupNearPoint: (x, y) => ({ x: x - 4000, y, displayId: 1 }),
   setWindowBounds: (window, rect) => window.setBounds(rect, false),
   stripTargets: new WeakMap(), closingPopups: new WeakSet(), pinnedPopups: new WeakSet(), hoverLookup: null,
@@ -95,7 +104,7 @@ const context = vm.createContext({
 });
 vm.runInContext(ts.transpileModule([
   placementDeclaration('raiseFloatingWindowOnInteract'),
-  ...['trackPopupFocus', 'frontPopup', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'applyPanelTarget', 'createPopupWindow', 'openStoredSelectionForTrigger', 'onTriggerShortcutAfterSelection'].map(declaration),
+  ...['trackPopupFocus', 'frontPopup', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'applyPanelTarget', 'createPopupWindow', 'openStoredSelectionForTrigger', 'findPhevereTextWindowAt', 'isCursorOverCollapsedStrip', 'askPageAt', 'onTriggerShortcutAfterSelection'].map(declaration),
 ].join('\n'), {}).outputText, context);
 const tick = () => new Promise((resolve) => setTimeout(resolve, 80));
 async function loaded(window) {

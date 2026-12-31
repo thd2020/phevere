@@ -40,13 +40,15 @@ export interface WordAtPoint {
   x: number;
   y: number;
   bounds?: { x: number; y: number; width: number; height: number };
-  /** The point is over one of Phevere's own windows (Windows only); nothing there to look up. */
+  /** The point is over one of Phevere's own windows; nothing there to look up via UIA/AX. */
   own?: boolean;
-  /** The pointer is on an active text selection (or a selection gesture is still settling). */
+  /** The active or hovered text control has a non-empty selection (or a selection gesture is settling). */
   hasSelection?: boolean;
+  /** True when the queried point lies directly inside an active selection range. */
+  pointInSelection?: boolean;
   /** True while a brand-new drag/double-click selection is still settling (do not fall back to a stale selection). */
   selectionPending?: boolean;
-  /** Selected text under the pointer when `hasSelection` matched a live selection range. */
+  /** Selected text reported by the live control (capped to lookup limits). */
   selectionText?: string;
 }
 
@@ -58,6 +60,8 @@ export interface NativeSelectionService {
   getStatus(): { isRunning: boolean; platform: string; method: string };
   /** Optional: word under cursor for hover lookup (Linux answers async from a helper process). */
   getWordAtPoint?(x: number, y: number): WordAtPoint | Promise<WordAtPoint>;
+  /** Optional: monotonic counter incremented on typing/editing keys (invalidates stale hovers & holds). */
+  getTypingSeq?(): number;
   /** macOS TCC; other platforms true. */
   isAccessibilityTrusted?(prompt?: boolean): boolean;
   /** macOS: AX prompt so this binary appears in the Accessibility list. */
@@ -195,6 +199,7 @@ class AddonBackedNativeSelectionService implements NativeSelectionService {
       ...(result?.bounds && typeof result.bounds.width === 'number' ? { bounds: result.bounds } : {}),
       ...(result?.own ? { own: true } : {}),
       ...(result?.hasSelection ? { hasSelection: true } : {}),
+      ...(typeof result?.pointInSelection === 'boolean' ? { pointInSelection: result.pointInSelection } : {}),
       ...(result?.selectionPending ? { selectionPending: true } : {}),
       ...(typeof result?.selectionText === 'string' && result.selectionText.trim()
         ? { selectionText: result.selectionText.trim() }
@@ -212,6 +217,16 @@ class AddonBackedNativeSelectionService implements NativeSelectionService {
     } catch (error) {
       console.warn('[NATIVE-SERVICE] getWordAtPoint failed', error);
       return { text: '', x, y };
+    }
+  }
+
+  getTypingSeq(): number {
+    if (!this.nativeAddon || typeof this.nativeAddon.getTypingSeq !== 'function') return 0;
+    try {
+      const n = this.nativeAddon.getTypingSeq();
+      return typeof n === 'number' && Number.isFinite(n) ? n : 0;
+    } catch {
+      return 0;
     }
   }
 

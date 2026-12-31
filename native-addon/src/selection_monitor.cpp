@@ -90,6 +90,15 @@ private:
     HHOOK hMouseHook = nullptr;
     HHOOK hKeyboardHook = nullptr;
     static POINT mouseDownPt;
+    static std::atomic<bool> mouseDownOwnProcess;
+    std::mutex drag_mutex;
+    RECT pending_drag_rect = { 0, 0, 0, 0 };
+    HWND pending_drag_hwnd = nullptr;
+    long long pending_drag_ms = 0;
+    RECT captured_drag_rect = { 0, 0, 0, 0 };
+    HWND captured_drag_hwnd = nullptr;
+    std::string captured_drag_text;
+    long long captured_drag_ms = 0;
     // Last time UIA returned non-empty selected text (or a Phevere-owned HWND).
     // Empty TextSelectionChanged must not stamp this, or Chromium webviews
     // (Cursor agent chat) abort the drag Ctrl+C fallback.
@@ -106,6 +115,7 @@ private:
     static constexpr long long TYPING_QUIET_MS = 700;
     static std::atomic<long long> lastSelectGestureMs;
     static std::atomic<long long> lastTypingMs;
+    static std::atomic<uint64_t> typingSeq;
     static std::atomic<bool> leftButtonDown;
     static bool inputGateDisabled;
 
@@ -206,14 +216,61 @@ public:
             std::lock_guard<std::mutex> lock(debounce_mutex);
             pending_selection.clear();
         }
+        {
+            std::lock_guard<std::mutex> lock(drag_mutex);
+            pending_drag_ms = 0;
+            pending_drag_hwnd = nullptr;
+            captured_drag_ms = 0;
+            captured_drag_hwnd = nullptr;
+            captured_drag_text.clear();
+        }
         
         if (debugEnabled) std::cout << "[UIA] Selection monitoring stopped" << std::endl;
+    }
+
+    /** Cancel any in-flight capture / debounced selection and clear non-UIA drag state. */
+    void cancelPendingCaptureAndDrag() {
+        capture_gen.fetch_add(1);
+        {
+            std::lock_guard<std::mutex> lock(capture_mutex);
+            capture_pending = false;
+        }
+        capture_ready.notify_one();
+        {
+            std::lock_guard<std::mutex> lock(debounce_mutex);
+            pending_selection.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(drag_mutex);
+            pending_drag_ms = 0;
+            pending_drag_hwnd = nullptr;
+            captured_drag_ms = 0;
+            captured_drag_hwnd = nullptr;
+            captured_drag_text.clear();
+        }
     }
 
     bool is_selection_pending() {
         if (capture_in_flight.load()) return true;
         std::lock_guard<std::mutex> lock(debounce_mutex);
         return !pending_selection.empty();
+    }
+
+    bool match_captured_drag(POINT pt, HWND ptRootHwnd, std::string& outText) {
+        std::lock_guard<std::mutex> lock(drag_mutex);
+        if (captured_drag_ms == 0 || captured_drag_text.empty()) return false;
+        if (captured_drag_hwnd && ptRootHwnd && captured_drag_hwnd != ptRootHwnd) return false;
+        if (nowMs() - captured_drag_ms > 60000) return false;
+        if (pt.x >= captured_drag_rect.left && pt.x <= captured_drag_rect.right &&
+            pt.y >= captured_drag_rect.top && pt.y <= captured_drag_rect.bottom) {
+            outText = captured_drag_text;
+            return true;
+        }
+        return false;
+    }
+
+    static uint64_t get_typing_seq() {
+        return typingSeq.load();
     }
 
     std::string get_current_selection() {
@@ -293,12 +350,14 @@ bool UIAutomationSelectionMonitor::inputGateDisabled = false;
 // Define static variables
 UIAutomationSelectionMonitor* UIAutomationSelectionMonitor::instance = nullptr;
 POINT UIAutomationSelectionMonitor::mouseDownPt = {0, 0};
+std::atomic<bool> UIAutomationSelectionMonitor::mouseDownOwnProcess{false};
 std::atomic<long long> UIAutomationSelectionMonitor::lastUiaEventTime{0};
 POINT UIAutomationSelectionMonitor::lastClickPt = {0, 0};
 std::chrono::steady_clock::time_point UIAutomationSelectionMonitor::lastClickTime = std::chrono::steady_clock::now();
 std::atomic<uint64_t> UIAutomationSelectionMonitor::capture_gen{0};
 std::atomic<long long> UIAutomationSelectionMonitor::lastSelectGestureMs{0};
 std::atomic<long long> UIAutomationSelectionMonitor::lastTypingMs{0};
+std::atomic<uint64_t> UIAutomationSelectionMonitor::typingSeq{0};
 std::atomic<bool> UIAutomationSelectionMonitor::leftButtonDown{false};
 
 long long UIAutomationSelectionMonitor::nowMs() {
@@ -443,12 +502,14 @@ void UIAutomationSelectionMonitor::handleSelectionChanged(IUIAutomationElement* 
     if (!sender) return;
 
     const bool ownProcess = isFromCurrentProcess(sender);
+    if (ownProcess) {
+        // Phevere's own windows handle selections directly in DOM; never leak them as
+        // external UIA selection events or arm Ctrl+C fallback over our own windows.
+        lastUiaEventTime.store(nowMs());
+        return;
+    }
 
     if (!isUserSelectionGesture()) {
-        if (ownProcess) {
-            // Do not leave Ctrl+C armed while selecting in Phevere.
-            lastUiaEventTime.store(nowMs());
-        }
         return;
     }
 
@@ -467,15 +528,22 @@ void UIAutomationSelectionMonitor::handleSelectionChanged(IUIAutomationElement* 
         // stamping those used to abort the drag Ctrl+C fallback within 150ms.
         lastUiaEventTime.store(nowMs());
         updatePendingSelection(selectedText, selX, selY);
-    } else if (ownProcess) {
-        lastUiaEventTime.store(nowMs());
-        if (debugEnabled) std::cout << "[UIA] Own-process selection empty; skip Ctrl+C" << std::endl;
     } else if (debugEnabled) {
         std::cout << "[UIA] Empty TextPattern; leaving Ctrl+C fallback available" << std::endl;
     }
 }
 
 void UIAutomationSelectionMonitor::updatePendingSelection(const std::string& newSelection, int x, int y) {
+    {
+        std::lock_guard<std::mutex> lock(drag_mutex);
+        const long long now = nowMs();
+        if (pending_drag_ms != 0 && now - pending_drag_ms <= USER_GESTURE_WINDOW_MS) {
+            captured_drag_rect = pending_drag_rect;
+            captured_drag_hwnd = pending_drag_hwnd;
+            captured_drag_text = newSelection;
+            captured_drag_ms = now;
+        }
+    }
     std::lock_guard<std::mutex> lock(debounce_mutex);
     if (!running.load()) return;
     // After a word has already been emitted, a distinct correction should not wait
@@ -857,6 +925,11 @@ void UIAutomationSelectionMonitor::runCaptureChain(int x, int y, uint64_t gen) {
     DWORD pid = 0;
     if (hwnd) GetWindowThreadProcessId(hwnd, &pid);
     const bool ownProcess = pid == GetCurrentProcessId();
+    if (ownProcess) {
+        // Phevere's own windows handle selections directly in DOM; never poke UIA or leak
+        // in-app selections onto the external selection channel.
+        return;
+    }
     bool terminal = isTerminalWindow(hwnd);
 
     const HRESULT ci = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -881,7 +954,9 @@ void UIAutomationSelectionMonitor::runCaptureChain(int x, int y, uint64_t gen) {
         } else {
             CComPtr<IUIAutomationElement> focused;
             uia->GetFocusedElement(&focused);
-            if (focused && isPasswordChain(focused, uia)) {
+            if (focused && isFromCurrentProcess(focused)) {
+                if (debugEnabled) std::cout << "[UIA] chain skip: focused element is own process" << std::endl;
+            } else if (focused && isPasswordChain(focused, uia)) {
                 if (debugEnabled) std::cout << "[UIA] chain skip: password field" << std::endl;
             } else {
                 // 1. TextPattern (AXSelectedText analog)
@@ -1105,9 +1180,18 @@ LRESULT CALLBACK UIAutomationSelectionMonitor::LowLevelMouseProc(int nCode, WPAR
         if (wParam == WM_LBUTTONDOWN) {
             mouseDownPt = pMouseStruct->pt;
             leftButtonDown.store(true);
+            HWND downHwnd = WindowFromPoint(pMouseStruct->pt);
+            DWORD downPid = 0;
+            if (downHwnd) GetWindowThreadProcessId(downHwnd, &downPid);
+            const bool ownDown = (downPid == GetCurrentProcessId());
+            mouseDownOwnProcess.store(ownDown);
+            if (!ownDown) {
+                instance->cancelPendingCaptureAndDrag();
+            }
         } 
         else if (wParam == WM_LBUTTONUP) {
             leftButtonDown.store(false);
+            const bool startedInOwn = mouseDownOwnProcess.exchange(false);
 
             int dx = std::abs(pMouseStruct->pt.x - mouseDownPt.x);
             int dy = std::abs(pMouseStruct->pt.y - mouseDownPt.y);
@@ -1123,12 +1207,31 @@ LRESULT CALLBACK UIAutomationSelectionMonitor::LowLevelMouseProc(int nCode, WPAR
             lastClickPt = pMouseStruct->pt;
 
             if (dx > 15 || dy > 15 || isDoubleClick) {
+                HWND upHwnd = WindowFromPoint(pMouseStruct->pt);
+                DWORD upPid = 0;
+                if (upHwnd) GetWindowThreadProcessId(upHwnd, &upPid);
+                if (startedInOwn || upPid == GetCurrentProcessId()) {
+                    return CallNextHookEx(nullptr, nCode, wParam, lParam);
+                }
+
                 // A drag or multi-click is the only mouse gesture that selects text.
                 // A plain click just moves the caret and must not arm the monitor.
-                lastSelectGestureMs.store(nowMs());
+                const long long gestureNow = nowMs();
+                lastSelectGestureMs.store(gestureNow);
 
                 int dropX = pMouseStruct->pt.x;
                 int dropY = pMouseStruct->pt.y;
+                HWND rootHwnd = upHwnd ? GetAncestor(upHwnd, GA_ROOT) : nullptr;
+                {
+                    std::lock_guard<std::mutex> lock(instance->drag_mutex);
+                    const int pad = isDoubleClick ? 18 : 8;
+                    instance->pending_drag_rect.left = (mouseDownPt.x < dropX ? mouseDownPt.x : dropX) - pad;
+                    instance->pending_drag_rect.right = (mouseDownPt.x > dropX ? mouseDownPt.x : dropX) + pad;
+                    instance->pending_drag_rect.top = (mouseDownPt.y < dropY ? mouseDownPt.y : dropY) - pad;
+                    instance->pending_drag_rect.bottom = (mouseDownPt.y > dropY ? mouseDownPt.y : dropY) + pad;
+                    instance->pending_drag_hwnd = rootHwnd;
+                    instance->pending_drag_ms = gestureNow;
+                }
                 const uint64_t gen = capture_gen.fetch_add(1) + 1;
 
                 {
@@ -1184,6 +1287,11 @@ LRESULT CALLBACK UIAutomationSelectionMonitor::LowLevelKeyboardProc(int nCode, W
 
         const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         const bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool altDown =
+            (wParam == WM_SYSKEYDOWN) ||
+            ((pKey->flags & LLKHF_ALTDOWN) != 0) ||
+            ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+        const bool winDown = ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0;
 
         const bool isNavKey =
             vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN ||
@@ -1195,10 +1303,25 @@ LRESULT CALLBACK UIAutomationSelectionMonitor::LowLevelKeyboardProc(int nCode, W
             vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU ||
             vk == VK_LWIN || vk == VK_RWIN || vk == VK_CAPITAL;
 
-        if ((shiftDown && isNavKey) || (ctrlDown && vk == 'A')) {
+        // Exclude function/media/dismiss keys (Esc closes Phevere pop-ups without editing text).
+        const bool isNonEditingSpecial =
+            (vk >= VK_F1 && vk <= VK_F24) ||
+            (vk >= VK_BROWSER_BACK && vk <= VK_LAUNCH_APP2) ||
+            vk == VK_ESCAPE || vk == VK_APPS ||
+            vk == VK_SNAPSHOT || vk == VK_SCROLL || vk == VK_PAUSE || vk == VK_NUMLOCK || vk == VK_INSERT;
+
+        const bool isCtrlEdit =
+            ctrlDown && !altDown && !winDown &&
+            (vk == 'V' || vk == 'X' || vk == 'Z' || vk == 'Y' || vk == VK_BACK || vk == VK_DELETE);
+
+        if ((shiftDown && isNavKey) || (ctrlDown && !altDown && !winDown && vk == 'A')) {
             lastSelectGestureMs.store(nowMs());
-        } else if (!isModifier && !ctrlDown) {
+        } else if ((!isModifier && !isNonEditingSpecial && !ctrlDown && !altDown && !winDown) || isCtrlEdit) {
             lastTypingMs.store(nowMs());
+            typingSeq.fetch_add(1);
+            // Plain typing, editing, or unmodified caret navigation replaces/collapses any selection;
+            // cancel pending debounces & in-flight Ctrl+C capture immediately.
+            instance->cancelPendingCaptureAndDrag();
         }
     }
     return CallNextHookEx(nullptr, nCode, wParam, lParam);
@@ -1219,6 +1342,7 @@ public:
             InstanceMethod("setCallback", &UIAutomationSelectionMonitorWrapper::SetCallback),
             InstanceMethod("testFocusedElement", &UIAutomationSelectionMonitorWrapper::TestFocusedElement),
             InstanceMethod("getWordAtPoint", &UIAutomationSelectionMonitorWrapper::GetWordAtPoint),
+            InstanceMethod("getTypingSeq", &UIAutomationSelectionMonitorWrapper::GetTypingSeq),
         });
 
         exports.Set("UIAutomationSelectionMonitor", func);
@@ -1313,6 +1437,10 @@ public:
         return env.Null();
     }
 
+    Napi::Value GetTypingSeq(const Napi::CallbackInfo& info) {
+        return Napi::Number::New(info.Env(), static_cast<double>(UIAutomationSelectionMonitor::get_typing_seq()));
+    }
+
     /**
      * Synchronous UIA RangeFromPoint → ExpandToEnclosingUnit(Word).
      * Used for hover-to-lookup. Runs on the calling thread with its own COM STA.
@@ -1342,11 +1470,15 @@ public:
         // own main thread blocks it (for over a minute behind a save dialog), and the page looks
         // up its own words anyway.
         const DWORD selfPid = GetCurrentProcessId();
+        HWND underRoot = nullptr;
         {
             POINT ownPt = { x, y };
             HWND under = WindowFromPoint(ownPt);
             DWORD pid = 0;
-            if (under) GetWindowThreadProcessId(under, &pid);
+            if (under) {
+                GetWindowThreadProcessId(under, &pid);
+                underRoot = GetAncestor(under, GA_ROOT);
+            }
             if (pid == selfPid) {
                 out.Set("own", Napi::Boolean::New(env, true));
                 return out;
@@ -1386,7 +1518,7 @@ public:
             if (count >= 4) {
                 double* data = nullptr;
                 if (SUCCEEDED(SafeArrayAccessData(rects, (void**)&data)) && data) {
-                    const double pad = 2.0;
+                    const double pad = 4.0;
                     for (LONG i = 0; i + 3 < count; i += 4) {
                         const double left = data[i];
                         const double top = data[i + 1];
@@ -1407,52 +1539,68 @@ public:
             return hit;
         };
 
-        // Spatial check: true only when `pt` lands on an active non-empty selection range.
-        // Moving the pointer onto another word elsewhere in the same control does not match.
-        auto selectionAtPoint = [&](IUIAutomationTextPattern* tp, POINT pt, std::string& outSelText) -> bool {
-            if (!tp) return false;
+        // Inspect live selection in `tp`: records both whether a non-empty selection exists
+        // (`hasSel`, `selText`) and whether `pt` lands directly inside it (`ptInSel`).
+        auto inspectSelection = [&](IUIAutomationTextPattern* tp, POINT pt,
+                                    bool& hasSel, std::string& selText, bool& ptInSel) {
+            if (!tp) return;
             CComPtr<IUIAutomationTextRangeArray> sel;
-            if (FAILED(tp->GetSelection(&sel)) || !sel) return false;
+            if (FAILED(tp->GetSelection(&sel)) || !sel) return;
             int len = 0;
             sel->get_Length(&len);
-            if (len <= 0) return false;
+            if (len <= 0) return;
             for (int i = 0; i < len; ++i) {
                 CComPtr<IUIAutomationTextRange> r;
                 if (FAILED(sel->GetElement(i, &r)) || !r) continue;
-                bool hadValidRect = false;
-                bool onRange = pointInRangeRects(r, pt, hadValidRect);
-                if (hadValidRect && !onRange) continue;
-
                 BSTR s = nullptr;
-                if (FAILED(r->GetText(2000, &s)) || !s) continue;
-                std::string raw = bstrToUtf8(s);
-                SysFreeString(s);
-                trimInPlace(raw);
-                if (raw.empty()) continue;
-
-                if (!onRange) {
-                    // Fallback for legacy controls that omit selection bounding rects:
-                    // compare the character range at `pt` against the selection endpoints.
-                    CComPtr<IUIAutomationTextRange> ptRange;
-                    if (FAILED(tp->RangeFromPoint(pt, &ptRange)) || !ptRange) continue;
-                    int cmpStart = 1, cmpEnd = 0;
-                    if (FAILED(r->CompareEndpoints(TextPatternRangeEndpoint_Start, ptRange,
-                                                   TextPatternRangeEndpoint_Start, &cmpStart)) ||
-                        FAILED(r->CompareEndpoints(TextPatternRangeEndpoint_End, ptRange,
-                                                   TextPatternRangeEndpoint_Start, &cmpEnd))) {
-                        continue;
+                constexpr int kMaxChars = 2000;
+                if (FAILED(r->GetText(kMaxChars + 1, &s)) || !s) continue;
+                const UINT rawLen = SysStringLen(s);
+                bool nonWs = (rawLen > static_cast<UINT>(kMaxChars));
+                for (UINT j = 0; j < rawLen && !nonWs; ++j) {
+                    const wchar_t c = s[j];
+                    if (c != L' ' && c != L'\t' && c != L'\r' && c != L'\n' && c != L'\f' && c != L'\v') {
+                        nonWs = true;
                     }
-                    if (cmpStart > 0 || cmpEnd <= 0) continue;
-                    ptRange->ExpandToEnclosingUnit(TextUnit_Character);
-                    bool hadCharRect = false;
-                    bool onChar = pointInRangeRects(ptRange, pt, hadCharRect);
-                    if (hadCharRect && !onChar) continue;
                 }
+                std::string raw;
+                if (nonWs && rawLen <= static_cast<UINT>(kMaxChars)) {
+                    raw = bstrToUtf8(s);
+                    trimInPlace(raw);
+                }
+                SysFreeString(s);
+                if (!nonWs) continue;
 
-                outSelText = std::move(raw);
-                return true;
+                hasSel = true;
+                if (selText.empty() && !raw.empty()) selText = raw;
+
+                if (!ptInSel) {
+                    bool hadValidRect = false;
+                    bool onRange = pointInRangeRects(r, pt, hadValidRect);
+                    if (!hadValidRect && !onRange) {
+                        // Fallback for legacy controls that omit selection bounding rects:
+                        // compare the character range at `pt` against the selection endpoints.
+                        CComPtr<IUIAutomationTextRange> ptRange;
+                        if (SUCCEEDED(tp->RangeFromPoint(pt, &ptRange)) && ptRange) {
+                            int cmpStart = 1, cmpEnd = 0;
+                            if (SUCCEEDED(r->CompareEndpoints(TextPatternRangeEndpoint_Start, ptRange,
+                                                              TextPatternRangeEndpoint_Start, &cmpStart)) &&
+                                SUCCEEDED(r->CompareEndpoints(TextPatternRangeEndpoint_End, ptRange,
+                                                              TextPatternRangeEndpoint_Start, &cmpEnd)) &&
+                                cmpStart <= 0 && cmpEnd > 0) {
+                                ptRange->ExpandToEnclosingUnit(TextUnit_Character);
+                                bool hadCharRect = false;
+                                bool onChar = pointInRangeRects(ptRange, pt, hadCharRect);
+                                if (!hadCharRect || onChar) onRange = true;
+                            }
+                        }
+                    }
+                    if (onRange) {
+                        ptInSel = true;
+                        if (!raw.empty()) selText = std::move(raw);
+                    }
+                }
             }
-            return false;
         };
 
         auto findTextPattern = [&automation](IUIAutomationElement* start) -> CComPtr<IUIAutomationTextPattern> {
@@ -1473,40 +1621,99 @@ public:
             return tp;
         };
 
+        auto isPasswordElement = [&automation](IUIAutomationElement* start) -> bool {
+            if (!start) return false;
+            auto checkOne = [](IUIAutomationElement* el) -> bool {
+                VARIANT v;
+                VariantInit(&v);
+                const bool yes =
+                    SUCCEEDED(el->GetCurrentPropertyValue(UIA_IsPasswordPropertyId, &v)) &&
+                    v.vt == VT_BOOL && v.boolVal == VARIANT_TRUE;
+                VariantClear(&v);
+                return yes;
+            };
+            if (checkOne(start)) return true;
+            CComPtr<IUIAutomationTreeWalker> walker;
+            if (FAILED(automation->get_ControlViewWalker(&walker)) || !walker) return false;
+            CComPtr<IUIAutomationElement> cur = start;
+            for (int i = 0; i < 6 && cur; ++i) {
+                CComPtr<IUIAutomationElement> parent;
+                if (FAILED(walker->GetParentElement(cur, &parent)) || !parent) break;
+                cur = parent;
+                if (checkOne(cur)) return true;
+            }
+            return false;
+        };
+
         POINT pt = { x, y };
         CComPtr<IUIAutomationElement> element;
-        hr = automation->ElementFromPoint(pt, &element);
-        if (FAILED(hr) || !element) {
-            if (selectionPending) {
-                out.Set("hasSelection", Napi::Boolean::New(env, true));
-                out.Set("selectionPending", Napi::Boolean::New(env, true));
+        CComPtr<IUIAutomationTextPattern> textPattern;
+        if (SUCCEEDED(automation->ElementFromPoint(pt, &element)) && element) {
+            if (isPasswordElement(element)) {
+                return out;
             }
-            return out;
+            textPattern = findTextPattern(element);
         }
 
-        CComPtr<IUIAutomationTextPattern> textPattern = findTextPattern(element);
-        if (!textPattern) {
-            if (selectionPending) {
-                out.Set("hasSelection", Napi::Boolean::New(env, true));
-                out.Set("selectionPending", Napi::Boolean::New(env, true));
-            }
-            return out;
-        }
-
-        // Pointer is directly on an active selection: let selection win (suppress hover/OCR,
-        // and hand back the selected text for explicit trigger requests).
+        bool hasSel = selectionPending;
         std::string selText;
-        if (selectionAtPoint(textPattern, pt, selText)) {
-            out.Set("hasSelection", Napi::Boolean::New(env, true));
-            if (!selText.empty()) out.Set("selectionText", Napi::String::New(env, selText));
-            return out;
+        bool ptInSel = false;
+
+        // 1. Inspect the hovered text control first (works even while a Phevere pop-up has focus).
+        if (textPattern) {
+            inspectSelection(textPattern, pt, hasSel, selText, ptInSel);
         }
 
-        // A drag/double-click selection just finished and is still settling: do not let hover
-        // race ahead of it, and mark selectionPending so explicit triggers won't replay an old selection.
-        if (selectionPending) {
-            out.Set("hasSelection", Napi::Boolean::New(env, true));
-            out.Set("selectionPending", Napi::Boolean::New(env, true));
+        // 2. If not found on the hovered control, check the active non-Phevere focused control
+        // ONLY when the pointer is over that same top-level window (never leak an occluded
+        // window's selection into a different window stacked in front of it).
+        if (selText.empty() && !ptInSel) {
+            HWND fg = GetForegroundWindow();
+            DWORD fgPid = 0;
+            if (fg) GetWindowThreadProcessId(fg, &fgPid);
+            HWND fgRoot = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+            if (fg && fgPid != selfPid && (!underRoot || !fgRoot || underRoot == fgRoot)) {
+                CComPtr<IUIAutomationElement> focused;
+                if (SUCCEEDED(automation->GetFocusedElement(&focused)) && focused) {
+                    VARIANT v;
+                    VariantInit(&v);
+                    DWORD focusedPid = 0;
+                    if (SUCCEEDED(focused->GetCurrentPropertyValue(UIA_ProcessIdPropertyId, &v))) {
+                        if (v.vt == VT_I4) focusedPid = static_cast<DWORD>(v.lVal);
+                        else if (v.vt == VT_INT) focusedPid = static_cast<DWORD>(v.intVal);
+                    }
+                    VariantClear(&v);
+                    if (focusedPid != selfPid && !isPasswordElement(focused)) {
+                        CComPtr<IUIAutomationTextPattern> focusedTp = findTextPattern(focused);
+                        inspectSelection(focusedTp, pt, hasSel, selText, ptInSel);
+                    }
+                }
+            }
+        }
+
+        // 3. Non-UIA hosts (terminals, canvas PDFs): match only a drag on the same top-level window
+        // that actually captured text.
+        if (!textPattern && selText.empty() && monitor) {
+            std::string dragText;
+            if (monitor->match_captured_drag(pt, underRoot, dragText)) {
+                trimInPlace(dragText);
+                if (!dragText.empty()) {
+                    hasSel = true;
+                    selText = std::move(dragText);
+                    ptInSel = true;
+                }
+            }
+        }
+
+        if (hasSel) out.Set("hasSelection", Napi::Boolean::New(env, true));
+        if (selectionPending) out.Set("selectionPending", Napi::Boolean::New(env, true));
+        if (!selText.empty()) out.Set("selectionText", Napi::String::New(env, selText));
+        // Always emit explicit boolean pointInSelection so callers distinguish "live selection
+        // exists elsewhere (pointInSelection === false)" from legacy mocks (undefined).
+        out.Set("pointInSelection", Napi::Boolean::New(env, ptInSel));
+
+        // When the pointer is directly inside the selection, the whole selection wins; skip word read.
+        if (ptInSel || !textPattern) {
             return out;
         }
 
@@ -1547,7 +1754,8 @@ public:
 
         out.Set("text", Napi::String::New(env, text));
 
-        // Best-effort bounding rect for popup anchoring.
+        // Best-effort bounding rect for popup anchoring and hit validation.
+        // Inspect every rect in the array and prefer one containing `pt` (wrapped words).
         SAFEARRAY* rects = nullptr;
         if (SUCCEEDED(range->GetBoundingRectangles(&rects)) && rects) {
             LONG lBound = 0, uBound = -1;
@@ -1557,18 +1765,35 @@ public:
             if (count >= 4) {
                 double* data = nullptr;
                 if (SUCCEEDED(SafeArrayAccessData(rects, (void**)&data)) && data) {
-                    double left = data[0], top = data[1], width = data[2], height = data[3];
-                    out.Set("x", Napi::Number::New(env, left + width / 2.0));
-                    out.Set("y", Napi::Number::New(env, top + height));
-                    // Physical-pixel word box. Some hosts (Chromium at non-100% page zoom)
-                    // answer RangeFromPoint with a neighbouring word; callers check that
-                    // the queried point is inside this box.
-                    Napi::Object box = Napi::Object::New(env);
-                    box.Set("x", Napi::Number::New(env, left));
-                    box.Set("y", Napi::Number::New(env, top));
-                    box.Set("width", Napi::Number::New(env, width));
-                    box.Set("height", Napi::Number::New(env, height));
-                    out.Set("bounds", box);
+                    bool foundRect = false;
+                    double bestLeft = 0, bestTop = 0, bestWidth = 0, bestHeight = 0;
+                    const double pad = 2.0;
+                    for (LONG i = 0; i + 3 < count; i += 4) {
+                        double left = data[i], top = data[i + 1], width = data[i + 2], height = data[i + 3];
+                        if (width <= 0 || height <= 0) continue;
+                        if (!foundRect) {
+                            bestLeft = left; bestTop = top; bestWidth = width; bestHeight = height;
+                            foundRect = true;
+                        }
+                        if (pt.x >= left - pad && pt.x <= left + width + pad &&
+                            pt.y >= top - pad && pt.y <= top + height + pad) {
+                            bestLeft = left; bestTop = top; bestWidth = width; bestHeight = height;
+                            break;
+                        }
+                    }
+                    if (foundRect) {
+                        out.Set("x", Napi::Number::New(env, bestLeft + bestWidth / 2.0));
+                        out.Set("y", Napi::Number::New(env, bestTop + bestHeight));
+                        // Physical-pixel word box. Some hosts (Chromium at non-100% page zoom or
+                        // caret-fallback controls) answer RangeFromPoint with a distant word;
+                        // callers check that the queried point is inside this box.
+                        Napi::Object box = Napi::Object::New(env);
+                        box.Set("x", Napi::Number::New(env, bestLeft));
+                        box.Set("y", Napi::Number::New(env, bestTop));
+                        box.Set("width", Napi::Number::New(env, bestWidth));
+                        box.Set("height", Napi::Number::New(env, bestHeight));
+                        out.Set("bounds", box);
+                    }
                     SafeArrayUnaccessData(rects);
                 }
             }

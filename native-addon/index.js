@@ -218,6 +218,17 @@ class NativeSelectionMonitor {
     }
   }
 
+  /** Monotonic counter bumped on typing/edit keys (Windows UIA keyboard hook); 0 elsewhere. */
+  getTypingSeq() {
+    try {
+      if (!this.monitor || typeof this.monitor.getTypingSeq !== 'function') return 0;
+      const n = this.monitor.getTypingSeq();
+      return typeof n === 'number' && Number.isFinite(n) ? n : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   /** Linux: same answer as UIA/AX getWordAtPoint, but async (helper process). */
   getWordAtPointLinux(x, y) {
     if (!this.atspi) {

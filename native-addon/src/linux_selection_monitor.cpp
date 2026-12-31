@@ -606,6 +606,7 @@ struct WordResult {
   int x = 0, y = 0;
   bool hasBounds = false;
   bool hasSelection = false;
+  bool pointInSelection = false;
   int bx = 0, by = 0, bw = 0, bh = 0;
 };
 
@@ -629,58 +630,67 @@ static WordResult wordAtPoint(int x, int y) {
   }
   GError* err = nullptr;
   const gint offset = atspi_text_get_offset_at_point(text, x, y, ATSPI_COORD_TYPE_SCREEN, &err);
-  if (err || offset < 0) {
-    if (err) g_error_free(err);
-    g_object_unref(text);
-    g_object_unref(acc);
-    return out;
+  if (err) {
+    g_error_free(err);
+    err = nullptr;
   }
 
-  // Spatial check: selection wins only when the pointer lands on the selected range itself.
+  // Inspect live selections: report both whether the control has a selection (for blank-space
+  // fallback) and whether the pointer lands directly on it (`pointInSelection`).
   const gint nSel = atspi_text_get_n_selections(text, &err);
   if (err) {
     g_error_free(err);
     err = nullptr;
   }
-  for (gint i = 0; i < nSel && !out.hasSelection; ++i) {
+  for (gint i = 0; i < nSel && !out.pointInSelection; ++i) {
     AtspiRange* sel = atspi_text_get_selection(text, i, &err);
     if (err) {
       g_error_free(err);
       err = nullptr;
     }
     if (sel) {
-      if (sel->end_offset > sel->start_offset && offset >= sel->start_offset && offset < sel->end_offset) {
-        bool onChar = true;
-        AtspiRect* chRect = atspi_text_get_character_extents(text, offset, ATSPI_COORD_TYPE_SCREEN, &err);
+      if (sel->end_offset > sel->start_offset) {
+        const gint end =
+            sel->end_offset - sel->start_offset > 2000 ? sel->start_offset + 2000 : sel->end_offset;
+        gchar* raw = atspi_text_get_text(text, sel->start_offset, end, &err);
         if (err) {
           g_error_free(err);
           err = nullptr;
         }
-        if (chRect) {
-          if (chRect->width > 0 && chRect->height > 0) {
-            const int pad = 2;
-            onChar = (x >= chRect->x - pad && x <= chRect->x + chRect->width + pad &&
-                      y >= chRect->y - pad && y <= chRect->y + chRect->height + pad);
+        std::string sample;
+        if (raw) {
+          sample = raw;
+          g_free(raw);
+          const char* ws = " \t\r\n\f\v";
+          const size_t a = sample.find_first_not_of(ws);
+          if (a != std::string::npos) {
+            const size_t b = sample.find_last_not_of(ws);
+            sample = sample.substr(a, b - a + 1);
+          } else {
+            sample.clear();
           }
-          g_free(chRect);
         }
-        if (onChar) {
-          const gint end =
-              sel->end_offset - sel->start_offset > 2000 ? sel->start_offset + 2000 : sel->end_offset;
-          gchar* raw = atspi_text_get_text(text, sel->start_offset, end, &err);
-          if (err) {
-            g_error_free(err);
-            err = nullptr;
-          }
-          if (raw) {
-            std::string sample(raw);
-            g_free(raw);
-            const char* ws = " \t\r\n\f\v";
-            const size_t a = sample.find_first_not_of(ws);
-            if (a != std::string::npos) {
-              const size_t b = sample.find_last_not_of(ws);
-              out.hasSelection = true;
-              out.selectionText = sample.substr(a, b - a + 1);
+        if (!sample.empty()) {
+          out.hasSelection = true;
+          if (out.selectionText.empty()) out.selectionText = sample;
+          if (offset >= sel->start_offset && offset < sel->end_offset) {
+            bool onChar = true;
+            AtspiRect* chRect = atspi_text_get_character_extents(text, offset, ATSPI_COORD_TYPE_SCREEN, &err);
+            if (err) {
+              g_error_free(err);
+              err = nullptr;
+            }
+            if (chRect) {
+              if (chRect->width > 0 && chRect->height > 0) {
+                const int pad = 4;
+                onChar = (x >= chRect->x - pad && x <= chRect->x + chRect->width + pad &&
+                          y >= chRect->y - pad && y <= chRect->y + chRect->height + pad);
+              }
+              g_free(chRect);
+            }
+            if (onChar) {
+              out.pointInSelection = true;
+              out.selectionText = std::move(sample);
             }
           }
         }
@@ -688,7 +698,7 @@ static WordResult wordAtPoint(int x, int y) {
       g_free(sel);
     }
   }
-  if (out.hasSelection) {
+  if (out.pointInSelection || offset < 0) {
     g_object_unref(text);
     g_object_unref(acc);
     return out;
@@ -916,6 +926,7 @@ class LinuxSelectionMonitorWrapper : public Napi::ObjectWrap<LinuxSelectionMonit
     out.Set("x", Napi::Number::New(env, r.x));
     out.Set("y", Napi::Number::New(env, r.y));
     if (r.hasSelection) out.Set("hasSelection", Napi::Boolean::New(env, true));
+    out.Set("pointInSelection", Napi::Boolean::New(env, r.pointInSelection));
     if (!r.selectionText.empty()) out.Set("selectionText", Napi::String::New(env, r.selectionText));
     if (r.hasBounds) {
       Napi::Object b = Napi::Object::New(env);

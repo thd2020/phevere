@@ -9,13 +9,16 @@ import { wireInPageHover } from './in-page-hover';
 export function installInPageHover(): void {
   const start = (): void =>
     wireInPageHover(
-      (x, y, word, requested, kind) =>
+      (x, y, word, requested, meta) =>
         ipcRenderer.send('in-page-hover', {
           x,
           y,
           text: word,
           requested: requested === true,
-          ...(kind ? { kind } : {}),
+          ...(meta?.hasSelection ? { hasSelection: true } : {}),
+          ...(meta?.selectionText ? { selectionText: meta.selectionText } : {}),
+          ...(meta?.pointInSelection ? { pointInSelection: true } : {}),
+          ...(typeof meta?.seq === 'number' ? { seq: meta.seq } : {}),
         }),
       (answer) => {
         ipcRenderer.removeAllListeners('hover-word-request');
@@ -23,8 +26,8 @@ export function installInPageHover(): void {
           'hover-word-request',
           (
             _event,
-            p: { x: number; y: number; screenX: number; screenY: number; allowHover?: boolean },
-          ) => answer(p.x, p.y, p.screenX, p.screenY, p.allowHover !== false),
+            p: { x: number; y: number; screenX: number; screenY: number; allowHover?: boolean; seq?: number },
+          ) => answer(p.x, p.y, p.screenX, p.screenY, p.allowHover !== false, p.seq),
         );
       },
     );

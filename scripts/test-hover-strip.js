@@ -89,7 +89,7 @@ const hover = new hoverModule.HoverLookupService({
   isBlocked: () => mouseDown,
   getWordAtPoint: (x, y) => {
     if (liveSelectionAtPoint && inside(liveSelectionAtPoint, { x, y })) {
-      return { text: '', x, y, hasSelection: true, selectionText: liveSelectionAtPoint.text };
+      return { text: '', x, y, hasSelection: true, pointInSelection: true, selectionText: liveSelectionAtPoint.text };
     }
     if (liveSelectionPending) {
       return { text: '', x, y, hasSelection: true, selectionPending: true };
@@ -106,17 +106,18 @@ const hover = new hoverModule.HoverLookupService({
       return;
     }
     if (selectionPending) return;
-    const ev = context.activeExternalSelection;
+    const ev = context.lastTrueSelection;
     if (ev && hover.isHeldBySelection()) context.openStoredSelectionForTrigger(ev);
   },
   onEmptyForced: () => {
-    const ev = context.activeExternalSelection;
+    const ev = context.lastTrueSelection;
     if (ev && hover.isHeldBySelection()) {
       context.openStoredSelectionForTrigger(ev);
     }
   },
   onSelectionHoldCleared: () => {
-    context.activeExternalSelection = null;
+    context.lastTrueSelection = null;
+    context.lastTrueSelectionWinId = null;
   },
 });
 
@@ -135,7 +136,25 @@ class FakeWindow {
     this.webContents = {
       on: (name, fn) => this.on(name, fn),
       isLoadingMainFrame: () => this.loading,
-      send: (_channel, text) => { this.text = text; },
+      getZoomFactor: () => 1,
+      send: (channel, payload) => {
+        if (channel === 'popup-text') {
+          this.text = payload;
+          return;
+        }
+        if (channel === 'hover-word-request') {
+          const hit = words.find((w) => inside(w, { x: payload.screenX, y: payload.screenY }));
+          const decision = context.resolveDynamicTrigger({
+            cursor: { x: payload.screenX, y: payload.screenY },
+            word: hit ? hit.text : '',
+            selectionText: '',
+            pointInSelection: false,
+            selectionOrigin: 'manual',
+            fallbackSelection: context.lastTrueSelection && hover.isHeldBySelection() ? context.lastTrueSelection : null,
+          });
+          context.openLookupFromTrigger(decision);
+        }
+      },
     };
     FakeWindow.all.push(this);
   }
@@ -149,6 +168,7 @@ class FakeWindow {
   focus() {}
   getSize() { return [this.bounds.width, this.bounds.height]; }
   getBounds() { return { ...this.bounds }; }
+  getContentBounds() { return { ...this.bounds }; }
   setBounds(rect) {
     const from = screen.getDisplayMatching(this.bounds).scaleFactor;
     const to = screen.getDisplayMatching(rect).scaleFactor;
@@ -179,8 +199,14 @@ const context = vm.createContext({
   monitorSettings: { mode: 'shortcut', triggerShortcut: 'Alt+C' },
   TRIGGER_AFTER_SELECTION_MAX_MS: 60000,
   lastSelectionEvent: null,
-  activeExternalSelection: null,
+  lastTrueSelection: null,
+  lastTrueSelectionWinId: null,
+  lastTrueSelectionTypingSeq: 0,
+  triggerLookupSeq: 0,
+  lastTriggerHandledAt: 0,
   lastSelectedText: '',
+  isLookupWorthy: (t) => !!String(t || '').trim(),
+  readNativeTypingSeq: () => 0,
   lastPopupAt: 0,
   lastPopupText: '',
   popupWindows: [],
@@ -229,8 +255,9 @@ function declaration(name) {
 }
 vm.runInContext(transpile([
   'frontPopup', 'stripTargets', 'closingPopups', 'pinnedPopups', 'panelAnchors', 'PANEL_OPEN_WIDTH', 'PANEL_OPEN_HEIGHT', 'placePanelWindow', 'panelMovedByHand', 'focusWentToNewerPopup', 'applyPanelTarget', 'setLastSelectionEvent', 'hoverYieldsToSelection',
-  'openStoredSelectionForTrigger', 'onTriggerShortcutAfterSelection', 'askPageForHoverWord', 'askPageAt', 'askOwnWindowAt', 'createPopupWindow', 'wireContextCaptureHubOnce',
-].map(declaration).join('\n') + '\nglobalThis.createPopupWindow = createPopupWindow;\nglobalThis.openStoredSelectionForTrigger = openStoredSelectionForTrigger;'), context);
+  'resolveDynamicTrigger', 'activeTriggerFallback', 'openLookupFromTrigger', 'openStoredSelectionForTrigger', 'isCursorOverCollapsedStrip', 'findPhevereTextWindowAt',
+  'onTriggerShortcutAfterSelection', 'askPageForHoverWord', 'askPageAt', 'askOwnWindowAt', 'createPopupWindow', 'wireContextCaptureHubOnce',
+].map(declaration).join('\n') + '\nglobalThis.createPopupWindow = createPopupWindow;\nglobalThis.openStoredSelectionForTrigger = openStoredSelectionForTrigger;\nglobalThis.resolveDynamicTrigger = resolveDynamicTrigger;\nglobalThis.openLookupFromTrigger = openLookupFromTrigger;\nglobalThis.findPhevereTextWindowAt = findPhevereTextWindowAt;'), context);
 context.wireContextCaptureHubOnce();
 hover.start();
 
@@ -267,6 +294,7 @@ function assertStripAt(win, word, message) {
   assert.equal(context.lastSelectionEvent?.text, 'alpha', 'hovering stores the word');
   assert.equal(strips().length, 0, 'shortcut mode opens nothing without the trigger');
   context.onTriggerShortcutAfterSelection();
+  await flush();
   assert.equal(strips().length, 1);
   const strip = strips()[0];
   strip.finishLoad();
@@ -322,8 +350,14 @@ function assertStripAt(win, word, message) {
   context.onTriggerShortcutAfterSelection();
   await flush();
   const at = center(alpha);
-  assert.deepEqual(JSON.parse(JSON.stringify(asked)), [['hover-word-request', { x: (at.x - 100) / 1.25, y: (at.y - 50) / 1.25, screenX: at.x, screenY: at.y }]],
-    'the trigger over a Phevere page asks that page for the word');
+  const req0 = JSON.parse(JSON.stringify(asked));
+  assert.equal(req0.length, 1, 'the trigger over a Phevere page asks that page once');
+  assert.equal(req0[0][0], 'hover-word-request');
+  assert.equal(req0[0][1].x, (at.x - 100) / 1.25);
+  assert.equal(req0[0][1].y, (at.y - 50) / 1.25);
+  assert.equal(req0[0][1].screenX, at.x);
+  assert.equal(req0[0][1].screenY, at.y);
+  assert.equal(typeof req0[0][1].seq, 'number');
   assert.equal(strips().length, 0, 'nothing opens before the page answers');
   hub.emit({ text: 'alpha', x: at.x, y: at.y, timestamp: now, origin: 'hover', coordSpace: 'dip', confidence: 0.95, requested: true });
   await flush();
@@ -470,6 +504,7 @@ function assertStripAt(win, word, message) {
   cursor = { x: 300, y: 600 };
   context.setLastSelectionEvent({ text: 'selected', x: 300, y: 600, timestamp: now, origin: 'selection', coordSpace: 'dip' });
   context.onTriggerShortcutAfterSelection();
+  await flush();
   const selected = strips()[0];
   selected.finishLoad();
   assert.equal(selected.text, 'selected', 'select, then trigger on selection, looks up the selection');
@@ -810,6 +845,123 @@ function assertStripAt(win, word, message) {
   assert.equal(strips().length, 1, 'Alt+C away from an ocr event opens a strip');
   strips()[0].finishLoad();
   assert.equal(strips()[0].text, betaWord.text, 'Alt+C away from an ocr event reads the word under pointer');
+  for (const w of strips()) { w.close(); w.closed(); }
+
+  // Regression 1b & 1c: white space trigger opens focused strip for selection; WITHOUT closing
+  // that focused strip, moving to an actual word (beta) and pressing Alt+C MUST reuse the strip
+  // for beta (never blocked by the focused strip, never stuck on selection!).
+  now += 2000;
+  context.contextCaptureHub.emit({ text: 'selected', x: 300, y: 600, timestamp: now, origin: 'selection', coordSpace: 'dip' });
+  await flush();
+  cursor = { x: 1500, y: 900 };
+  context.onTriggerShortcutAfterSelection();
+  await flush();
+  assert.equal(strips().length, 1, 'blank-space trigger opens selection strip');
+  const openStrip = strips()[0];
+  openStrip.finishLoad();
+  assert.equal(openStrip.text, 'selected');
+  FakeWindow.getFocusedWindow = () => openStrip;
+  now += 200;
+  cursor = center(betaWord);
+  context.onTriggerShortcutAfterSelection();
+  await flush();
+  assert.equal(strips().length, 1, 'focused strip is reused without closing it first');
+  assert.equal(openStrip.text, betaWord.text, 'after blank-space trigger, moving onto beta opens beta instead of staying stuck on selection');
+  FakeWindow.getFocusedWindow = () => null;
+  for (const w of strips()) { w.close(); w.closed(); }
+
+  // Regression 1a: holding Alt+C while a late selection debounce or passive hover arrives
+  // must NEVER spawn a second pop-up alongside the trigger's pop-up.
+  now += 2000;
+  cursor = center(betaWord);
+  chordHeld = true;
+  context.onTriggerShortcutAfterSelection();
+  await flush();
+  assert.equal(strips().length, 1);
+  // Late debounced selection + passive hover arrive while Alt+C is still physically held:
+  context.contextCaptureHub.emit({ text: 'late selection', x: 300, y: 600, timestamp: now + 50, origin: 'selection', coordSpace: 'dip' });
+  context.contextCaptureHub.emit({ text: 'passive hover', x: 400, y: 400, timestamp: now + 60, origin: 'hover', coordSpace: 'dip' });
+  await flush();
+  chordHeld = false;
+  assert.equal(strips().length, 1, 'late selection/hover while Alt+C is held must never spawn a second pop-up');
+  strips()[0].finishLoad();
+  assert.equal(strips()[0].text, betaWord.text, 'the loading strip keeps the triggered word');
+  for (const w of strips()) { w.close(); w.closed(); }
+
+  // Regression 1d + Z-order: focused normal window must NOT steal triggers outside its bounds OR
+  // underneath an always-on-top pinned pop-up / OCR screenshot.
+  const mainPage = {
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    isFocusable: () => true,
+    isAlwaysOnTop: () => false,
+    getBounds: () => ({ x: 50, y: 50, width: 500, height: 400 }),
+    getContentBounds: () => ({ x: 50, y: 50, width: 500, height: 400 }),
+    webContents: { getZoomFactor: () => 1, send: () => { throw new Error('must not ask focused window when cursor is outside'); } },
+  };
+  const pinnedTop = {
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    isFocusable: () => true,
+    isAlwaysOnTop: () => true,
+    getBounds: () => ({ x: 100, y: 100, width: 250, height: 220 }),
+    getContentBounds: () => ({ x: 100, y: 100, width: 250, height: 220 }),
+    webContents: { getZoomFactor: () => 1, send: () => {} },
+  };
+  FakeWindow.getFocusedWindow = () => mainPage;
+  FakeWindow.all.push(pinnedTop);
+  assert.equal(
+    context.findPhevereTextWindowAt({ x: 900, y: 700 }, 'focused'),
+    null,
+    'cursor outside focused Phevere window must not route to that window',
+  );
+  assert.equal(
+    context.findPhevereTextWindowAt({ x: 150, y: 150 }, 'alwaysOnTop'),
+    pinnedTop,
+    'always-on-top floating window beats focused normal mainWindow underneath',
+  );
+  FakeWindow.all.pop();
+  FakeWindow.getFocusedWindow = () => null;
+
+  // Regression: rejected live selection (>2000 chars / punctuation-only) must NOT replay an unrelated older selection.
+  const rejected = context.resolveDynamicTrigger({
+    cursor: { x: 400, y: 400 },
+    word: '',
+    hasLiveSelection: true,
+    selectionText: '',
+    pointInSelection: true,
+    selectionOrigin: 'selection',
+    fallbackSelection: { text: 'old stale', x: 100, y: 100, timestamp: now, origin: 'selection', coordSpace: 'dip' },
+  });
+  assert.equal(rejected.kind, 'none', 'rejected >2000-char live selection must not replay unrelated older selection');
+
+  // Regression: blank-space fallback must NOT drag heldPoint onto blank space.
+  now += 2000;
+  context.contextCaptureHub.emit({ text: 'selected', x: 300, y: 600, timestamp: now, origin: 'selection', coordSpace: 'dip' });
+  await flush();
+  cursor = { x: 1500, y: 900 };
+  context.onTriggerShortcutAfterSelection();
+  await flush();
+  assert.equal(hover.isPointHeldBySelection({ x: 1500, y: 900 }), false, 'blank-space fallback must not move heldPoint onto blank space');
+  assert.equal(hover.isPointHeldBySelection({ x: 300, y: 600 }), true, 'original selection spot stays held');
+  for (const w of strips()) { w.close(); w.closed(); }
+
+  // Regression 2: editing a word in place right where the last hover happened -> Alt+C reads live, never stale!
+  const editable = { text: 'before', x: 1100, y: 300, width: 50, height: 18 };
+  words.push(editable);
+  now += 2000;
+  await dwellOn(editable);
+  assert.equal(context.lastSelectionEvent?.text, 'before');
+  editable.text = 'after';
+  cursor = center(editable);
+  context.onTriggerShortcutAfterSelection();
+  await flush();
+  assert.equal(strips().length, 1);
+  strips()[0].finishLoad();
+  assert.equal(strips()[0].text, 'after', 'Alt+C at exact same pixel after editing reads the new word, never cached original');
+  words.pop();
   context.monitorSettings.mode = 'on';
   for (const w of strips()) { w.close(); w.closed(); }
 

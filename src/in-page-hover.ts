@@ -52,16 +52,31 @@ export function wordAtPoint(doc: Document, x: number, y: number): HoverWord | nu
 }
 
 /** Tolerance around a selection's visual rects (CSS px), matching UIA/AX/AT-SPI hit-testing. */
-const SELECTION_PAD_PX = 2;
+const SELECTION_PAD_PX = 4;
+
+/** Maximum selection length forwarded over IPC for lookup. */
+const MAX_SELECTION_CHARS = 2000;
 
 export interface ActiveSelection {
   text: string;
   rects: DOMRect[];
 }
 
+export interface PagePointInspection {
+  /** Word directly under (x, y), or '' when over blank space / controls / inside the selection. */
+  word: string;
+  /** True when the document currently has any non-empty selection (even if > 2000 chars). */
+  hasSelection: boolean;
+  /** Non-empty selected text in this document right now (capped to lookup limit), if any. */
+  selectionText: string;
+  /** True when (x, y) lies directly inside any client rect of the live DOM selection. */
+  pointInSelection: boolean;
+}
+
 /** Active non-empty DOM text selection (including input/textarea) and its visual rects. */
-export function getActiveSelection(doc: Document): ActiveSelection | null {
-  const sel = doc.defaultView?.getSelection?.();
+export function getActiveSelection(doc: Document, win?: Window | null): ActiveSelection | null {
+  const view = win ?? doc.defaultView;
+  const sel = view?.getSelection?.();
   if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
     const text = sel.toString().trim();
     if (text) {
@@ -74,7 +89,7 @@ export function getActiveSelection(doc: Document): ActiveSelection | null {
           }
         }
       }
-      return { text, rects };
+      return { text: text.length <= MAX_SELECTION_CHARS ? text : '', rects };
     }
   }
   // Chromium keeps <input>/<textarea> selections in shadow DOM rather than window.getSelection().
@@ -90,7 +105,10 @@ export function getActiveSelection(doc: Document): ActiveSelection | null {
     const text = active.value.slice(active.selectionStart, active.selectionEnd).trim();
     if (text) {
       const rect = typeof active.getBoundingClientRect === 'function' ? active.getBoundingClientRect() : null;
-      return { text, rects: rect && rect.width > 0 && rect.height > 0 ? [rect] : [] };
+      return {
+        text: text.length <= MAX_SELECTION_CHARS ? text : '',
+        rects: rect && rect.width > 0 && rect.height > 0 ? [rect] : [],
+      };
     }
   }
   return null;
@@ -101,6 +119,29 @@ export function pointInRects(rects: DOMRect[], x: number, y: number, pad = SELEC
   return rects.some(
     (b) => x >= b.left - pad && x <= b.right + pad && y >= b.top - pad && y <= b.bottom + pad,
   );
+}
+
+/**
+ * Inspect both the live DOM selection geometry and the word under `(x, y)` in one call.
+ * Used by the trigger shortcut so selecting inside Phevere follows the exact same rule as outside:
+ * directly on the selection or on blank space looks up the whole selection; on another word looks up that word.
+ */
+export function inspectPoint(
+  doc: Document,
+  win: Window | null | undefined,
+  x: number,
+  y: number,
+  allowHover = true,
+): PagePointInspection {
+  const sel = getActiveSelection(doc, win);
+  const pointInSelection = !!(sel && pointInRects(sel.rects, x, y, SELECTION_PAD_PX));
+  const hit = !pointInSelection && allowHover ? wordAtPoint(doc, x, y) : null;
+  return {
+    word: hit?.word || '',
+    hasSelection: !!sel,
+    selectionText: sel?.text || '',
+    pointInSelection,
+  };
 }
 
 /**
@@ -116,17 +157,24 @@ export function resolveTargetAtPoint(
   allowHover = true,
 ): { text: string; kind: 'selection' | 'hover'; hit?: HoverWord } | null {
   const sel = getActiveSelection(doc);
-  if (sel && pointInRects(sel.rects, x, y, SELECTION_PAD_PX)) {
+  if (sel && sel.text && pointInRects(sel.rects, x, y, SELECTION_PAD_PX)) {
     return { text: sel.text, kind: 'selection' };
   }
   if (allowHover) {
     const hit = wordAtPoint(doc, x, y);
     if (hit) return { text: hit.word, kind: 'hover', hit };
   }
-  if (sel) {
+  if (sel && sel.text) {
     return { text: sel.text, kind: 'selection' };
   }
   return null;
+}
+
+export interface InPageHoverMeta {
+  hasSelection?: boolean;
+  selectionText?: string;
+  pointInSelection?: boolean;
+  seq?: number;
 }
 
 /**
@@ -136,8 +184,9 @@ export function resolveTargetAtPoint(
  *   - Moving the pointer onto another word elsewhere triggers hover normally while leaving
  *     the existing selection intact.
  *
- * `onRequest` hears the trigger shortcut pressed over this page and applies the same spatial
- * rule live against `window.getSelection()` and `wordAtPoint`.
+ * `onRequest` hears the trigger shortcut pressed over this page and returns live DOM selection
+ * geometry plus the word under the pointer (even over blank space) so the main process resolves
+ * it with one universal rule across external apps and Phevere's own windows.
  */
 export function wireInPageHover(
   send: (
@@ -145,23 +194,26 @@ export function wireInPageHover(
     screenY: number,
     word: string,
     requested?: boolean,
-    kind?: 'hover' | 'selection' | 'empty',
+    meta?: InPageHoverMeta,
   ) => void,
   onRequest?: (
-    answer: (x: number, y: number, screenX: number, screenY: number, allowHover?: boolean) => void,
+    answer: (x: number, y: number, screenX: number, screenY: number, allowHover?: boolean, seq?: number) => void,
   ) => void,
 ): void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let sent: HoverWord | null = null;
-  onRequest?.((x, y, screenX, screenY, allowHover = true) => {
-    const target = resolveTargetAtPoint(document, x, y, allowHover);
-    if (!target) {
-      // Reply 'empty' so main can fall back to an active external selection if this window is unfocused.
-      send(screenX, screenY, '', true, 'empty');
-      return;
+  onRequest?.((x, y, screenX, screenY, allowHover = true, seq) => {
+    const info = inspectPoint(document, window, x, y, allowHover);
+    if (info.word) {
+      const hit = wordAtPoint(document, x, y);
+      if (hit) sent = hit;
     }
-    if (target.hit) sent = target.hit;
-    send(screenX, screenY, target.text, true, target.kind);
+    send(screenX, screenY, info.word, true, {
+      hasSelection: info.hasSelection,
+      selectionText: info.selectionText,
+      pointInSelection: info.pointInSelection,
+      ...(typeof seq === 'number' ? { seq } : {}),
+    });
   });
   document.addEventListener(
     'mousemove',
@@ -173,12 +225,12 @@ export function wireInPageHover(
       if (e.buttons || sent) return;
       timer = setTimeout(() => {
         timer = null;
-        const sel = getActiveSelection(document);
+        const sel = getActiveSelection(document, window);
         if (sel && pointInRects(sel.rects, x, y, SELECTION_PAD_PX)) return;
         const hit = wordAtPoint(document, x, y);
         if (!hit) return;
         sent = hit;
-        send(e.screenX, e.screenY, hit.word, false, 'hover');
+        send(e.screenX, e.screenY, hit.word, false);
       }, DWELL_MS);
     },
     { passive: true },
@@ -187,12 +239,14 @@ export function wireInPageHover(
     if (timer) clearTimeout(timer);
     timer = null;
   };
-  const cancelOnScroll = () => {
+  const cancelAndReset = () => {
     cancel();
     sent = null;
   };
   document.addEventListener('mousedown', cancel, true);
-  document.addEventListener('scroll', cancelOnScroll, true);
+  document.addEventListener('input', cancelAndReset, true);
+  document.addEventListener('keyup', cancelAndReset, true);
+  document.addEventListener('scroll', cancelAndReset, true);
   document.addEventListener('mouseleave', cancel);
   window.addEventListener('blur', cancel);
 }

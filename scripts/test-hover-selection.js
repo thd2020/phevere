@@ -418,11 +418,12 @@ hover.start();
     'in-page trigger with hover disabled looks up active selection',
   );
 
-  // 6. Wire passive hover + onRequest and verify dwell on selection vs adjacent word.
+  // 6. Wire passive hover + onRequest and verify dwell on selection vs adjacent word,
+  //    plus live inspectPoint meta and input/keyup cache invalidation.
   const pageSent = [];
   let triggerPage = null;
   wireInPageHover(
-    (sx, sy, word, requested, kind) => pageSent.push({ sx, sy, word, requested: !!requested, kind }),
+    (sx, sy, word, requested, meta) => pageSent.push({ sx, sy, word, requested: !!requested, ...(meta ? { meta } : {}) }),
     (answer) => { triggerPage = answer; },
   );
   const fireMove = (x, y) => {
@@ -442,36 +443,45 @@ hover.start();
   fireMove(110, 18);
   assert.deepEqual(
     pageSent,
-    [{ sx: 210, sy: 118, word: 'Christian', requested: false, kind: 'hover' }],
+    [{ sx: 210, sy: 118, word: 'Christian', requested: false }],
     'in-page passive hover fires on adjacent word without clearing selection',
   );
-  // Explicit trigger on multi-word selection ("mendicant Christian") -> looks up full phrase.
+  // Editing text (input/keyup) clears the cached hovered word so hovering the same box re-emits.
+  pageSent.length = 0;
+  for (const fn of docListeners.get('keyup') || []) fn();
+  fireMove(110, 18);
+  assert.deepEqual(
+    pageSent,
+    [{ sx: 210, sy: 118, word: 'Christian', requested: false }],
+    'keyup clears in-page hover cache so an edited word re-emits right away',
+  );
+  // Explicit trigger on multi-word selection ("mendicant Christian") -> pointInSelection=true + selectionText.
   pageSent.length = 0;
   mockSelText = 'mendicant Christian';
   mockSelRects = [wordRects[0].rect, wordRects[1].rect];
-  triggerPage(110, 18, 210, 118, true);
+  triggerPage(110, 18, 210, 118, true, 7);
   assert.deepEqual(
-    pageSent,
-    [{ sx: 210, sy: 118, word: 'mendicant Christian', requested: true, kind: 'selection' }],
-    'in-page trigger on multi-word selection looks up the full selection',
+    plain(pageSent),
+    [{ sx: 210, sy: 118, word: '', requested: true, meta: { hasSelection: true, selectionText: 'mendicant Christian', pointInSelection: true, seq: 7 } }],
+    'in-page trigger on multi-word selection reports pointInSelection and full selection text',
   );
-  // Explicit trigger moved onto "order" on line 2 -> looks up "order".
+  // Explicit trigger moved onto "order" on line 2 -> reports hovered word + selectionText with pointInSelection=false.
   pageSent.length = 0;
-  triggerPage(30, 38, 130, 138, true);
+  triggerPage(30, 38, 130, 138, true, 8);
   assert.deepEqual(
-    pageSent,
-    [{ sx: 130, sy: 138, word: 'order', requested: true, kind: 'hover' }],
-    'in-page trigger moved onto unselected word looks up that word',
+    plain(pageSent),
+    [{ sx: 130, sy: 138, word: 'order', requested: true, meta: { hasSelection: true, selectionText: 'mendicant Christian', pointInSelection: false, seq: 8 } }],
+    'in-page trigger moved onto unselected word reports that word alongside the selection',
   );
-  // Explicit trigger on blank space with NO selection sends kind='empty' so unfocused popups can fall back.
+  // Explicit trigger on blank space with NO selection still replies so main can fall back or drop stale holds.
   pageSent.length = 0;
   mockSelText = '';
   mockSelRects = [];
-  triggerPage(250, 100, 350, 200, true);
+  triggerPage(250, 100, 350, 200, true, 9);
   assert.deepEqual(
-    pageSent,
-    [{ sx: 350, sy: 200, word: '', requested: true, kind: 'empty' }],
-    'in-page trigger on blank space without selection emits kind=empty',
+    plain(pageSent),
+    [{ sx: 350, sy: 200, word: '', requested: true, meta: { hasSelection: false, selectionText: '', pointInSelection: false, seq: 9 } }],
+    'in-page trigger on blank space without selection emits empty word and empty selection',
   );
   // Selection inside an <input> element is recognised by getActiveSelection / resolveTargetAtPoint.
   fakeDoc.activeElement = {
@@ -489,6 +499,73 @@ hover.start();
   );
   fakeDoc.activeElement = null;
 
+  // 7. Typing invalidation: replacing a selected word or editing a hovered word in place immediately
+  //    clears the stale selection hold and reads the new word, while typing elsewhere with a parked
+  //    cursor over an UNCHANGED word does NOT repeatedly pop up and steal focus!
+  emitted.length = 0;
+  let typingSeq = 0;
+  let editedWord = 'original';
+  const editHover = new HoverLookupService({
+    dwellMs: 200,
+    cooldownMs: 900,
+    cursor: { point: () => ({ x: 100, y: 100 }) },
+    getTypingSeq: () => typingSeq,
+    getWordAtPoint: (x, y) => ({ text: editedWord, x, y, pointInSelection: false }),
+    skipOcr: () => true,
+  });
+  editHover.start();
+  // Select "original" (e.g. double-click), then type "changed" to overwrite it without clicking.
+  editHover.holdForSelection({ x: 100, y: 100 }, { text: 'original' });
+  assert.equal(editHover.isHeldBySelection(), true);
+  typingSeq += 1;
+  editedWord = 'changed';
+  assert.equal(editHover.isHeldBySelection(), false, 'typing clears stale selection hold immediately');
+  const probed = await editHover.probeAtPoint(100, 100);
+  assert.equal(probed.word, 'changed', 'probeAtPoint immediately reads the edited word');
+  assert.equal(probed.pointInSelection, false);
+  // Move back onto a fresh spot so passive hover emits "changed" once.
+  editHover.forgetLastEmit();
+  typingSeq += 1;
+  await editHover.tick();
+  now += 250;
+  await editHover.tick();
+  assert.deepEqual(emitted, ['changed'], 'passive hover emits the edited word');
+  // Typing elsewhere while the mouse stays parked on UNCHANGED "changed": must NOT re-emit!
+  emitted.length = 0;
+  typingSeq += 1;
+  await editHover.tick();
+  now += 500;
+  await editHover.tick();
+  assert.deepEqual(emitted, [], 'typing while mouse is parked on an unchanged word must not spam pop-ups');
+  // Actually editing "changed" -> "updated" under the cursor DOES emit "updated" right away!
+  typingSeq += 1;
+  editedWord = 'updated';
+  await editHover.tick();
+  now += 250;
+  await editHover.tick();
+  assert.deepEqual(emitted, ['updated'], 'editing the word under the cursor emits the new word without moving mouse');
+  editHover.stop();
+
+  // 8. Explicit pointInSelection=false alongside hasSelection=true must NOT skip OCR or falsely match selection!
+  let triggerOcrSaw = 0;
+  const ocrAwayHover = new HoverLookupService({
+    dwellMs: 0,
+    cooldownMs: 0,
+    cursor: { point: () => ({ x: 400, y: 200 }) },
+    getWordAtPoint: (x, y) => ({ text: '', x, y, hasSelection: true, pointInSelection: false, selectionText: 'elsewhere' }),
+    skipTriggerOcr: () => {
+      triggerOcrSaw += 1;
+      return true;
+    },
+  });
+  ocrAwayHover.start();
+  const resAway = await ocrAwayHover.probeAtPoint(400, 200);
+  assert.equal(resAway.pointInSelection, false, 'explicit pointInSelection=false must stay false even when hasSelection=true and text is empty');
+  assert.equal(resAway.liveSelection, true);
+  assert.equal(resAway.selectionText, 'elsewhere');
+  assert.equal(triggerOcrSaw, 1, 'probeAtPoint still checks OCR when pointInSelection is explicitly false');
+  ocrAwayHover.stop();
+
   finished = true;
-  console.log('Hover selection passed: spatial external + in-page rules verified (in-flight drop, unknown-point hold, own-window click, adjacent word hover, live OS selection + trigger, blank-space fallback, multi-word DOM selection rects).');
+  console.log('Hover selection passed: spatial external + in-page rules and typing invalidation verified.');
 })().catch((error) => { console.error(error); process.exit(1); });

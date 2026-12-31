@@ -400,26 +400,55 @@ const TRIGGER_AFTER_SELECTION_MAX_MS = 60_000;
 let nativeSelectionHandlerRegistered = false;
 let lastSelectedText = '';
 let lastSelectionEvent: ContextEvent | null = null;
-/** Latest external selection while its hold is still active (survives passive hover updates). */
-let activeExternalSelection: ContextEvent | null = null;
+/** Latest true text selection (UIA/AX/PRIMARY or in-app manual); never overwritten by passive hovers. */
+let lastTrueSelection: ContextEvent | null = null;
+/** WebContents ID for an in-app manual selection so we know when that page's selection collapses. */
+let lastTrueSelectionWinId: number | null = null;
+/** Typing sequence when `lastTrueSelection` was captured (used when hover is disabled). */
+let lastTrueSelectionTypingSeq = 0;
+/** Monotonic sequence for trigger shortcut lookups; drops stale async replies so two pop-ups never open. */
+let triggerLookupSeq = 0;
+/** Timestamp of the last trigger-initiated lookup; prevents a concurrent selection debounce from double-opening. */
+let lastTriggerHandledAt = 0;
+
+function readNativeTypingSeq(): number {
+  return typeof nativeSelectionService !== 'undefined' &&
+    typeof nativeSelectionService?.getTypingSeq === 'function'
+    ? nativeSelectionService.getTypingSeq()
+    : 0;
+}
 
 /** Keep selection timestamps strictly increasing so a late getLastSelection cannot beat a newer popup-text. */
-function setLastSelectionEvent(event: ContextEvent): void {
+function setLastSelectionEvent(event: ContextEvent, senderWinId?: number): void {
   const prev = lastSelectionEvent && lastSelectionEvent.timestamp ? lastSelectionEvent.timestamp : 0;
   const raw = typeof event.timestamp === 'number' && event.timestamp > 0 ? event.timestamp : Date.now();
-  lastSelectionEvent = { ...event, timestamp: Math.max(raw, prev + 1) };
-  lastSelectedText = event.text || '';
-  if (event.origin === 'selection') {
-    activeExternalSelection = lastSelectionEvent;
+  const stamped: ContextEvent = { ...event, timestamp: Math.max(raw, prev + 1) };
+  if (event.origin === 'selection' || event.origin === 'manual') {
+    lastTrueSelection = stamped;
+    lastTrueSelectionWinId = event.origin === 'manual' && typeof senderWinId === 'number' ? senderWinId : null;
+    lastTrueSelectionTypingSeq = readNativeTypingSeq();
     const pt =
       eventCoordSpace(event) === 'physical'
         ? physicalToDip(event.x, event.y)
         : { x: event.x, y: event.y };
-    hoverLookup?.holdForSelection(pt, { text: event.text });
+    hoverLookup?.holdForSelection(pt, { text: event.text, internal: event.origin === 'manual' });
+    // If an explicit Alt+C trigger just opened a different hovered word while this selection
+    // was still debouncing (UIA or in-app mouseup timer), keep lastSelectionEvent on the
+    // opened hover word so it is never overwritten mid-load.
+    if (
+      monitorSettings.mode === 'shortcut' &&
+      Date.now() - lastTriggerHandledAt < 1200 &&
+      lastSelectionEvent?.origin === 'hover' &&
+      lastSelectionEvent.requested === true
+    ) {
+      return;
+    }
   }
+  lastSelectionEvent = stamped;
+  lastSelectedText = event.text || '';
 }
 
-/** Hover yields only while the pointer is on or near an active external selection (spatial rule). */
+/** Hover yields only while the pointer is on or near an active selection (spatial rule). */
 function hoverYieldsToSelection(point?: { x: number; y: number }): boolean {
   if (!hoverLookup) return false;
   return hoverLookup.isPointHeldBySelection(point ?? screen.getCursorScreenPoint());
@@ -516,8 +545,11 @@ let lastPopupText: string = '';
 let lastPopupAt: number = 0;
 /** Latest strip still loading or collapsed — retarget here instead of spawning another. */
 let inFlightPopup: BrowserWindow | null = null;
-/** Where each strip was last asked to open, and for which word. */
-const stripTargets = new WeakMap<BrowserWindow, { x: number; y: number; space: ScreenCoordSpace; text: string }>();
+/** Where each strip was last asked to open, for which word, and its monotonic stamp. */
+const stripTargets = new WeakMap<
+  BrowserWindow,
+  { x: number; y: number; space: ScreenCoordSpace; text: string; timestamp?: number }
+>();
 /** Popups that started closing; they are still in popupWindows until 'closed'. */
 const closingPopups = new WeakSet<BrowserWindow>();
 /** Popups the user pinned open; they ignore blur/outside clicks and are not reused for new lookups. */
@@ -649,6 +681,167 @@ function syncGlobalMonitorShortcuts(): void {
   }
 }
 
+type DynamicTriggerDecision =
+  | {
+      kind: 'selection';
+      text: string;
+      x: number;
+      y: number;
+      space: ScreenCoordSpace;
+      origin: 'selection' | 'manual';
+      /** True when resolved via blank-space or stored fallback (do not move `heldPoint` onto blank space). */
+      fromFallback?: boolean;
+    }
+  | { kind: 'word'; text: string; x: number; y: number; space: 'dip' }
+  | { kind: 'none' };
+
+/**
+ * Universal spatial trigger rule across external apps and Phevere's own windows:
+ *   1. Cursor directly on the active selection → whole selection wins.
+ *   2. Cursor away on another actual word → hovered word wins.
+ *   3. Cursor on blank/white space → fall back to the active selection.
+ * If a live selection exists right now but was rejected (>2000 chars or punctuation-only),
+ * do not replay an unrelated older stored selection.
+ */
+function resolveDynamicTrigger(input: {
+  cursor: { x: number; y: number };
+  word?: string;
+  hasLiveSelection?: boolean;
+  selectionText?: string;
+  pointInSelection?: boolean;
+  selectionOrigin: 'selection' | 'manual';
+  fallbackSelection?: ContextEvent | null;
+}): DynamicTriggerDecision {
+  const rawSel = (input.selectionText || '').trim();
+  const liveSel = rawSel && rawSel.length <= 2000 && isLookupWorthy(rawSel) ? rawSel : '';
+  const liveRejected = (!!input.hasLiveSelection || !!rawSel) && !liveSel;
+  const word = (input.word || '').trim();
+  const fb = input.fallbackSelection && (input.fallbackSelection.text || '').trim() ? input.fallbackSelection : null;
+
+  if (input.pointInSelection) {
+    if (liveSel) {
+      return {
+        kind: 'selection',
+        text: liveSel,
+        x: input.cursor.x,
+        y: input.cursor.y,
+        space: 'dip',
+        origin: input.selectionOrigin,
+        fromFallback: false,
+      };
+    }
+    if (liveRejected) return { kind: 'none' };
+    if (fb) {
+      return {
+        kind: 'selection',
+        text: fb.text.trim(),
+        x: fb.x,
+        y: fb.y,
+        space: eventCoordSpace(fb),
+        origin: fb.origin === 'manual' ? 'manual' : 'selection',
+        fromFallback: true,
+      };
+    }
+  }
+
+  if (word) {
+    return { kind: 'word', text: word, x: input.cursor.x, y: input.cursor.y, space: 'dip' };
+  }
+
+  if (liveSel) {
+    return {
+      kind: 'selection',
+      text: liveSel,
+      x: input.cursor.x,
+      y: input.cursor.y,
+      space: 'dip',
+      origin: input.selectionOrigin,
+      fromFallback: true,
+    };
+  }
+  if (liveRejected) return { kind: 'none' };
+  if (fb) {
+    return {
+      kind: 'selection',
+      text: fb.text.trim(),
+      x: fb.x,
+      y: fb.y,
+      space: eventCoordSpace(fb),
+      origin: fb.origin === 'manual' ? 'manual' : 'selection',
+      fromFallback: true,
+    };
+  }
+  return { kind: 'none' };
+}
+
+function activeTriggerFallback(hover: HoverLookupService | null, now: number, dropManualWinId?: number): ContextEvent | null {
+  if (typeof dropManualWinId === 'number' && lastTrueSelectionWinId === dropManualWinId) {
+    lastTrueSelection = null;
+    lastTrueSelectionWinId = null;
+    hover?.clearSelectionHold();
+  }
+  if (
+    lastTrueSelection &&
+    (lastTrueSelection.text || '').trim() &&
+    now - lastTrueSelection.timestamp <= TRIGGER_AFTER_SELECTION_MAX_MS &&
+    (!hover || hover.isHeldBySelection(now))
+  ) {
+    return lastTrueSelection;
+  }
+  return null;
+}
+
+function openLookupFromTrigger(decision: DynamicTriggerDecision, senderWinId?: number): void {
+  if (decision.kind === 'none') return;
+  const now = Date.now();
+  lastTriggerHandledAt = now;
+  const ev: ContextEvent = {
+    text: decision.text,
+    x: decision.x,
+    y: decision.y,
+    timestamp: now,
+    origin: decision.kind === 'word' ? 'hover' : decision.origin,
+    coordSpace: decision.space,
+    confidence: 0.95,
+    ...(decision.kind === 'word' ? { requested: true } : {}),
+  };
+  // Update popup's active target without clobbering lastTrueSelection when following a hovered word.
+  const prev = lastSelectionEvent && lastSelectionEvent.timestamp ? lastSelectionEvent.timestamp : 0;
+  lastSelectionEvent = { ...ev, timestamp: Math.max(now, prev + 1) };
+  lastSelectedText = decision.text;
+  if (decision.kind === 'selection') {
+    const keepExistingHold =
+      decision.fromFallback === true &&
+      !!lastTrueSelection &&
+      lastTrueSelection.text.trim() === decision.text.trim() &&
+      !!hoverLookup?.isHeldBySelection(now);
+    if (!keepExistingHold) {
+      lastTrueSelection = lastSelectionEvent;
+      lastTrueSelectionWinId =
+        decision.origin === 'manual'
+          ? (typeof senderWinId === 'number' ? senderWinId : lastTrueSelectionWinId)
+          : null;
+      lastTrueSelectionTypingSeq = readNativeTypingSeq();
+      // Only pin heldPoint to the cursor when the cursor was directly on the selection;
+      // blank-space triggers must never drag heldPoint onto empty space and block nearby OCR.
+      if (decision.fromFallback !== true) {
+        const pt =
+          decision.space === 'physical'
+            ? physicalToDip(decision.x, decision.y)
+            : { x: decision.x, y: decision.y };
+        hoverLookup?.holdForSelection(pt, { text: decision.text, internal: decision.origin === 'manual' });
+      }
+    }
+  }
+  try {
+    mainWindow?.webContents.send('selection-changed', decision.text);
+  } catch {
+    /* ignore */
+  }
+  rememberLookupSource(lastSelectionEvent);
+  createPopupWindow(decision.x, decision.y, decision.space, true);
+}
+
 function openStoredSelectionForTrigger(ev: ContextEvent | null, now = Date.now()): boolean {
   if (!ev || !String(ev.text || '').trim()) {
     log.debug('main', 'Trigger shortcut: no stored selection');
@@ -663,10 +856,12 @@ function openStoredSelectionForTrigger(ev: ContextEvent | null, now = Date.now()
     log.debug('main', 'Trigger shortcut: selection too old', { ageMs: age });
     return false;
   }
+  lastTriggerHandledAt = now;
   // Sync lastSelectionEvent before createPopupWindow reads it (a passive hover may have
-  // overwritten lastSelectionEvent while activeExternalSelection stayed held).
+  // overwritten lastSelectionEvent while lastTrueSelection stayed held).
   if (lastSelectionEvent !== ev) {
-    lastSelectionEvent = ev;
+    const prev = lastSelectionEvent && lastSelectionEvent.timestamp ? lastSelectionEvent.timestamp : 0;
+    lastSelectionEvent = { ...ev, timestamp: Math.max(now, prev + 1) };
     lastSelectedText = ev.text || '';
   }
   // The word was met in the window still in front: note it now, before the pop-up takes focus.
@@ -675,123 +870,230 @@ function openStoredSelectionForTrigger(ev: ContextEvent | null, now = Date.now()
   return true;
 }
 
+/** True when `p` sits directly over one of our visible collapsed 36px icon strips. */
+function isCursorOverCollapsedStrip(p: { x: number; y: number }): boolean {
+  return popupWindows.some((w) => {
+    if (!w || w.isDestroyed()) return false;
+    if (typeof w.isVisible === 'function' && !w.isVisible()) return false;
+    if (typeof w.isMinimized === 'function' && w.isMinimized()) return false;
+    const b = typeof w.getBounds === 'function' ? w.getBounds() : null;
+    if (!b || b.height > 64) return false;
+    return p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
+  });
+}
+
+/**
+ * Find the topmost visible Phevere text page containing `p` (skipping overlays and 36px icon strips).
+ * Always-on-top windows (expanded pop-ups, quick panel, pinned OCR screenshots) strictly outrank
+ * focused normal windows underneath so a focused mainWindow never steals triggers from a floating window.
+ */
+function findPhevereTextWindowAt(
+  p: { x: number; y: number },
+  scope: 'alwaysOnTop' | 'focused' | 'all' | boolean = 'focused',
+): BrowserWindow | null {
+  const mode: 'alwaysOnTop' | 'focused' | 'all' =
+    typeof scope === 'boolean' ? (scope ? 'all' : 'focused') : scope;
+  const isTextCandidate = (w: BrowserWindow | null | undefined): boolean => {
+    if (!w || w.isDestroyed() || isOcrOverlayWindow(w)) return false;
+    if (typeof w.isVisible === 'function' && !w.isVisible()) return false;
+    if (typeof w.isMinimized === 'function' && w.isMinimized()) return false;
+    if (typeof w.isFocusable === 'function' && !w.isFocusable()) return false;
+    const b = typeof w.getBounds === 'function' ? w.getBounds() : w.getContentBounds?.();
+    if (!b) return false;
+    // Skip collapsed icon strips (<= 64px tall); they have toolbar buttons, not lookup text.
+    if (popupWindows.includes(w) && b.height <= 64) return false;
+    return p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
+  };
+  const isTopmost = (w: BrowserWindow | null | undefined): boolean =>
+    !!w && typeof w.isAlwaysOnTop === 'function' && w.isAlwaysOnTop();
+
+  const focused = BrowserWindow.getFocusedWindow();
+  const all = typeof BrowserWindow.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : [];
+
+  // 1. Always-on-top focused window first (e.g. focused pinned pop-up / quick panel / OCR result).
+  if (focused && isTopmost(focused) && isTextCandidate(focused)) {
+    return focused;
+  }
+
+  // 2. Expanded pop-ups are always-on-top; check newest focus first.
+  const orderedPopups = [...popupFocusOrder].reverse().concat([...popupWindows].reverse());
+  for (const w of orderedPopups) {
+    if (isTextCandidate(w)) return w;
+  }
+
+  // 3. Other always-on-top focusable Phevere windows (quick panel, pinned OCR screenshots).
+  for (const w of all) {
+    if (isTopmost(w) && isTextCandidate(w)) return w;
+  }
+
+  if (mode === 'alwaysOnTop') return null;
+
+  // 4. Focused normal Phevere window (e.g. mainWindow / settingsWindow), ONLY when cursor is inside it.
+  if (focused && isTextCandidate(focused)) {
+    return focused;
+  }
+
+  // 5. Unfocused visible Phevere windows (only when native OS Z-order confirmed `own: true`,
+  //    e.g. mainWindow sitting directly under the cursor while a strip pop-up holds focus).
+  if (mode === 'all') {
+    for (const w of all) {
+      if (isTextCandidate(w)) return w;
+    }
+  }
+  return null;
+}
+
 function onTriggerShortcutAfterSelection(): void {
   if (monitorSettings.mode !== 'shortcut') {
     return;
   }
+  if (hasOpenOcrOverlay()) return;
   const now = Date.now();
   const hover = hoverLookup && hoverLookup.isRunning() ? hoverLookup : null;
-  // Spatial rule inside Phevere's own windows too: ask the page under the pointer so live
-  // DOM selection rects vs word-under-pointer settle it immediately, with no debounce race.
-  if (askPageForHoverWord(!!hover)) return;
+  if (hover?.isPointerDown?.()) return;
 
-  const ev = lastSelectionEvent;
-  if (!hover) {
-    openStoredSelectionForTrigger(activeExternalSelection || ev, now);
+  const seq = ++triggerLookupSeq;
+  const cursor =
+    hover && typeof hover.getCursorPoint === 'function'
+      ? hover.getCursorPoint()
+      : screen.getCursorScreenPoint();
+
+  // Z-order for Phevere windows:
+  //   1) Always-on-top text windows (expanded pop-ups, quick panel, pinned OCR)
+  //   2) Collapsed 36px icon strips (sit above normal windows, contain no lookup text)
+  //   3) Focused normal Phevere windows (mainWindow / settingsWindow) when cursor is inside them
+  const ownAlwaysOnTop = findPhevereTextWindowAt(cursor, 'alwaysOnTop');
+  if (ownAlwaysOnTop) {
+    askPageAt(ownAlwaysOnTop, cursor, !!hover, seq);
     return;
   }
 
-  // Fast path: if the pointer has not moved off the active selection point or stored hover
-  // word, open it at once. Otherwise probe under the pointer: if it is on a selection (e.g.
-  // far end of a wide selection) or blank space with an active selection, the selection opens;
-  // if it moved onto another word, that word opens.
-  if (activeExternalSelection && hover.isHeldBySelection(now) && now - activeExternalSelection.timestamp <= TRIGGER_AFTER_SELECTION_MAX_MS) {
-    const selAt =
-      eventCoordSpace(activeExternalSelection) === 'physical'
-        ? physicalToDip(activeExternalSelection.x, activeExternalSelection.y)
-        : { x: activeExternalSelection.x, y: activeExternalSelection.y };
-    if (hover.pointerNear(selAt.x, selAt.y, 6)) {
-      openStoredSelectionForTrigger(activeExternalSelection, now);
-      return;
+  if (isCursorOverCollapsedStrip(cursor)) {
+    const fb = hover
+      ? activeTriggerFallback(hover, now)
+      : lastTrueSelection || lastSelectionEvent;
+    if (fb && fb.origin !== 'search' && now - fb.timestamp <= TRIGGER_AFTER_SELECTION_MAX_MS) {
+      openLookupFromTrigger({
+        kind: 'selection',
+        text: fb.text.trim(),
+        x: fb.x,
+        y: fb.y,
+        space: eventCoordSpace(fb),
+        origin: fb.origin === 'manual' ? 'manual' : 'selection',
+        fromFallback: true,
+      });
     }
-  }
-  if (ev && ev.origin === 'hover' && now - ev.timestamp <= TRIGGER_AFTER_SELECTION_MAX_MS) {
-    const at = eventCoordSpace(ev) === 'physical' ? physicalToDip(ev.x, ev.y) : { x: ev.x, y: ev.y };
-    if (hover.pointerNear(at.x, at.y, 6)) {
-      openStoredSelectionForTrigger(ev, now);
-      return;
-    }
+    return;
   }
 
-  // The word (or live selection under the pointer) comes back marked `requested`, which opens it.
+  const ownFocused = findPhevereTextWindowAt(cursor, 'focused');
+  if (ownFocused) {
+    askPageAt(ownFocused, cursor, !!hover, seq);
+    return;
+  }
+
+  // Hover disabled: invalidate stale selection if the user typed since capturing it,
+  // then open the stored selection directly.
+  if (!hover) {
+    if (lastTrueSelection && readNativeTypingSeq() !== lastTrueSelectionTypingSeq) {
+      lastTrueSelection = null;
+      lastTrueSelectionWinId = null;
+      lastSelectionEvent = null;
+      lastSelectedText = '';
+      return;
+    }
+    openStoredSelectionForTrigger(lastTrueSelection || lastSelectionEvent, now);
+    return;
+  }
+
+  // Dynamic live inspection at the current cursor: never replay a cached word from 60s ago,
+  // and never let an open/focused pop-up block reading a word elsewhere on screen.
+  if (typeof hover.probeAtPoint === 'function') {
+    void hover.probeAtPoint(cursor.x, cursor.y).then((res) => {
+      if (seq !== triggerLookupSeq || monitorSettings.mode !== 'shortcut' || hasOpenOcrOverlay()) return;
+      if (hover.isPointerDown?.()) return;
+      if (res.own) {
+        const bgOwn = findPhevereTextWindowAt(cursor, 'all');
+        if (bgOwn) {
+          askPageAt(bgOwn, cursor, true, seq);
+          return;
+        }
+        const fb = activeTriggerFallback(hover, Date.now());
+        if (fb) {
+          openLookupFromTrigger({
+            kind: 'selection',
+            text: fb.text.trim(),
+            x: fb.x,
+            y: fb.y,
+            space: eventCoordSpace(fb),
+            origin: fb.origin === 'manual' ? 'manual' : 'selection',
+            fromFallback: true,
+          });
+        }
+        return;
+      }
+
+      // While a brand-new drag/double-click is settling and UIA has not seen the new selection
+      // or a hovered word yet, do not replay a stale previous selection.
+      if (res.selectionPending && !res.selectionText && !res.word) {
+        return;
+      }
+
+      const fallback = res.selectionPending ? null : activeTriggerFallback(hover, Date.now());
+      let liveSelText = res.selectionText;
+      if (
+        liveSelText &&
+        fallback &&
+        fallback.origin === 'selection' &&
+        fallback.text.length > liveSelText.length &&
+        fallback.text.startsWith(liveSelText)
+      ) {
+        liveSelText = fallback.text;
+      }
+      const decision = resolveDynamicTrigger({
+        cursor,
+        word: res.word,
+        hasLiveSelection: res.liveSelection,
+        selectionText: liveSelText,
+        pointInSelection: res.pointInSelection,
+        selectionOrigin: 'selection',
+        fallbackSelection: fallback,
+      });
+      openLookupFromTrigger(decision);
+    });
+    return;
+  }
+
+  // Fallback for minimal mocks without probeAtPoint.
   hover.requestNow();
-  log.debug('main', 'Trigger shortcut: reading under the pointer');
 }
 
-/**
- * The trigger shortcut over a Phevere window: always-on-top focusable windows (floating/pinned
- * pop-ups, quick panel, pinned OCR screenshots) sit above everything — even above a focused
- * normal Phevere window underneath — so check them first in front-to-back order, then fall
- * back to the focused normal Phevere window.
- */
 function askPageForHoverWord(allowHover = true): boolean {
   const p = screen.getCursorScreenPoint();
-  if (askOwnWindowAt(p.x, p.y, allowHover, true)) return true;
-  if (phevereWindowFocused(mainWindow, popupWindows, settingsWindow, ocrOverlayWindows.keys(), externalWindows)) {
-    const win = BrowserWindow.getFocusedWindow();
-    if (!win || win.isDestroyed() || isOcrOverlayWindow(win)) return false;
-    askPageAt(win, p, allowHover);
-    return true;
-  }
-  return false;
+  const win = findPhevereTextWindowAt(p, false);
+  if (!win) return false;
+  askPageAt(win, p, allowHover, ++triggerLookupSeq);
+  return true;
 }
 
-function askPageAt(win: BrowserWindow, p: { x: number; y: number }, allowHover = true): void {
+function askPageAt(win: BrowserWindow, p: { x: number; y: number }, allowHover = true, seq?: number): void {
   const c = win.getContentBounds();
   const zoom = win.webContents.getZoomFactor() || 1;
-  const payload: { x: number; y: number; screenX: number; screenY: number; allowHover?: boolean } = {
+  const payload: { x: number; y: number; screenX: number; screenY: number; allowHover?: boolean; seq?: number } = {
     x: (p.x - c.x) / zoom,
     y: (p.y - c.y) / zoom,
     screenX: p.x,
     screenY: p.y,
   };
   if (!allowHover) payload.allowHover = false;
+  if (typeof seq === 'number') payload.seq = seq;
   win.webContents.send('hover-word-request', payload);
 }
 
-/**
- * Pick the frontmost Phevere window containing `(x, y)` and ask it for the target there.
- * Skips overlays and non-focusable click-through windows (e.g. progressWindow).
- * Orders always-on-top windows above normal windows, with focused and `popupFocusOrder` first.
- */
 function askOwnWindowAt(x: number, y: number, allowHover = true, alwaysOnTopOnly = false): boolean {
-  const inside = (w: BrowserWindow | null | undefined, requireTop: boolean): boolean => {
-    if (!w || w.isDestroyed() || isOcrOverlayWindow(w)) return false;
-    if (typeof w.isVisible === 'function' && !w.isVisible()) return false;
-    if (typeof w.isMinimized === 'function' && w.isMinimized()) return false;
-    if (typeof w.isFocusable === 'function' && !w.isFocusable()) return false;
-    if (requireTop && (typeof w.isAlwaysOnTop !== 'function' || !w.isAlwaysOnTop())) return false;
-    if (typeof w.getBounds !== 'function') return false;
-    const b = w.getBounds();
-    return x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height;
-  };
-  const focused = BrowserWindow.getFocusedWindow();
-  const all = typeof BrowserWindow.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : [];
-  const topCandidates: BrowserWindow[] = [];
-  if (focused && inside(focused, true)) topCandidates.push(focused);
-  for (let i = popupFocusOrder.length - 1; i >= 0; i -= 1) {
-    const w = popupFocusOrder[i];
-    if (w && !topCandidates.includes(w) && inside(w, true)) topCandidates.push(w);
-  }
-  for (let i = all.length - 1; i >= 0; i -= 1) {
-    const w = all[i];
-    if (w && !topCandidates.includes(w) && inside(w, true)) topCandidates.push(w);
-  }
-  let win: BrowserWindow | undefined = topCandidates[0];
-  if (!win && !alwaysOnTopOnly) {
-    if (focused && inside(focused, false)) {
-      win = focused;
-    } else {
-      for (let i = all.length - 1; i >= 0; i -= 1) {
-        if (inside(all[i], false)) {
-          win = all[i];
-          break;
-        }
-      }
-    }
-  }
+  const win = findPhevereTextWindowAt({ x, y }, alwaysOnTopOnly ? 'alwaysOnTop' : 'all');
   if (!win) return false;
-  askPageAt(win, { x, y }, allowHover);
+  askPageAt(win, { x, y }, allowHover, ++triggerLookupSeq);
   return true;
 }
 
@@ -2045,9 +2347,15 @@ const createMainWindow = (): void => {
 function sendPopupText(win: BrowserWindow, text: string): void {
   const t = (text || '').trim();
   if (!t || !win || win.isDestroyed()) return;
+  const target = stripTargets.get(win);
   const ev = lastSelectionEvent;
   const same = ev && (ev.text || '').trim() === t;
-  const ts = same && ev.timestamp ? ev.timestamp : Date.now();
+  const ts =
+    target && target.text === t && target.timestamp
+      ? target.timestamp
+      : same && ev.timestamp
+        ? ev.timestamp
+        : Date.now();
   try {
     // Always send, even while the frame is loading — Chromium queues IPC for the
     // renderer. Skipping here dropped a correction until did-finish-load, which
@@ -2120,7 +2428,10 @@ function applyPanelTarget(
 ): void {
   try {
     if (!win || win.isDestroyed()) return;
-    stripTargets.set(win, { x, y, space, text });
+    const prevTs = stripTargets.get(win)?.timestamp ?? 0;
+    const lastEvTs = typeof lastSelectionEvent !== 'undefined' && lastSelectionEvent?.timestamp ? lastSelectionEvent.timestamp : 0;
+    const targetTs = Math.max(lastEvTs, Date.now(), prevTs + 1);
+    stripTargets.set(win, { x, y, space, text, timestamp: targetTs });
     const anchor = panelAnchors.get(win);
     const b = win.getBounds();
     const pt = space === 'physical' ? physicalToDip(x, y) : { x, y };
@@ -2205,7 +2516,10 @@ const createPopupWindow = (x: number, y: number, space: ScreenCoordSpace = 'dip'
       if (!win || win.isDestroyed()) return;
       // The load handlers below place the strip at this target, never at whatever
       // event came in last; a hover stored meanwhile in shortcut mode is not a request.
-      stripTargets.set(win, { x: px, y: py, space: stripSpace, text });
+      const prevTs = stripTargets.get(win)?.timestamp ?? 0;
+      const lastEvTs = typeof lastSelectionEvent !== 'undefined' && lastSelectionEvent?.timestamp ? lastSelectionEvent.timestamp : 0;
+      const targetTs = Math.max(lastEvTs, Date.now(), prevTs + 1);
+      stripTargets.set(win, { x: px, y: py, space: stripSpace, text, timestamp: targetTs });
       const stillStrip = isCollapsedStrip(win);
       if (!stillStrip) return;
       const placed = placePopupNearPoint(px, py, popupWidth, popupHeight, { space: stripSpace });
@@ -2301,7 +2615,13 @@ const createPopupWindow = (x: number, y: number, space: ScreenCoordSpace = 'dip'
                 },
               }, 'solid'));
   inFlightPopup = newPopupWindow;
-  stripTargets.set(newPopupWindow, { x, y, space, text: textForPopup });
+  stripTargets.set(newPopupWindow, {
+    x,
+    y,
+    space,
+    text: textForPopup,
+    timestamp: Math.max(lastSelectionEvent?.timestamp ?? 0, nowTs),
+  });
   if (opensFull) {
     panelAnchors.set(newPopupWindow, { x, y, space, moved: false, side: panelPlace?.side });
     // Only a drag or resize by hand fires these, never setBounds (Windows and macOS only;
@@ -2505,8 +2825,8 @@ function wireContextCaptureHubOnce(): void {
 
     setLastSelectionEvent(event);
 
-    // Shortcut mode: store selection/hover for select-then-trigger, but only open the
-    // popup when explicitly requested or while the trigger chord is physically held.
+    // Shortcut mode: store selection/hover for select-then-trigger, but never let a passive
+    // hover finish while Alt+C is physically held and spawn a second pop-up alongside the trigger.
     if (
       monitorSettings.mode === 'shortcut' &&
       (event.origin === 'selection' || event.origin === 'hover' || event.origin === 'manual')
@@ -2517,7 +2837,11 @@ function wireContextCaptureHubOnce(): void {
         log.warn('main', 'selection-changed IPC failed', { err: String(e) });
       }
       const asked = event.requested === true;
-      if (asked || isAcceleratorPhysicallyHeld(monitorSettings.triggerShortcut)) {
+      const heldForSelection =
+        (event.origin === 'selection' || event.origin === 'manual') &&
+        isAcceleratorPhysicallyHeld(monitorSettings.triggerShortcut) &&
+        Date.now() - lastTriggerHandledAt > 1200;
+      if (asked || heldForSelection) {
         rememberLookupSource(event);
         createPopupWindow(event.x, event.y, eventCoordSpace(event), asked);
       }
@@ -3454,6 +3778,10 @@ function ensureHoverLookup(): HoverLookupService {
         }
         return { text: '', x, y };
       },
+      getTypingSeq: () =>
+        typeof nativeSelectionService.getTypingSeq === 'function'
+          ? nativeSelectionService.getTypingSeq()
+          : 0,
       onOwnWindow: (x, y) => {
         askOwnWindowAt(x, y, true);
       },
@@ -3463,38 +3791,36 @@ function ensureHoverLookup(): HoverLookupService {
           // If the live selection is longer than the native probe's cap and matches our
           // already-captured active selection prefix, keep the full text.
           if (
-            activeExternalSelection &&
+            lastTrueSelection &&
+            lastTrueSelection.origin === 'selection' &&
             hoverLookup?.isHeldBySelection() &&
-            activeExternalSelection.text.length > text.length &&
-            activeExternalSelection.text.startsWith(text)
+            lastTrueSelection.text.length > text.length &&
+            lastTrueSelection.text.startsWith(text)
           ) {
-            text = activeExternalSelection.text;
+            text = lastTrueSelection.text;
           }
-          contextCaptureHub.emit({
+          openLookupFromTrigger({
+            kind: 'selection',
             text,
             x,
             y,
-            timestamp: Date.now(),
+            space: 'dip',
             origin: 'selection',
-            coordSpace: 'dip',
-            confidence: 0.95,
-            requested: true,
           });
           return;
         }
         // Do not replay a stale previous selection while a brand-new drag is still settling.
         if (selectionPending) return;
-        if (activeExternalSelection && hoverLookup?.isHeldBySelection()) {
-          openStoredSelectionForTrigger(activeExternalSelection);
-        }
+        const fb = activeTriggerFallback(hoverLookup, Date.now());
+        if (fb) openStoredSelectionForTrigger(fb);
       },
       onEmptyForced: () => {
-        if (activeExternalSelection && hoverLookup?.isHeldBySelection()) {
-          openStoredSelectionForTrigger(activeExternalSelection);
-        }
+        const fb = activeTriggerFallback(hoverLookup, Date.now());
+        if (fb) openStoredSelectionForTrigger(fb);
       },
       onSelectionHoldCleared: () => {
-        activeExternalSelection = null;
+        lastTrueSelection = null;
+        lastTrueSelectionWinId = null;
       },
       isMouseDown: isPrimaryMouseDown,
       wasMousePressed: primaryMousePressedSinceLastPoll,
@@ -3503,6 +3829,7 @@ function ensureHoverLookup(): HoverLookupService {
         isPrimaryMouseDown() ||
         hasOpenOcrOverlay() ||
         phevereWindowFocused(mainWindow, popupWindows, settingsWindow, ocrOverlayWindows.keys(), externalWindows),
+      skipTriggerOcr: () => ocrScanInFlight || getOcrStatus().needsPack || !canCaptureWithoutPrompt(),
       skipOcr: (point) => {
         if (ocrScanInFlight) return true;
         if (point && hoverLookup?.isPointHeldBySelection(point)) return true;
@@ -3800,10 +4127,10 @@ ipcMain.handle(
 );
 
 /** Store last in-app selection without opening or moving a popup. */
-function rememberSelection(x: number, y: number, text: string): boolean {
+function rememberSelection(x: number, y: number, text: string, senderWinId?: number): boolean {
   const t = typeof text === 'string' ? text.trim() : '';
   if (!t || !isLookupWorthy(t)) return false;
-  setLastSelectionEvent(selectionToContext(t, x, y, 'manual'));
+  setLastSelectionEvent(selectionToContext(t, x, y, 'manual'), senderWinId);
   try {
     mainWindow?.webContents.send('selection-changed', t);
   } catch {
@@ -3813,71 +4140,81 @@ function rememberSelection(x: number, y: number, text: string): boolean {
 }
 
 /** In-app select-to-lookup uses the same monitor mode as UIA. */
-function rememberAndMaybeOpenPopup(x: number, y: number, text: string): void {
-  if (!rememberSelection(x, y, text)) return;
+function rememberAndMaybeOpenPopup(x: number, y: number, text: string, senderWinId?: number): void {
+  if (!rememberSelection(x, y, text, senderWinId)) return;
   if (monitorSettings.mode === 'off') return;
-  if (monitorSettings.mode === 'shortcut' && !isAcceleratorPhysicallyHeld(monitorSettings.triggerShortcut)) {
+  if (
+    monitorSettings.mode === 'shortcut' &&
+    (!isAcceleratorPhysicallyHeld(monitorSettings.triggerShortcut) || Date.now() - lastTriggerHandledAt <= 1200)
+  ) {
     return;
   }
   createPopupWindow(x, y);
 }
 
-ipcMain.on('remember-selection', (_event, { x, y, text }) => {
-  rememberSelection(x, y, text);
+ipcMain.on('remember-selection', (event, { x, y, text }) => {
+  rememberSelection(x, y, text, event.sender.id);
 });
 
-ipcMain.on('show-popup', (_event, { x, y, text, sentence }) => {
+ipcMain.on('show-popup', (event, { x, y, text, sentence }) => {
   if (monitorSettings.rememberSources && typeof sentence === 'string' && sentence.trim()) {
     noteLookupSource(String(text || ''), { origin: 'ocr', context: { app: 'Screen scan', sentence: sentence.trim() } });
   }
-  rememberAndMaybeOpenPopup(x, y, text);
+  rememberAndMaybeOpenPopup(x, y, text, event.sender.id);
 });
 
 // Hover (and spatial trigger-selection) inside a Phevere page (in-page-hover.ts): the native
-// hover skips our own windows, so the page checks live DOM selection rects vs word-under-pointer
-// itself and hands the result to the main process, under the same spatial rule as external apps.
-ipcMain.on('in-page-hover', (event, { x, y, text, requested, kind }) => {
-  if (isPrimaryMouseDown()) return;
-  if (kind === 'empty') {
-    // Pointer was on blank space/toolbar of an unfocused floating Phevere window:
-    // do not swallow a shortcut meant for an active selection in the external app behind it.
-    if (requested === true) {
-      const senderWin = BrowserWindow.fromWebContents(event.sender);
-      const focused = BrowserWindow.getFocusedWindow();
-      if (senderWin && senderWin !== focused && activeExternalSelection && hoverLookup?.isHeldBySelection()) {
-        openStoredSelectionForTrigger(activeExternalSelection);
-      }
+// hover skips our own windows, so the page returns live DOM selection geometry plus the word
+// under the pointer and main resolves it with the exact same rule as external apps.
+ipcMain.on(
+  'in-page-hover',
+  (
+    event,
+    payload: {
+      x?: number;
+      y?: number;
+      text?: string;
+      requested?: boolean;
+      hasSelection?: boolean;
+      selectionText?: string;
+      pointInSelection?: boolean;
+      seq?: number;
+    },
+  ) => {
+    if (isPrimaryMouseDown() || hasOpenOcrOverlay()) return;
+    const rawWord = String(payload?.text || '').trim();
+    const word = rawWord.length <= 64 ? rawWord : '';
+    const cursor = { x: Number(payload?.x) || 0, y: Number(payload?.y) || 0 };
+
+    if (payload?.requested === true) {
+      if (typeof payload.seq === 'number' && payload.seq !== triggerLookupSeq) return;
+      const liveSel = String(payload.selectionText || '').trim();
+      const hasLiveSel = payload.hasSelection === true || !!liveSel;
+      const decision = resolveDynamicTrigger({
+        cursor,
+        word: hoverLookup?.isRunning() ? word : '',
+        hasLiveSelection: hasLiveSel,
+        selectionText: liveSel,
+        pointInSelection: payload.pointInSelection === true,
+        selectionOrigin: 'manual',
+        fallbackSelection: activeTriggerFallback(hoverLookup, Date.now(), hasLiveSel ? undefined : event.sender.id),
+      });
+      openLookupFromTrigger(decision, liveSel ? event.sender.id : undefined);
+      return;
     }
-    return;
-  }
-  const raw = String(text || '').trim();
-  if (!raw) return;
-  if (kind === 'selection') {
-    if (requested !== true || raw.length > 2000) return;
+
+    if (!word || !hoverLookup?.isRunning()) return;
     contextCaptureHub.emit({
-      text: raw,
-      x: Number(x) || 0,
-      y: Number(y) || 0,
+      text: word,
+      x: cursor.x,
+      y: cursor.y,
       timestamp: Date.now(),
-      origin: 'manual',
+      origin: 'hover',
       coordSpace: 'dip',
       confidence: 0.95,
-      requested: true,
     });
-    return;
-  }
-  if (raw.length > 64 || !hoverLookup?.isRunning()) return;
-  contextCaptureHub.emit({
-    text: raw,
-    x: Number(x) || 0,
-    y: Number(y) || 0,
-    timestamp: Date.now(),
-    origin: 'hover',
-    coordSpace: 'dip',
-    confidence: 0.95,
-    ...(requested === true ? { requested: true } : {}),
-  });
-});
+  },
+);
 
 ipcMain.on('popup-set-pinned', (event, pinned: boolean) => {
   const win = BrowserWindow.fromWebContents(event.sender);
@@ -4992,7 +5329,18 @@ ipcMain.handle('wikipedia-get-cache-stats', () => {
 });
 
 // Search service IPC handlers
-ipcMain.handle('get-last-selection', () => {
+ipcMain.handle('get-last-selection', (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const target = win ? stripTargets.get(win) : undefined;
+  if (target && target.text) {
+    return {
+      text: target.text,
+      x: target.x,
+      y: target.y,
+      timestamp: target.timestamp || lastSelectionEvent?.timestamp || Date.now(),
+      coordSpace: target.space,
+    };
+  }
   return lastSelectionEvent;
 });
 

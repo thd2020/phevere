@@ -356,6 +356,23 @@ static bool elementSelectionAtPoint(AXUIElementRef el, CGPoint axPt, std::string
   return false;
 }
 
+static std::string oneElementSelectionInAncestors(AXUIElementRef start, int maxDepth = 8) {
+  if (!start) return {};
+  AXUIElementRef cur = static_cast<AXUIElementRef>(CFRetain(start));
+  for (int i = 0; i < maxDepth && cur; ++i) {
+    std::string t = oneElementSelection(cur);
+    if (!t.empty()) {
+      CFRelease(cur);
+      return t;
+    }
+    AXUIElementRef parent = copyParent(cur);
+    CFRelease(cur);
+    cur = parent;
+  }
+  if (cur) CFRelease(cur);
+  return {};
+}
+
 static bool selectionAtPointInAncestors(AXUIElementRef start, CGPoint axPt, std::string* outSelectionText,
                                         int maxDepth = 8) {
   if (!start) return false;
@@ -690,13 +707,14 @@ class AXSelectionMonitor {
   static bool trusted(bool prompt) { return isTrusted(prompt); }
 
   static void wordAtPoint(int x, int y, bool selectionPending, std::string* text, int* outX, int* outY,
-                          bool* isOwn, bool* hasSelection, bool* outSelectionPending,
+                          bool* isOwn, bool* hasSelection, bool* outPointInSelection, bool* outSelectionPending,
                           std::string* selectionText) {
     *text = "";
     *outX = x;
     *outY = y;
     if (isOwn) *isOwn = false;
     if (hasSelection) *hasSelection = false;
+    if (outPointInSelection) *outPointInSelection = false;
     if (outSelectionPending) *outSelectionPending = false;
     if (selectionText) selectionText->clear();
     if (!isTrusted(false)) {
@@ -731,17 +749,44 @@ class AXSelectionMonitor {
       return;
     }
 
-    if (!isSecureChain(el) && selectionAtPointInAncestors(el, axPt, selectionText, 8)) {
+    // Never read selection or hovered words from password/secure fields.
+    if (isSecureChain(el)) {
       CFRelease(el);
-      if (hasSelection) *hasSelection = true;
       return;
     }
 
-    if (selectionPending) {
+    if (selectionAtPointInAncestors(el, axPt, selectionText, 8)) {
       CFRelease(el);
       if (hasSelection) *hasSelection = true;
-      if (outSelectionPending) *outSelectionPending = true;
+      if (outPointInSelection) *outPointInSelection = true;
       return;
+    }
+
+    // Check hovered element's ancestors first (works even while a Phevere pop-up holds focus),
+    // then active non-Phevere focused element for blank-space fallback.
+    if (selectionText && selectionText->empty()) {
+      std::string elSel = oneElementSelectionInAncestors(el, 8);
+      if (!elSel.empty()) {
+        if (hasSelection) *hasSelection = true;
+        *selectionText = clampUtf8(elSel, 2000);
+      }
+    }
+    if (selectionText && selectionText->empty()) {
+      if (AXUIElementRef focused = copyFocusedElement()) {
+        if (pidOf(focused) != selfPid && pidOf(focused) == pidOf(el) && !isSecureChain(focused)) {
+          std::string focusedSel = oneElementSelectionInAncestors(focused, 8);
+          if (!focusedSel.empty()) {
+            if (hasSelection) *hasSelection = true;
+            *selectionText = clampUtf8(focusedSel, 2000);
+          }
+        }
+        CFRelease(focused);
+      }
+    }
+
+    if (selectionPending) {
+      if (hasSelection) *hasSelection = true;
+      if (outSelectionPending) *outSelectionPending = true;
     }
 
     AXValueRef pointVal = AXValueCreate(axValueType(kAXValueCGPointType), &axPt);
@@ -866,16 +911,23 @@ class AXSelectionMonitor {
 
   void emitFocusedSelection(bool fromGesture) {
     @autoreleasepool {
+      const pid_t selfPid = getpid();
       AXUIElementRef focused = copyFocusedElement();
       if (!focused) {
         if (fromGesture) {
           axLog("mouse-up: no focused AX element");
           NSRunningApplication* front = [[NSWorkspace sharedWorkspace] frontmostApplication];
-          startCaptureChain(0, 0, front ? front.processIdentifier : 0, true);
+          const pid_t frontPid = front ? front.processIdentifier : 0;
+          if (frontPid == selfPid) return;
+          startCaptureChain(0, 0, frontPid, true);
         }
         return;
       }
       const pid_t pid = pidOf(focused);
+      if (pid == selfPid) {
+        CFRelease(focused);
+        return;
+      }
       if (isSecureChain(focused)) {
         CFRelease(focused);
         axLog("skip secure field");
@@ -1048,6 +1100,10 @@ class AXSelectionMonitor {
       NSRunningApplication* front = [[NSWorkspace sharedWorkspace] frontmostApplication];
       if (!front) return;
       const pid_t pid = front.processIdentifier;
+      if (pid == getpid()) {
+        teardownObserver();
+        return;
+      }
       if (pid == observed_pid && ax_observer) return;
 
       teardownObserver();
@@ -1302,15 +1358,17 @@ class AXSelectionMonitorWrapper : public Napi::ObjectWrap<AXSelectionMonitorWrap
     int ox = x, oy = y;
     bool isOwn = false;
     bool hasSelection = false;
+    bool pointInSelection = false;
     bool outPending = false;
-    AXSelectionMonitor::wordAtPoint(x, y, pending, &text, &ox, &oy, &isOwn, &hasSelection, &outPending,
-                                    &selectionText);
+    AXSelectionMonitor::wordAtPoint(x, y, pending, &text, &ox, &oy, &isOwn, &hasSelection,
+                                    &pointInSelection, &outPending, &selectionText);
     Napi::Object out = Napi::Object::New(env);
     out.Set("text", Napi::String::New(env, text));
     out.Set("x", Napi::Number::New(env, ox));
     out.Set("y", Napi::Number::New(env, oy));
     if (isOwn) out.Set("own", Napi::Boolean::New(env, true));
     if (hasSelection) out.Set("hasSelection", Napi::Boolean::New(env, true));
+    out.Set("pointInSelection", Napi::Boolean::New(env, pointInSelection));
     if (outPending) out.Set("selectionPending", Napi::Boolean::New(env, true));
     if (!selectionText.empty()) out.Set("selectionText", Napi::String::New(env, selectionText));
     return out;
