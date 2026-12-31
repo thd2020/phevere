@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.4.4] - 2026-12-31
+
+### Added
+
+- Fast three-mode desktop screenshots with lazy OCR (2026-12-31): region captures now open immediately in **Original image** mode with zero OCR on shot for the fastest possible capture, and offer **Original image**, **Selectable image**, and **Plain text** modes in both the floating toolbar and the right-click menu; text recognition runs lazily on demand the first time you switch to Selectable image or Plain text and stays cached for that window.
+
+### Changed
+
+- Upgraded in-place text editing typography restoration (2026-12-31): editing text on top of a screenshot now measures real ink bounds, alphabetic baseline, anti-aliasing-corrected ink colour, solid or gradient background, slant, weight, and installed system fonts (sans, serif, monospace, and CJK) via render-by-synthesis matching so edited lines blend naturally both live and when copied or saved.
+- Clearer copy controls in the screenshot window (2026-12-31): **Copy image** now uses the standard overlapping-squares copy icon and **Copy all** uses a lined text-copy icon; **Copy all** appears only in **Selectable image** and **Plain text** modes, while **Original image** keeps only **Copy image** and **Plain text** hides **Copy image** in the toolbar.
+
+### Fixed
+
+- Cross-monitor seam screenshots staying in place (2026-12-31): captures drawn across the seam between two displays now stay in place across both monitors instead of snapping onto whichever display holds the midpoint, including when zooming or switching to Plain text and back.
+- Live hover, selection, and blank-space trigger consistency (2026-12-31): the trigger shortcut (`Alt+C`) and hover lookup now inspect live selections and the word under the pointer directly across external apps and Phevere's own windows without replaying stale cached hovers, spawning duplicate loading strips, or keeping old words after edits; triggering on blank space (including outside a focused Phevere window while text is selected inside it) opens the pop-up beside the selection itself rather than at the empty cursor.
+
 ## [4.4.3] - 2026-12-31
 
 ### Added
