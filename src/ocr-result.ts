@@ -11,7 +11,7 @@
 import './fonts';
 import '@phevere/core/ocr-view.css';
 import './ocr-result.css';
-import { OcrView, ocrBarHtml, type OcrViewHost } from '@phevere/core/ocr-view';
+import { OcrView, ocrBarHtml, type OcrViewHost, type OcrViewMode } from '@phevere/core/ocr-view';
 import { extractSentence } from '@phevere/core';
 import type { OcrPage } from '@phevere/core/ocr-layout';
 import type { UnitResult } from '@phevere/core/ocr-translate';
@@ -30,6 +30,14 @@ const api = (window as any).ocrResultAPI as {
     baseHeight?: number;
     supportsOpacity?: boolean;
     platform?: string;
+    initialMode?: 'original' | 'picture';
+    ocrState?: 'idle' | 'ready' | 'empty';
+  } | null>;
+  recognize: () => Promise<{
+    page: OcrPage;
+    ocrState: 'ready' | 'empty';
+    message?: string;
+    retryable?: boolean;
   } | null>;
   onPageUpdated: (cb: (page: OcrPage) => void) => () => void;
   onMenuAction: (cb: (msg: { action: string; value?: number }) => void) => () => void;
@@ -60,8 +68,9 @@ const api = (window as any).ocrResultAPI as {
   showContextMenu: (state: {
     pinned: boolean;
     hasText: boolean;
+    ocrEmpty?: boolean;
     canTranslate: boolean;
-    mode: 'picture' | 'text';
+    mode: OcrViewMode;
     translated: boolean;
     editing?: boolean;
     opacity: number;
@@ -126,6 +135,10 @@ async function start(): Promise<void> {
   if (!data) return;
 
   let page: OcrPage = pendingPage && pendingPage.blocks?.length ? pendingPage : data.page;
+  let ocrState: 'idle' | 'ready' | 'empty' =
+    pendingPage && pendingPage.blocks?.length
+      ? 'ready'
+      : data.ocrState || (page.blocks?.length ? 'ready' : 'idle');
   pendingPage = null;
   let pinned = Boolean(data.pinned);
   const supportsOpacity = data.supportsOpacity !== false;
@@ -133,7 +146,8 @@ async function start(): Promise<void> {
   let opacity = 1;
   let zoom = 1;
   let minZoom = 0.35;
-  let lastMode: 'picture' | 'text' = 'picture';
+  const initialMode: 'original' | 'picture' = data.initialMode || (ocrState === 'ready' ? 'picture' : 'original');
+  let lastMode: OcrViewMode = initialMode;
   let modeSeq = 0;
   let programmaticResize = 0;
   let savedPicBounds: Rect | null = null;
@@ -171,12 +185,16 @@ async function start(): Promise<void> {
     }
   };
 
+  let view: OcrView | null = null;
+
   const renderBar = () => {
     barEl.innerHTML = ocrBarHtml({
+      threeModes: true,
+      mode: view ? view.mode : initialMode,
+      ocrEmpty: ocrState === 'empty',
       saveImage: true,
       copyImage: true,
       translate: languages.length > 0,
-      empty: !page.blocks.length,
       pin: true,
       pinned,
       close: true,
@@ -198,8 +216,6 @@ async function start(): Promise<void> {
     }
   }
 
-  let view!: OcrView;
-
   const buildHost = (): OcrViewHost => ({
     copyText: async (text: string) => {
       await api.copyText(text);
@@ -213,6 +229,41 @@ async function start(): Promise<void> {
       const r = await api.saveImage(await png.arrayBuffer());
       if (r.saved) toast(t('popup.scanText.saved'));
     },
+    ensureOcr: async () => {
+      if (ocrState === 'ready' && page.blocks.length) return page;
+      if (ocrState === 'empty') {
+        toast(t('lexicon.ocr.noText'));
+        return null;
+      }
+      let res: Awaited<ReturnType<typeof api.recognize>> = null;
+      try {
+        res = await api.recognize();
+      } catch {
+        toast(t('lexicon.ocr.noText'));
+        return null;
+      }
+      if (!res) return null;
+      if (res.ocrState === 'ready' && res.page?.blocks?.length) {
+        page = res.page;
+        ocrState = 'ready';
+        return page;
+      }
+      if (!res.retryable) {
+        ocrState = 'empty';
+        // Disable text modes in place without replacing barEl.innerHTML so keyboard focus stays intact.
+        const noText = t('lexicon.ocr.noText');
+        const active = document.activeElement;
+        let moveFocus = false;
+        barEl.querySelectorAll<HTMLButtonElement>('[data-ocr-act="picture"],[data-ocr-act="text"]').forEach((b) => {
+          if (b === active) moveFocus = true;
+          b.disabled = true;
+          b.title = noText;
+        });
+        if (moveFocus) barEl.querySelector<HTMLElement>('[data-ocr-act="original"]')?.focus();
+      }
+      toast(res.message || t('lexicon.ocr.noText'));
+      return null;
+    },
     translator: languages.length
       ? {
           languages,
@@ -224,8 +275,10 @@ async function start(): Promise<void> {
   });
 
   const syncBarVisibilityLock = () => {
-    // Keep the floating bar visible while translation progress or Retry is active so status stays legible.
-    const statusVisible = Boolean(barEl.querySelector('.ocr-bar__tr:not([hidden]), [data-ocr-act="retry"]:not([hidden])'));
+    // Keep the floating bar visible while OCR, translation progress, or Retry is active so status stays legible.
+    const statusVisible = Boolean(
+      barEl.querySelector('.ocr-bar__ocr-status:not([hidden]), .ocr-bar__tr:not([hidden]), [data-ocr-act="retry"]:not([hidden])'),
+    );
     root.classList.toggle('is-bar-pinned', statusVisible);
   };
 
@@ -271,26 +324,33 @@ async function start(): Promise<void> {
     });
   };
 
-  const createView = () => {
+  const createView = (startMode: OcrViewMode = initialMode) => {
     view?.destroy();
-    view = new OcrView(root, page, img, buildHost());
+    view = new OcrView(root, page, img, buildHost(), { initialMode: startMode });
     layout();
   };
 
-  // Apply any background OCR that finished while awaiting translateInfo / img.decode().
+  // Apply any OCR page pushed while awaiting translateInfo / img.decode().
   if (pendingPage && pendingPage.blocks?.length) {
     page = pendingPage;
+    ocrState = 'ready';
     pendingPage = null;
     renderBar();
   }
-  createView();
+  createView(initialMode);
 
-  // Keep Picture and Text window dimensions comfortable when toggling between the two modes.
-  const handleModeTransition = async (nextMode: 'picture' | 'text') => {
+  // Keep image modes (Original / Selectable) tight in place; expand comfortably for Plain text and restore on return.
+  const handleModeTransition = async (nextMode: OcrViewMode) => {
+    const prevWasText = lastMode === 'text';
+    const nextIsText = nextMode === 'text';
     if (nextMode === lastMode) return;
     lastMode = nextMode;
+    if (prevWasText === nextIsText) {
+      layout();
+      return;
+    }
     const seq = ++modeSeq;
-    if (nextMode === 'text') {
+    if (nextIsText) {
       const info = await api.getBounds();
       if (seq !== modeSeq || !info) return;
       savedPicBounds = info.bounds;
@@ -317,7 +377,8 @@ async function start(): Promise<void> {
   };
 
   const modeObserver = new MutationObserver(() => {
-    const cur = root.dataset.mode === 'text' ? 'text' : 'picture';
+    const cur: OcrViewMode =
+      root.dataset.mode === 'text' ? 'text' : root.dataset.mode === 'original' ? 'original' : 'picture';
     if (cur !== lastMode) void handleModeTransition(cur);
     syncBarVisibilityLock();
   });
@@ -328,19 +389,24 @@ async function start(): Promise<void> {
 
   onLanguageChange = () => {
     renderBar();
-    view.render();
+    view?.render();
     syncBarVisibilityLock();
   };
 
-  // Receive finished background OCR for an instantly pinned screenshot without losing pinned state.
+  // Receive an OCR layout pushed from main without losing pinned state or active mode.
   applyPageUpdate = (nextPage) => {
     if (!nextPage || !nextPage.blocks?.length) {
+      ocrState = 'empty';
       renderBar();
+      view?.render();
       return;
     }
     page = nextPage;
+    ocrState = 'ready';
+    view?.setPage(page);
     renderBar();
-    createView();
+    view?.render();
+    layout();
   };
 
   const togglePin = async () => {
@@ -358,7 +424,7 @@ async function start(): Promise<void> {
   const setZoom = async (next: number) => {
     const clamped = Math.max(minZoom, Math.min(4, next));
     zoom = clamped;
-    if (view.mode === 'picture') {
+    if (view && view.mode !== 'text') {
       const info = await api.getBounds();
       if (info) {
         const targetW = baseWidth() * zoom;
@@ -378,7 +444,7 @@ async function start(): Promise<void> {
 
   const resetView = async () => {
     if (supportsOpacity && opacity !== 1) opacity = await api.setOpacity(1);
-    if (view.mode === 'picture') {
+    if (view && view.mode !== 'text') {
       const info = await api.getBounds();
       const bw = baseWidth();
       const bh = baseHeight();
@@ -530,7 +596,7 @@ async function start(): Promise<void> {
         return;
       }
       if (!e.deltaY) return;
-      const canPlainZoom = pinned && view.mode === 'picture' && !stage.classList.contains('is-scrollable');
+      const canPlainZoom = pinned && view?.mode !== 'text' && !stage.classList.contains('is-scrollable');
       if (e.ctrlKey || e.metaKey || canPlainZoom) {
         e.preventDefault();
         const dir = e.deltaY < 0 ? 1 : -1;
@@ -548,18 +614,20 @@ async function start(): Promise<void> {
     api.showContextMenu({
       pinned,
       hasText: page.blocks.length > 0,
+      ocrEmpty: ocrState === 'empty',
       canTranslate: languages.length > 0,
-      mode: view.mode,
-      translated: view.translated,
+      mode: view ? view.mode : initialMode,
+      translated: Boolean(view?.translated),
       editing: root.classList.contains('is-editing'),
       opacity,
     });
   });
 
   api.onMenuAction((msg) => {
-    if (!msg) return;
+    if (!msg || !view) return;
     if (msg.action === 'toggle-pin') void togglePin();
     else if (msg.action === 'translate') void view.act('translate');
+    else if (msg.action === 'original') void view.act('original');
     else if (msg.action === 'picture') void view.act('picture');
     else if (msg.action === 'text') void view.act('text');
     else if (msg.action === 'edit') void view.act('edit');
@@ -577,6 +645,10 @@ async function start(): Promise<void> {
     if (e.key === 'Escape') {
       if (e.defaultPrevented || editing) return;
       e.preventDefault();
+      if (view?.editing) {
+        void view.act('edit');
+        return;
+      }
       api.close();
       return;
     }
@@ -590,20 +662,21 @@ async function start(): Promise<void> {
       void togglePin();
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !editing && !view.selectionText()) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !editing && !view?.selectionText()) {
       e.preventDefault();
-      void view.act('copy-image');
+      void view?.act(view.mode === 'text' ? 'copy-all' : 'copy-image');
       return;
     }
     if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) void setZoom(zoom * 1.2);
     else if ((e.ctrlKey || e.metaKey) && e.key === '-') void setZoom(zoom / 1.2);
     else if ((e.ctrlKey || e.metaKey) && e.key === '0') void resetView();
-    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && !editing && view.mode === 'picture') {
-      const layer = root.querySelector('.ocr-layer');
-      if (!layer) return;
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && !editing && !inFormControl) {
       e.preventDefault();
+      if (view?.mode === 'original') return;
+      const scope = root.querySelector(view?.mode === 'text' ? '.ocr-text' : '.ocr-layer');
+      if (!scope) return;
       const r = document.createRange();
-      r.selectNodeContents(layer);
+      r.selectNodeContents(scope);
       const sel = window.getSelection();
       sel?.removeAllRanges();
       sel?.addRange(r);
@@ -616,13 +689,13 @@ async function start(): Promise<void> {
   document.addEventListener('mouseup', (e) => {
     const cameFromText = hadSelectingPress;
     hadSelectingPress = false;
-    if (dragging || !cameFromText) return;
+    if (dragging || !cameFromText || !view) return;
     if ((e.target as HTMLElement).closest('button, select, [contenteditable]')) return;
     const text = view.selectionText().trim();
     if (!text || text.length > 80 || !/[\p{L}\p{N}]/u.test(text)) return;
     window.clearTimeout(timer);
     timer = window.setTimeout(() => {
-      if (view.selectionText().trim() !== text) return;
+      if (!view || view.selectionText().trim() !== text) return;
       const paragraphs = page.blocks
         .flatMap((b) => b.paragraphs || [])
         .map((p) => (p.lines || []).map((l) => l.text).join(' '))

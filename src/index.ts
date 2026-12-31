@@ -28,10 +28,11 @@ import {
   closeAllPinnedOcrWindows,
   configureOcrResultClipboard,
   configureOcrResultPinnedChange,
+  configureOcrResultRecognize,
   configureOcrResultTranslate,
   openOcrResultWindow,
   pinnedOcrWindowCount,
-  updateOcrResultPage,
+  type OcrResultOcrState,
   type ScreenRect,
 } from './services/ocr-result-window';
 import { pageTarget, translateUnits } from '@phevere/core/ocr-translate';
@@ -1635,6 +1636,27 @@ configureOcrResultTranslate({
   },
   translate: (texts, to, wanted) => translateUnits(dictionaryService, texts, to, { provider: loadTranslationPrefs().provider, wanted }),
 });
+configureOcrResultRecognize(async (png) => {
+  try {
+    const ocr = await recognizeOcrPage(png);
+    if (ocr.page.blocks.length > 0) return { page: ocr.page };
+    const available = await ocrEngine.isAvailable().catch(() => false);
+    const status = getOcrStatus();
+    const message = available
+      ? t('lexicon.ocr.noText')
+      : status.needsPack
+        ? t('main.scan.needsPack')
+        : t('main.scan.unavailable', { reason: status.lastError || t('main.scan.engineFailedToLoad') });
+    return { page: ocr.page, message, retryable: !available };
+  } catch (err) {
+    log.warn('main', 'On-demand OCR failed', { err: String(err) });
+    return {
+      page: { width: 1, height: 1, blocks: [], engine: 'none', angle: 0 },
+      message: t('main.scan.unavailable', { reason: String(err) }),
+      retryable: true,
+    };
+  }
+});
 configureOcrResultClipboard({ onWriteImage: noteOwnClipboardImageWrite });
 configureOcrResultPinnedChange(() => updateTrayContextMenu());
 
@@ -3218,7 +3240,6 @@ async function handleOcrRegionSelected(
 
   log.info('main', 'OCR region selected', { ...screenRegion, mode: pinDirectly ? 'pin' : 'scan' });
 
-  let tick: NodeJS.Timeout | null = null;
   try {
     // Clear any existing toast and let the compositor drop the overlay scrim before capturing.
     closeWorkProgress();
@@ -3235,119 +3256,41 @@ async function handleOcrRegionSelected(
       return;
     }
 
-    if (pinDirectly) {
-      const size = capture.image.getSize();
-      const emptyPage = {
-        width: Math.max(1, size.width),
-        height: Math.max(1, size.height),
-        blocks: [] as OcrPageResult['page']['blocks'],
-        engine: 'none',
-        angle: 0,
-      };
-      const win = showOcrResult(capture.png, { page: emptyPage } as OcrPageResult, { x: progressX, y: progressY }, {
-        region: screenRegion,
-        pinned: true,
-      });
-      // Release lock immediately so multiple screenshots can be pinned back-to-back while OCR finishes silently.
-      ocrScanInFlight = false;
-      if (win) {
-        void recognizeOcrPage(capture.png)
-          .then((ocr) => {
-            if (!win.isDestroyed()) updateOcrResultPage(win, ocr.page);
-          })
-          .catch((err) => {
-            log.debug('main', 'Background OCR on pinned screenshot skipped', { err: String(err) });
-            if (!win.isDestroyed()) updateOcrResultPage(win, emptyPage);
-          });
-      }
-      return;
-    }
-
-    showWorkProgress(progressX, progressY, {
-      title: t('main.progress.recognizing'),
-      subtitle: t('main.progress.readingText'),
-    });
-
-    const started = Date.now();
-    tick = setInterval(() => {
-      const secs = Math.round((Date.now() - started) / 1000);
-      updateWorkProgress({
-        title: t('main.progress.recognizing'),
-        subtitle: t('main.progress.stillWorking', { seconds: secs }),
-      });
-    }, 800);
-
-    const ocr = await recognizeOcrPage(capture.png);
-    clearInterval(tick);
-    tick = null;
-
-    const text = (ocr.text || '').trim();
-
-    if (!text || !isLookupWorthy(text)) {
-      closeWorkProgress();
-      log.warn('main', 'OCR produced no lookup-worthy text', {
-        engine: ocr.engine,
-        rawLen: (ocr.text || '').length,
-      });
-      const available = await ocrEngine.isAvailable().catch(() => false);
-      const status = getOcrStatus();
-      const hint = available
-        ? t('main.scan.noText')
-        : status.needsPack
-          ? t('main.scan.needsPack')
-          : t('main.scan.unavailable', { reason: status.lastError || t('main.scan.engineFailedToLoad') });
-      contextCaptureHub.emit({
-        text: hint,
-        x: progressX,
-        y: progressY,
-        timestamp: Date.now(),
-        origin: 'ocr',
-        confidence: 0,
-        bounds: screenRegion,
-        imageHash: capture.imageHash,
-      });
-      return;
-    }
-
-    // More than one line of text: the picture with its text in place. One line: look it up.
-    if (ocrPageLineCount(ocr) > 1) {
-      closeWorkProgress();
-      showOcrResult(capture.png, ocr, { x: progressX, y: progressY }, { region: screenRegion });
-      return;
-    }
-
-    updateWorkProgress({
-      title: t('main.progress.lookingUp'),
-      subtitle: text.length > 48 ? text.slice(0, 48) + '…' : text,
-    });
-
-    // Brief beat so the user sees the transition, then hand off to the popup.
-    closeWorkProgressAfter(180);
-
-    contextCaptureHub.emit({
-      text,
-      x: progressX,
-      y: progressY,
-      timestamp: Date.now(),
-      origin: 'ocr',
-      bounds: screenRegion,
-      imageHash: capture.imageHash,
+    // Fastest shot: open immediately in Original image mode without blocking on OCR.
+    // OCR runs lazily on demand when the user switches to Selectable image or Plain text.
+    const size = capture.image.getSize();
+    const emptyPage = {
+      width: Math.max(1, size.width),
+      height: Math.max(1, size.height),
+      blocks: [] as OcrPageResult['page']['blocks'],
+      engine: 'none',
+      angle: 0,
+    };
+    showOcrResult(capture.png, { page: emptyPage } as OcrPageResult, { x: progressX, y: progressY }, {
+      region: screenRegion,
+      pinned: pinDirectly,
+      initialMode: 'original',
+      ocrState: 'idle',
     });
   } catch (error) {
     closeWorkProgress();
-    log.warn('main', 'Region OCR failed', { err: String(error) });
+    log.warn('main', 'Region capture failed', { err: String(error) });
   } finally {
-    if (tick) clearInterval(tick);
     ocrScanInFlight = false;
   }
 }
 
-/** Open the borderless scanned-text / pinned-screenshot window. */
+/** Open the borderless screenshot / scanned-text window. */
 function showOcrResult(
   png: Buffer,
   ocr: OcrPageResult,
   near: { x: number; y: number },
-  extra: { region?: ScreenRect; pinned?: boolean } = {},
+  extra: {
+    region?: ScreenRect;
+    pinned?: boolean;
+    initialMode?: 'original' | 'picture';
+    ocrState?: OcrResultOcrState;
+  } = {},
 ): BrowserWindow | null {
   try {
     const icon = loadWindowIcon();
@@ -3360,6 +3303,8 @@ function showOcrResult(
       near,
       ...(extra.region ? { region: extra.region } : {}),
       ...(extra.pinned ? { pinned: true } : {}),
+      ...(extra.initialMode ? { initialMode: extra.initialMode } : {}),
+      ...(extra.ocrState ? { ocrState: extra.ocrState } : {}),
       ...(icon ? { icon } : {}),
     });
   } catch (error) {

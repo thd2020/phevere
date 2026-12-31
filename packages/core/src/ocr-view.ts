@@ -40,6 +40,13 @@ import {
   type UnitState,
 } from './ocr-translate';
 import { languageDisplayName, t, tHtml } from './i18n/runtime';
+import {
+  estimateLineTypography,
+  FALLBACK_SANS,
+  FALLBACK_SERIF,
+  fontSpec,
+  type LineTypography,
+} from './ocr-typography';
 
 /** A target language's name in the interface language; the host's name when Intl does not know the code. */
 function targetName(code: string, name: string): string {
@@ -47,7 +54,7 @@ function targetName(code: string, name: string): string {
   return shown && shown.toLowerCase() !== code.toLowerCase() ? shown : name;
 }
 
-export type OcrViewMode = 'picture' | 'text';
+export type OcrViewMode = 'original' | 'picture' | 'text';
 
 export interface OcrViewHost {
   /** Copy text and tell the reader it was copied. */
@@ -56,6 +63,8 @@ export interface OcrViewHost {
   saveImage?(png: Blob): Promise<void>;
   /** Put the picture with its edits on the clipboard; omitted where that cannot work. */
   copyImage?(png: Blob): Promise<void>;
+  /** Lazily run OCR on demand when leaving Original image mode for the first time. */
+  ensureOcr?(): Promise<OcrPage | null>;
   /** Translate the picture in place; omitted where no engine can be reached. */
   translator?: OcrTranslator;
 }
@@ -84,8 +93,8 @@ const esc = (s: string) =>
 const n = (v: number) => Number(v.toFixed(2));
 
 const ICO_EDIT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
-const ICO_COPY_TEXT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-const ICO_COPY_IMG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/></svg>';
+const ICO_COPY_TEXT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="7" width="13" height="15" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/><line x1="11.5" y1="12" x2="17.5" y2="12"/><line x1="11.5" y1="16.5" x2="15.5" y2="16.5"/></svg>';
+const ICO_COPY_IMG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 const ICO_SAVE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
 const ICO_PIN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
 const ICO_CLOSE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
@@ -102,6 +111,12 @@ export function ocrBarHtml(
     pinned?: boolean;
     close?: boolean;
     compact?: boolean;
+    /** Desktop screenshot mode: Original image, Selectable image, and Plain text. */
+    threeModes?: boolean;
+    /** Active mode for initial checked state when threeModes is enabled. */
+    mode?: OcrViewMode;
+    /** True after OCR already ran and confirmed there is no readable text. */
+    ocrEmpty?: boolean;
   } = {},
 ): string {
   const toolbar = tHtml('lexicon.ocr.toolbar');
@@ -117,6 +132,39 @@ export function ocrBarHtml(
   const moreBtn = opts.compact
     ? `<button type="button" class="ocr-btn ocr-icon-btn ocr-more-btn" data-ocr-win-act="more" aria-label="${moreLabel}" title="${moreLabel}">${ICO_MORE}</button>`
     : '';
+  if (opts.threeModes) {
+    const mode: OcrViewMode = opts.mode || 'original';
+    const editLabel = tHtml('common.edit');
+    const copyAllLabel = tHtml('lexicon.ocr.copyAll');
+    const copyImgLabel = tHtml('lexicon.ocr.copyImage');
+    const saveImgLabel = tHtml('lexicon.ocr.saveImage');
+    const noTextAttr = opts.ocrEmpty ? ` disabled title="${tHtml('lexicon.ocr.noText')}"` : '';
+    const isOriginal = mode === 'original';
+    const isText = mode === 'text';
+    return `<div class="ocr-bar${opts.compact ? ' ocr-bar--compact' : ''}" role="toolbar" aria-label="${toolbar}">
+      <div class="ocr-bar__more">
+        <div class="ocr-seg" role="radiogroup" aria-label="${tHtml('lexicon.ocr.view')}">
+          <button type="button" role="radio" aria-checked="${mode === 'original'}" data-ocr-act="original">${tHtml('lexicon.ocr.originalImage')}</button>
+          <button type="button" role="radio" aria-checked="${mode === 'picture'}" data-ocr-act="picture"${noTextAttr}>${tHtml('lexicon.ocr.selectableImage')}</button>
+          <button type="button" role="radio" aria-checked="${mode === 'text'}" data-ocr-act="text"${noTextAttr}>${tHtml('lexicon.ocr.plainText')}</button>
+        </div>
+        <span class="ocr-bar__ocr-status" role="status" hidden></span>
+        ${opts.translate ? `<button type="button" class="ocr-btn" data-ocr-act="translate" aria-pressed="false"${isOriginal ? ' hidden' : ''}>${tHtml('common.translate')}</button>
+        <select class="ocr-lang" data-ocr-lang aria-label="${tHtml('lexicon.ocr.translateTo')}" hidden></select>
+        <span class="ocr-bar__tr" aria-hidden="true" hidden></span>
+        <span class="ocr-bar__said" role="status"></span>
+        <button type="button" class="ocr-btn" data-ocr-act="retry" hidden>${tHtml('lexicon.ocr.retry')}</button>` : ''}
+        <span class="ocr-bar__gap"></span>
+        <button type="button" class="ocr-btn ocr-icon-btn" data-ocr-act="edit" aria-pressed="false" aria-label="${editLabel}" title="${editLabel}"${isOriginal ? ' hidden' : ''}>${ICO_EDIT}</button>
+        <button type="button" class="ocr-btn ocr-icon-btn" data-ocr-act="copy-all" aria-label="${copyAllLabel}" title="${copyAllLabel}"${isOriginal ? ' hidden' : ''}>${ICO_COPY_TEXT}</button>
+        ${opts.copyImage ? `<button type="button" class="ocr-btn ocr-icon-btn" data-ocr-act="copy-image" aria-label="${copyImgLabel}" title="${copyImgLabel}"${isText ? ' hidden' : ''}>${ICO_COPY_IMG}</button>` : ''}
+        ${opts.saveImage ? `<button type="button" class="ocr-btn ocr-icon-btn" data-ocr-act="save-image" aria-label="${saveImgLabel}" title="${saveImgLabel}">${ICO_SAVE}</button>` : ''}
+      </div>
+      ${moreBtn}
+      ${pinBtn}
+      ${closeBtn}
+    </div>`;
+  }
   if (opts.empty) {
     if (!opts.compact) {
       return `<div class="ocr-bar" role="toolbar" aria-label="${toolbar}"><span class="ocr-bar__status">${tHtml('lexicon.ocr.noText')}</span></div>`;
@@ -354,8 +402,8 @@ export function hasSerifs(isInk: boolean[], w: number, h: number): boolean {
   return stem >= 3 && bar > 0 && stem / bar >= 2;
 }
 
-const FONT = '"Segoe UI", system-ui, -apple-system, Roboto, "Noto Sans", "Microsoft YaHei", "PingFang SC", sans-serif';
-const SERIF = 'Georgia, "Times New Roman", "Noto Serif", "Songti SC", SimSun, "Noto Serif CJK SC", serif';
+const FONT = FALLBACK_SANS;
+const SERIF = FALLBACK_SERIF;
 
 /**
  * Wires a view: `root` holds `.ocr-bar`, a `.ocr-frame` with the picture and `.ocr-layer`, and
@@ -364,8 +412,15 @@ const SERIF = 'Georgia, "Times New Roman", "Noto Serif", "Songti SC", SimSun, "N
 export class OcrView {
   mode: OcrViewMode = 'picture';
   editing = false;
+  recognizing = false;
   readonly edits = new Map<number, string>();
   private readonly paints = new Map<number, Paint>();
+  private readonly typos = new Map<number, LineTypography>();
+  private readonly latinVotes = new Map<string, number>();
+  private readonly cjkVotes = new Map<string, number>();
+  private dominantLatin = '';
+  private dominantCjk = '';
+  private destroyed = false;
   private medianCover = NaN;
   private pixels: { data: Uint8ClampedArray; w: number; h: number; s: number } | null = null;
   private readonly measure = document.createElement('canvas').getContext('2d');
@@ -383,13 +438,16 @@ export class OcrView {
   /** The run the layer was last built for (null: the original), and units changed since. */
   private drawn: PageTranslation | null = null;
   private readonly arrived = new Set<number>();
+  private pendingMode: OcrViewMode | null = null;
 
   constructor(
     private readonly root: HTMLElement,
-    readonly page: OcrPage,
+    public page: OcrPage,
     private readonly img: HTMLImageElement,
     private readonly host: OcrViewHost,
+    opts: { initialMode?: OcrViewMode } = {},
   ) {
+    if (opts.initialMode) this.mode = opts.initialMode;
     this.render();
     const onClick = (e: Event) => {
       const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-ocr-act]');
@@ -406,7 +464,7 @@ export class OcrView {
       const el = (e.target as HTMLElement).closest<HTMLElement>('[data-l][contenteditable]');
       if (!el) return;
       const id = Number(el.dataset.l);
-      const line = pageLines(page).find((l) => l.id === id);
+      const line = this.lineById(id);
       if (!line) return;
       const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
       if (t === line.text) this.edits.delete(id);
@@ -451,7 +509,32 @@ export class OcrView {
   }
 
   destroy(): void {
+    this.destroyed = true;
     this.cleanup.forEach((f) => f());
+  }
+
+  /** Replace the underlying OCR layout (e.g. after lazy on-demand recognition completes). */
+  setPage(next: OcrPage): void {
+    this.page = next;
+    this.byId = null;
+    this.pixels = null;
+    this.editing = false;
+    this.edits.clear();
+    this.paints.clear();
+    this.typos.clear();
+    this.latinVotes.clear();
+    this.cjkVotes.clear();
+    this.dominantLatin = '';
+    this.dominantCjk = '';
+    this.medianCover = NaN;
+    this.run?.stop();
+    this.run = null;
+    this.translated = false;
+    this.flows.clear();
+    this.looks.clear();
+    this.seen.clear();
+    this.drawn = null;
+    this.arrived.clear();
   }
 
   private get layer(): HTMLElement | null {
@@ -469,7 +552,7 @@ export class OcrView {
   }
 
   private shownRun(): PageTranslation | null {
-    return this.translated && !this.editing ? this.run : null;
+    return this.mode !== 'original' && this.translated && !this.editing ? this.run : null;
   }
 
   private shown(): Shown | undefined {
@@ -480,30 +563,55 @@ export class OcrView {
     return { units: run.units, states: run.states, byLine };
   }
 
+  private renderOcrStatus(): void {
+    const el = this.root.querySelector<HTMLElement>('.ocr-bar__ocr-status');
+    if (!el) return;
+    el.textContent = this.recognizing ? t('lexicon.ocr.recognizing') : '';
+    el.hidden = !this.recognizing;
+  }
+
   render(): void {
+    const isOriginal = this.mode === 'original';
+    const isText = this.mode === 'text';
     const shown = this.shown();
     this.drawn = this.shownRun();
     this.arrived.clear();
     const layer = this.layer;
-    if (layer) layer.innerHTML = ocrLayerHtml(this.page, this.edits, this.editing && this.mode === 'picture', shown);
+    if (layer) {
+      layer.hidden = isOriginal;
+      layer.innerHTML = isOriginal ? '' : ocrLayerHtml(this.page, this.edits, this.editing && this.mode === 'picture', shown);
+    }
     const pane = this.textPane;
-    if (pane) pane.innerHTML = ocrTextHtml(this.page, this.edits, this.editing && this.mode === 'text', shown);
+    if (pane) {
+      pane.innerHTML = isOriginal ? '' : ocrTextHtml(this.page, this.edits, this.editing && isText, shown);
+      pane.hidden = !isText;
+    }
     this.root.classList.toggle('is-translated', !!shown);
-    this.renderTranslateBar();
     this.root.dataset.mode = this.mode;
-    this.root.classList.toggle('is-editing', this.editing);
-    this.root.querySelectorAll<HTMLElement>('[data-ocr-act="picture"],[data-ocr-act="text"]').forEach((b) =>
+    this.root.classList.toggle('is-editing', this.editing && !isOriginal);
+    this.root.querySelectorAll<HTMLElement>('[data-ocr-act="original"],[data-ocr-act="picture"],[data-ocr-act="text"]').forEach((b) =>
       b.setAttribute('aria-checked', String(b.dataset.ocrAct === this.mode)),
     );
-    this.root.querySelector('[data-ocr-act="edit"]')?.setAttribute('aria-pressed', String(this.editing));
-    if (pane) pane.hidden = this.mode !== 'text';
-    this.fit();
+    const editBtn = this.root.querySelector<HTMLElement>('[data-ocr-act="edit"]');
+    if (editBtn) {
+      editBtn.setAttribute('aria-pressed', String(this.editing && !isOriginal));
+      editBtn.hidden = isOriginal;
+    }
+    const copyAllBtn = this.root.querySelector<HTMLElement>('[data-ocr-act="copy-all"]');
+    if (copyAllBtn) copyAllBtn.hidden = isOriginal;
+    const copyImgBtn = this.root.querySelector<HTMLElement>('[data-ocr-act="copy-image"]');
+    if (copyImgBtn && this.root.querySelector('[data-ocr-act="original"]')) {
+      copyImgBtn.hidden = isText;
+    }
+    this.renderOcrStatus();
+    this.renderTranslateBar();
+    if (!isOriginal) this.fit();
   }
 
   /** Size every span to its box at the frame's current scale. Call after the frame resizes. */
   fit(): void {
     const layer = this.layer;
-    if (!layer) return;
+    if (!layer || this.mode === 'original') return;
     layer.querySelectorAll<HTMLElement>('.ocr-w, .ocr-ln').forEach((el) => this.fitOne(el));
     layer.querySelectorAll<HTMLElement>('.ocr-tr-bg, .ocr-tr, .ocr-tr-miss').forEach((el) => this.fitUnit(el));
   }
@@ -513,7 +621,9 @@ export class OcrView {
     const tr = this.host.translator;
     const btn = this.root.querySelector<HTMLElement>('[data-ocr-act="translate"]');
     if (!tr || !btn) return;
-    const on = this.translated && !this.editing;
+    const isOriginal = this.mode === 'original';
+    btn.hidden = isOriginal;
+    const on = !isOriginal && this.translated && !this.editing;
     btn.setAttribute('aria-pressed', String(on));
     const sel = this.root.querySelector<HTMLSelectElement>('select[data-ocr-lang]');
     if (sel) {
@@ -705,24 +815,85 @@ export class OcrView {
     const x = Number(el.dataset.x) * s, y = Number(el.dataset.y) * s;
     const len = Number(el.dataset.len) * s, th = Number(el.dataset.th) * s;
     const vertical = el.dataset.v === '1';
-    const p = el.classList.contains('is-painted') ? this.paint(Number(el.dataset.l)) : null;
-    const weight = p && this.bold(p) ? 700 : 400;
-    const family = p?.serif ? SERIF : FONT;
-    const size = Math.max(4, th * 0.74);
+    const isPainted = el.classList.contains('is-painted');
+    const lineId = Number(el.dataset.l);
+    const typo = isPainted ? this.typography(lineId) : null;
+    const p = isPainted && !typo ? this.paint(lineId) : null;
     const st = el.style;
+
+    if (isPainted && typo && !vertical) {
+      const text = el.textContent || '';
+      const line = this.lineById(lineId);
+      const sizePx = Math.max(4, typo.size * s);
+      const ctx = this.measure;
+      let fontAsc = typo.size * 0.82;
+      let fontDesc = typo.size * 0.22;
+      let leftPad = 0;
+      if (ctx) {
+        ctx.font = fontSpec(typo);
+        const fm = ctx.measureText(text || 'Hg');
+        if (typeof fm.fontBoundingBoxAscent === 'number' && fm.fontBoundingBoxAscent > 0) fontAsc = fm.fontBoundingBoxAscent;
+        if (typeof fm.fontBoundingBoxDescent === 'number' && fm.fontBoundingBoxDescent >= 0) fontDesc = fm.fontBoundingBoxDescent;
+        if (typeof fm.actualBoundingBoxLeft === 'number') leftPad = fm.actualBoundingBoxLeft;
+      }
+      const padX = Math.max(1.5, typo.size * 0.08);
+      const padY = Math.max(1.5, typo.size * 0.08);
+      const boxTopLocal = Math.min(0, typo.inkTop - padY, typo.baselineY - fontAsc);
+      const boxBotLocal = Math.max(Number(el.dataset.th), typo.inkBottom + padY, typo.baselineY + fontDesc);
+      const boxLeftLocal = Math.min(0, typo.inkLeft - padX, typo.inkLeft + leftPad - padX);
+      const boxRightOrig = Math.max(Number(el.dataset.len), typo.inkRight + padX);
+      const padTop = Math.max(0, (typo.baselineY - boxTopLocal - fontAsc) * s);
+      const padLeft = Math.max(0, (typo.inkLeft + leftPad - boxLeftLocal) * s);
+
+      const newW = this.textWidth(text, typo.size, false, typo.weight, typo.family, typo.style);
+      const origW = line ? this.textWidth(line.text, typo.size, false, typo.weight, typo.family, typo.style) : 0;
+      const availOrig = Math.max(boxRightOrig - typo.inkLeft, origW * typo.scaleX, 1);
+      const stretch = newW > 0 && newW * typo.scaleX > availOrig ? availOrig / newW : typo.scaleX;
+      const neededRight = typo.inkLeft + leftPad + newW * stretch + padX;
+      const coverW = Math.max(boxRightOrig, neededRight) - boxLeftLocal;
+      const unscaledW = Math.max(1, (coverW * s) / Math.max(0.1, stretch));
+      const boxH = Math.max(4, (boxBotLocal - boxTopLocal) * s);
+      const lineH = Math.max(4, (fontAsc + fontDesc) * s);
+
+      const rad = ((Number(el.dataset.a) || 0) * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      st.left = `${x + (boxLeftLocal * cos - boxTopLocal * sin) * s}px`;
+      st.top = `${y + (boxLeftLocal * sin + boxTopLocal * cos) * s}px`;
+      st.width = `${unscaledW}px`;
+      st.height = `${boxH}px`;
+      st.boxSizing = 'border-box';
+      st.paddingTop = `${padTop}px`;
+      st.paddingLeft = `${padLeft / Math.max(0.1, stretch)}px`;
+      st.fontSize = `${sizePx}px`;
+      st.lineHeight = `${lineH}px`;
+      st.fontFamily = typo.family;
+      st.fontWeight = String(typo.weight);
+      st.fontStyle = typo.style;
+      st.color = typo.ink;
+      st.background = typo.bg === typo.bgBottom ? typo.bg : `linear-gradient(${typo.bg}, ${typo.bgBottom})`;
+      st.transform = `rotate(${Number(el.dataset.a) || 0}deg) scaleX(${stretch})`;
+      return;
+    }
+
+    const weight = typo ? typo.weight : p && this.bold(p) ? 700 : 400;
+    const style = typo ? typo.style : 'normal';
+    const family = typo ? typo.family : p?.serif ? SERIF : FONT;
+    const size = Math.max(4, typo ? typo.size * s : th * 0.74);
+    st.boxSizing = '';
+    st.paddingTop = '';
+    st.paddingLeft = '';
+    st.fontStyle = style === 'italic' ? 'italic' : '';
     st.left = `${x}px`;
     st.top = `${y}px`;
     st.fontSize = `${size}px`;
     st.lineHeight = `${th}px`;
-    const textLen = this.textWidth(el.textContent || '', size, vertical, weight, family);
+    const textLen = this.textWidth(el.textContent || '', size, vertical, weight, family, style);
     let stretch = textLen > 0 ? len / textLen : 1;
     let boxLen = textLen;
-    if (p) {
-      // A painted line keeps the letter widths of the text it replaces, so a shorter edit is not
-      // pulled apart to the old length; a longer one narrows to stay inside the box. The paint
-      // still covers the whole box, so none of the old text shows past a shorter edit.
-      const line = this.lineById(Number(el.dataset.l));
-      const orig = line ? this.textWidth(line.text, size, vertical, weight, family) : 0;
+    if (isPainted) {
+      const line = this.lineById(lineId);
+      const orig = line ? this.textWidth(line.text, size, vertical, weight, family, style) : 0;
       if (orig > 0 && textLen > 0) stretch = Math.min(len / orig, len / textLen);
       boxLen = len / stretch;
     }
@@ -735,7 +906,12 @@ export class OcrView {
       st.width = `${boxLen}px`;
       st.transform = `rotate(${Number(el.dataset.a) || 0}deg) scaleX(${stretch})`;
     }
-    if (p) {
+    if (typo) {
+      st.background = typo.bg === typo.bgBottom ? typo.bg : `linear-gradient(${typo.bg}, ${typo.bgBottom})`;
+      st.color = typo.ink;
+      st.fontWeight = String(weight);
+      st.fontFamily = family;
+    } else if (p) {
       st.backgroundColor = p.bg;
       st.color = p.ink;
       st.fontWeight = String(weight);
@@ -743,13 +919,47 @@ export class OcrView {
     }
   }
 
-  private textWidth(text: string, size: number, vertical: boolean, weight = 400, family = FONT): number {
+  private textWidth(text: string, size: number, vertical: boolean, weight = 400, family = FONT, style: 'normal' | 'italic' = 'normal'): number {
     const ctx = this.measure;
     if (!text) return 0;
     if (vertical) return [...text].length * size;
     if (!ctx) return text.length * size * 0.55;
-    ctx.font = `${weight === 700 ? '700 ' : ''}${size}px ${family}`;
+    ctx.font = `${style === 'italic' ? 'italic ' : ''}${weight} ${size}px ${family}`;
     return ctx.measureText(text).width;
+  }
+
+  private typography(id: number): LineTypography | null {
+    const hit = this.typos.get(id);
+    if (hit) return hit;
+    const line = this.lineById(id);
+    if (!line || !this.img.naturalWidth || !this.img.naturalHeight) return null;
+    const cjk = [...(line.text || '')].filter((ch) => isCjkChar(ch)).length * 2 >= [...(line.text || '').replace(/\s+/g, '')].length;
+    const pref = cjk ? this.dominantCjk : this.dominantLatin;
+    const votes = cjk ? this.cjkVotes : this.latinVotes;
+    const t = estimateLineTypography(
+      this.img,
+      this.img.naturalWidth,
+      this.img.naturalHeight,
+      this.page.width,
+      this.page.height,
+      line,
+      {
+        preferredFamily: pref || undefined,
+        fastOnly: this.typos.size >= 24 && !!pref,
+      },
+    );
+    if (!t) return null;
+    this.typos.set(id, t);
+    if (t.primaryFamily && t.score >= 0.45) {
+      const nextVotes = (votes.get(t.primaryFamily) || 0) + 1;
+      votes.set(t.primaryFamily, nextVotes);
+      const curVotes = pref ? votes.get(pref) || 0 : 0;
+      if (nextVotes > curVotes) {
+        if (cjk) this.dominantCjk = t.primaryFamily;
+        else this.dominantLatin = t.primaryFamily;
+      }
+    }
+    return t;
   }
 
   private byId: Map<number, OcrLine> | null = null;
@@ -852,13 +1062,45 @@ export class OcrView {
 
   async act(action: string): Promise<void> {
     switch (action) {
+      case 'original':
+        this.pendingMode = null;
+        if (this.mode === 'original' && !this.editing) return;
+        this.editing = false;
+        this.mode = 'original';
+        this.render();
+        return;
       case 'picture':
       case 'text':
-        if (this.mode === action) return;
+        if (this.mode === action && !this.recognizing) return;
+        if (!this.page.blocks.length) {
+          if (!this.host.ensureOcr) return;
+          this.pendingMode = action;
+          if (this.recognizing) return;
+          this.recognizing = true;
+          this.renderOcrStatus();
+          let next: OcrPage | null = null;
+          try {
+            next = await this.host.ensureOcr();
+          } finally {
+            this.recognizing = false;
+            if (!this.destroyed) this.renderOcrStatus();
+          }
+          if (this.destroyed) return;
+          const target = this.pendingMode;
+          this.pendingMode = null;
+          if (next && next.blocks.length) {
+            this.setPage(next);
+            if (target === 'picture' || target === 'text') this.mode = target;
+            this.render();
+          }
+          return;
+        }
+        this.pendingMode = null;
         this.mode = action;
         this.render();
         return;
       case 'translate':
+        if (this.mode === 'original') return;
         if (this.translated && !this.editing) {
           // Off: the requests not sent yet are dropped; on again resumes them.
           this.translated = false;
@@ -870,6 +1112,7 @@ export class OcrView {
         if (this.run) await this.run.retry();
         return;
       case 'edit':
+        if (this.mode === 'original') return;
         this.editing = !this.editing;
         if (this.editing) {
           this.translated = false;
@@ -882,6 +1125,7 @@ export class OcrView {
         }
         return;
       case 'copy-all':
+        if (this.mode === 'original') return;
         await this.host.copyText(this.text());
         return;
       case 'save-image':
@@ -898,12 +1142,31 @@ export class OcrView {
     const hit = this.looks.get(i);
     if (hit) return hit;
     const unit = this.run!.units[i];
-    const paints = unit.lineIds.map((id) => this.paint(id)).filter((p): p is Paint => !!p);
-    const ink = paints[0]?.ink || 'rgb(20, 20, 20)';
-    const serif = paints.filter((p) => p.serif).length * 2 > paints.length;
-    const bold = paints.filter((p) => this.bold(p)).length * 2 > paints.length;
+    // Sample up to 3 representative lines per paragraph to avoid running full matching on every line.
+    const sampleIds =
+      unit.lineIds.length <= 3
+        ? unit.lineIds
+        : [unit.lineIds[0], unit.lineIds[unit.lineIds.length >> 1], unit.lineIds[unit.lineIds.length - 1]];
+    const typos = sampleIds.map((id) => this.typography(id)).filter((x): x is LineTypography => !!x);
+    const paints = typos.length ? [] : sampleIds.map((id) => this.paint(id)).filter((p): p is Paint => !!p);
+    const bestTypo = typos.reduce<LineTypography | null>((acc, x) => (!acc || x.score > acc.score ? x : acc), null);
+    const ink = bestTypo?.ink || paints[0]?.ink || 'rgb(20, 20, 20)';
+    let family = FONT;
+    let weight = 400;
+    let style: 'normal' | 'italic' = 'normal';
+    if (typos.length) {
+      family = bestTypo!.family;
+      const weights = typos.map((x) => x.weight).sort((a, b) => a - b);
+      weight = weights[weights.length >> 1] || 400;
+      style = typos.filter((x) => x.style === 'italic').length * 2 > typos.length ? 'italic' : 'normal';
+    } else {
+      const serif = paints.filter((p) => p.serif).length * 2 > paints.length;
+      const bold = paints.filter((p) => this.bold(p)).length * 2 > paints.length;
+      family = serif ? SERIF : FONT;
+      weight = bold ? 700 : 400;
+    }
     const ring = this.ringAround(unit);
-    const fallback = parseRgb(paints[0]?.bg) || [255, 255, 255];
+    const fallback = parseRgb(typos[0]?.bg || paints[0]?.bg) || [255, 255, 255];
     const top = ring?.top || fallback, bottom = ring?.bottom || fallback;
     const avg = [0, 1, 2].map((k) => Math.round((top[k] + bottom[k]) / 2));
     // A background that changes across the paragraph (light falling on a photo) is painted as a gradient.
@@ -914,8 +1177,9 @@ export class OcrView {
       edge: rgb(avg),
       patch: ring?.patch || null,
       ink: contrasting(parseRgb(ink) || [20, 20, 20], avg),
-      weight: bold ? 700 : 400,
-      family: serif ? SERIF : FONT,
+      weight,
+      style,
+      family,
     };
     this.looks.set(i, look);
     return look;
@@ -1026,13 +1290,13 @@ export class OcrView {
 
   /** The translation of unit `i` laid out in its area, in picture pixels. */
   private flowFor(i: number, text: string, look: Look): OcrFlow {
-    const key = `${this.target}\u0001${look.weight}\u0001${look.family}\u0001${text}`;
+    const key = `${this.target}\u0001${look.style}\u0001${look.weight}\u0001${look.family}\u0001${text}`;
     const hit = this.flows.get(i);
     if (hit && hit.key === key) return hit.flow;
     const ctx = this.measure;
     const measure = ctx
       ? (t: string, size: number) => {
-          ctx.font = `${look.weight} ${size}px ${look.family}`;
+          ctx.font = `${look.style === 'italic' ? 'italic ' : ''}${look.weight} ${size}px ${look.family}`;
           return ctx.measureText(t).width;
         }
       : roughMeasure;
@@ -1084,6 +1348,7 @@ export class OcrView {
     st.color = look.ink;
     st.fontFamily = look.family;
     st.fontWeight = String(look.weight);
+    st.fontStyle = look.style;
     st.fontSize = `${flow.size * s}px`;
     st.lineHeight = `${flow.pitch * s}px`;
     st.textAlign = unit.align === 'center' && !flow.vertical ? 'center' : 'start';
@@ -1139,7 +1404,7 @@ export class OcrView {
     ctx.translate(unit.box.x - a.x, unit.box.y - a.y);
     const bw = unit.box.w;
     ctx.fillStyle = look.ink;
-    ctx.font = `${look.weight} ${flow.size}px ${look.family}`;
+    ctx.font = `${look.style === 'italic' ? 'italic ' : ''}${look.weight} ${flow.size}px ${look.family}`;
     ctx.textBaseline = 'middle';
     flow.lines.forEach((ln, k) => {
       const mid = k * flow.pitch + flow.size / 2;
@@ -1176,48 +1441,93 @@ export class OcrView {
     ctx.restore();
   }
 
-  /** The picture as shown: edited lines painted in, and the translation while it shows. PNG at the picture's own size. */
+  /** The picture as shown: untouched in Original image mode, or with edits and translation painted in. */
   async renderImage(): Promise<Blob> {
     const c = document.createElement('canvas');
-    c.width = this.page.width;
-    c.height = this.page.height;
+    c.width = this.page.width || this.img.naturalWidth || 1;
+    c.height = this.page.height || this.img.naturalHeight || 1;
     const ctx = c.getContext('2d')!;
     ctx.drawImage(this.img, 0, 0, c.width, c.height);
+    if (this.mode === 'original') {
+      return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not draw the image'))), 'image/png'));
+    }
     const shown = this.shown();
     for (const line of pageLines(this.page)) {
       if (!this.edits.has(line.id)) continue;
       const u = shown?.byLine.get(line.id);
       if (u !== undefined && shown!.states[u].status === 'done') continue;
-      const p = this.paint(line.id) || { bg: '#fff', ink: '#111', cover: 0, serif: false };
-      const family = p.serif ? SERIF : FONT;
+      const typo = this.typography(line.id);
+      const p = typo ? null : this.paint(line.id) || { bg: '#fff', ink: '#111', cover: 0, serif: false };
       const t = lineText(line, this.edits);
       ctx.save();
       if (line.vertical) {
         const b = quadBounds(line.quad);
-        ctx.fillStyle = p.bg;
+        ctx.fillStyle = typo ? typo.bg : p!.bg;
         ctx.fillRect(b.x, b.y, b.width, b.height);
         const chars = [...t];
         const step = chars.length ? b.height / chars.length : 0;
         const size = Math.min(b.width * 0.8, step * 0.95);
-        ctx.font = `${size}px ${family}`;
-        ctx.fillStyle = p.ink;
+        const family = typo ? typo.family : p!.serif ? SERIF : FONT;
+        ctx.font = `${typo ? `${typo.weight} ` : ''}${size}px ${family}`;
+        ctx.fillStyle = typo ? typo.ink : p!.ink;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         chars.forEach((ch, i) => ctx.fillText(ch, b.x + b.width / 2, b.y + step * (i + 0.5)));
-      } else {
+      } else if (typo) {
         const q = line.quad;
         const len = quadLength(q), th = quadThickness(q);
         ctx.translate(q[0][0], q[0][1]);
         ctx.rotate(Math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0]));
-        ctx.fillStyle = p.bg;
+        ctx.font = fontSpec(typo);
+        const mNew = ctx.measureText(t);
+        const mOrig = ctx.measureText(line.text);
+        const fontAsc =
+          typeof mNew.fontBoundingBoxAscent === 'number' && mNew.fontBoundingBoxAscent > 0
+            ? mNew.fontBoundingBoxAscent
+            : typo.size * 0.82;
+        const fontDesc =
+          typeof mNew.fontBoundingBoxDescent === 'number' && mNew.fontBoundingBoxDescent >= 0
+            ? mNew.fontBoundingBoxDescent
+            : typo.size * 0.22;
+        const leftPad = typeof mNew.actualBoundingBoxLeft === 'number' ? mNew.actualBoundingBoxLeft : 0;
+        const padX = Math.max(1.5, typo.size * 0.08);
+        const padY = Math.max(1.5, typo.size * 0.08);
+        const availW = Math.max(Math.max(len, typo.inkRight) - typo.inkLeft, mOrig.width * typo.scaleX, 1);
+        const drawScaleX = mNew.width > 0 && mNew.width * typo.scaleX > availW ? availW / mNew.width : typo.scaleX;
+        const eraseLeft = Math.min(0, typo.inkLeft - padX, typo.inkLeft + leftPad * drawScaleX - padX);
+        const eraseTop = Math.min(0, typo.inkTop - padY, typo.baselineY - fontAsc - padY);
+        const eraseRight = Math.max(len + padX, typo.inkRight + padX, typo.inkLeft + (leftPad + mNew.width) * drawScaleX + padX);
+        const eraseBottom = Math.max(th + padY, typo.inkBottom + padY, typo.baselineY + fontDesc + padY);
+        if (typo.bg !== typo.bgBottom) {
+          const g = ctx.createLinearGradient(0, eraseTop, 0, eraseBottom);
+          g.addColorStop(0, typo.bg);
+          g.addColorStop(1, typo.bgBottom);
+          ctx.fillStyle = g;
+        } else {
+          ctx.fillStyle = typo.bg;
+        }
+        ctx.fillRect(eraseLeft, eraseTop, eraseRight - eraseLeft, eraseBottom - eraseTop);
+
+        ctx.translate(typo.inkLeft, typo.baselineY);
+        if (drawScaleX !== 1) ctx.scale(drawScaleX, 1);
+        ctx.fillStyle = typo.ink;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(t, leftPad, 0);
+      } else {
+        const q = line.quad;
+        const len = quadLength(q), th = quadThickness(q);
+        const family = p!.serif ? SERIF : FONT;
+        ctx.translate(q[0][0], q[0][1]);
+        ctx.rotate(Math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0]));
+        ctx.fillStyle = p!.bg;
         ctx.fillRect(-1, -1, len + 2, th + 2);
         const size = th * 0.74;
-        ctx.font = `${this.bold(p) ? '700 ' : ''}${size}px ${family}`;
+        ctx.font = `${this.bold(p!) ? '700 ' : ''}${size}px ${family}`;
         const w = ctx.measureText(t).width;
         const orig = ctx.measureText(line.text).width;
-        // Same letter widths as the text it replaces; a longer edit narrows to fit the box.
         ctx.scale(w > 0 && orig > 0 ? Math.min(len / orig, len / w) : 1, 1);
-        ctx.fillStyle = p.ink;
+        ctx.fillStyle = p!.ink;
         ctx.textBaseline = 'middle';
         ctx.fillText(t, 0, th / 2);
       }
@@ -1269,6 +1579,7 @@ type Look = {
   patchUrl?: string;
   ink: string;
   weight: number;
+  style: 'normal' | 'italic';
   family: string;
 };
 

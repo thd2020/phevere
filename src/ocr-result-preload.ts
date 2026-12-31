@@ -20,7 +20,15 @@ contextBridge.exposeInMainWorld('ocrResultAPI', {
     baseHeight: number;
     supportsOpacity: boolean;
     platform: string;
+    initialMode: 'original' | 'picture';
+    ocrState: 'idle' | 'ready' | 'empty';
   } | null> => ipcRenderer.invoke('ocr-result-data'),
+  recognize: (): Promise<{
+    page: unknown;
+    ocrState: 'ready' | 'empty';
+    message?: string;
+    retryable?: boolean;
+  } | null> => ipcRenderer.invoke('ocr-result-recognize'),
   onPageUpdated: (cb: (page: unknown) => void): (() => void) => {
     const handler = (_e: unknown, page: unknown) => cb(page);
     ipcRenderer.on('ocr-result-page', handler);
@@ -62,8 +70,9 @@ contextBridge.exposeInMainWorld('ocrResultAPI', {
   showContextMenu: (state: {
     pinned: boolean;
     hasText: boolean;
+    ocrEmpty?: boolean;
     canTranslate: boolean;
-    mode: 'picture' | 'text';
+    mode: 'original' | 'picture' | 'text';
     translated: boolean;
     editing?: boolean;
     opacity: number;

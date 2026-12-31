@@ -140,6 +140,14 @@ export default {
   'lexicon.ocr.picture': 'Picture',
   /** A view switch option: the recognised text alone. */
   'lexicon.ocr.text': 'Text',
+  /** Desktop screenshot mode: raw captured image without OCR overlay. */
+  'lexicon.ocr.originalImage': 'Original image',
+  /** Desktop screenshot mode: image with selectable OCR text overlaid. */
+  'lexicon.ocr.selectableImage': 'Selectable image',
+  /** Desktop screenshot mode: plain recognised text sheet. */
+  'lexicon.ocr.plainText': 'Plain text',
+  /** Status shown in the bar while on-demand text recognition runs. */
+  'lexicon.ocr.recognizing': 'Recognizing…',
   /** Accessible name of the picker for the language to translate the picture into. */
   'lexicon.ocr.translateTo': 'Translate to',
   /** Button: translate the paragraphs that failed again. */

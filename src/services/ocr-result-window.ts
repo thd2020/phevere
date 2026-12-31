@@ -18,6 +18,15 @@ export interface ScreenRect {
   height: number;
 }
 
+export interface DisplayLike {
+  bounds: ScreenRect;
+  workArea: ScreenRect;
+  scaleFactor?: number;
+}
+
+export type OcrResultMode = 'original' | 'picture' | 'text';
+export type OcrResultOcrState = 'idle' | 'ready' | 'empty';
+
 export interface OcrResultEntry {
   image: string;
   page: OcrPage;
@@ -27,7 +36,14 @@ export interface OcrResultEntry {
   baseHeight: number;
   supportsOpacity: boolean;
   platform: string;
+  initialMode: 'original' | 'picture';
+  ocrState: OcrResultOcrState;
 }
+
+/** On-demand OCR for a captured screenshot window (runs only when user enters Selectable or Plain text). */
+export type OcrResultRecognize = (
+  png: Buffer,
+) => Promise<{ page: OcrPage; message?: string; retryable?: boolean }>;
 
 /** Translate in place: the main process owns the engines and the quick-translation target. */
 export interface OcrResultTranslate {
@@ -41,10 +57,16 @@ export interface OcrResultTranslate {
 const cancelled = new Set<string>();
 
 const pages = new Map<number, OcrResultEntry>();
+const pngBuffers = new Map<number, Buffer>();
+const recognizeInFlight = new Map<
+  number,
+  Promise<{ page: OcrPage; ocrState: 'ready' | 'empty'; message?: string; retryable?: boolean }>
+>();
 const dragStarts = new Map<number, { cursor: { x: number; y: number }; bounds: Electron.Rectangle }>();
 const pinnedWindows = new Set<BrowserWindow>();
 let wired = false;
 let translate: OcrResultTranslate | null = null;
+let recognize: OcrResultRecognize | null = null;
 let onCopyImageWritten: (() => void) | null = null;
 let onPinnedCountChange: (() => void) | null = null;
 
@@ -54,6 +76,10 @@ export const MIN_OCR_OPACITY = 0.3;
 
 export function configureOcrResultTranslate(t: OcrResultTranslate): void {
   translate = t;
+}
+
+export function configureOcrResultRecognize(fn: OcrResultRecognize): void {
+  recognize = fn;
 }
 
 export function configureOcrResultClipboard(opts: { onWriteImage?: () => void }): void {
@@ -85,6 +111,60 @@ export function closeAllPinnedOcrWindows(): void {
   onPinnedCountChange?.();
 }
 
+function rectsIntersect(a: ScreenRect, b: ScreenRect): boolean {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+/**
+ * Pure geometry helper: work area covering the display(s) a rectangle touches.
+ * A rectangle contained on one monitor uses that monitor's work area; a rectangle straddling
+ * a monitor seam uses the bounding union of the touched monitors' work areas so cross-monitor
+ * screenshots stay in place across the seam instead of snapping to one side.
+ */
+export function computeSpanWorkArea(
+  rect: ScreenRect,
+  displays: readonly DisplayLike[],
+  fallback: ScreenRect,
+): ScreenRect {
+  const hit = displays.filter((d) => rectsIntersect(rect, d.bounds));
+  if (!hit.length) return fallback;
+  if (hit.length === 1) return hit[0].workArea;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let interLeft = -Infinity;
+  let interTop = -Infinity;
+  let interRight = Infinity;
+  let interBottom = Infinity;
+  for (const d of hit) {
+    minX = Math.min(minX, d.workArea.x);
+    minY = Math.min(minY, d.workArea.y);
+    maxX = Math.max(maxX, d.workArea.x + d.workArea.width);
+    maxY = Math.max(maxY, d.workArea.y + d.workArea.height);
+    interLeft = Math.max(interLeft, d.workArea.x);
+    interTop = Math.max(interTop, d.workArea.y);
+    interRight = Math.min(interRight, d.workArea.x + d.workArea.width);
+    interBottom = Math.min(interBottom, d.workArea.y + d.workArea.height);
+  }
+  // On uneven side-by-side monitors (horizontal seam), prefer the shared vertical band when
+  // the rectangle fits inside it so zoom/Plain-text expansion never lands in dead void above
+  // or below the shorter/offset display. Similarly intersect X for vertically stacked monitors.
+  const sharedYValid =
+    interBottom - interTop >= Math.max(MIN_OCR_WIN_H, rect.height) &&
+    rect.y >= interTop - 2 &&
+    rect.y + rect.height <= interBottom + 2;
+  const sharedXValid =
+    interRight - interLeft >= Math.max(MIN_OCR_WIN_W, rect.width) &&
+    rect.x >= interLeft - 2 &&
+    rect.x + rect.width <= interRight + 2;
+  const x = sharedXValid ? interLeft : minX;
+  const width = Math.max(1, (sharedXValid ? interRight : maxX) - x);
+  const y = sharedYValid ? interTop : minY;
+  const height = Math.max(1, (sharedYValid ? interBottom : maxY) - y);
+  return { x, y, width, height };
+}
+
 /**
  * Pure geometry helper: tight borderless window bounds in DIPs for a captured picture.
  * Preserves aspect ratio when clamping to 92% of the display work area; places the window
@@ -97,23 +177,28 @@ export function computeOcrWindowBounds(opts: {
   workArea: ScreenRect;
   region?: ScreenRect;
   near?: { x: number; y: number };
+  displays?: readonly DisplayLike[];
 }): ScreenRect {
+  const effectiveWorkArea =
+    opts.region && opts.displays?.length
+      ? computeSpanWorkArea(opts.region, opts.displays, opts.workArea)
+      : opts.workArea;
   const sf = opts.scaleFactor > 0 ? opts.scaleFactor : 1;
   const rawW = opts.region ? opts.region.width : opts.pageWidth / sf;
   const rawH = opts.region ? opts.region.height : opts.pageHeight / sf;
-  const maxW = Math.max(MIN_OCR_WIN_W, Math.floor(opts.workArea.width * 0.92));
-  const maxH = Math.max(MIN_OCR_WIN_H, Math.floor(opts.workArea.height * 0.92));
+  const maxW = Math.max(MIN_OCR_WIN_W, Math.floor(effectiveWorkArea.width * 0.92));
+  const maxH = Math.max(MIN_OCR_WIN_H, Math.floor(effectiveWorkArea.height * 0.92));
   const fit = Math.min(1, maxW / Math.max(1, rawW), maxH / Math.max(1, rawH));
   const width = Math.max(MIN_OCR_WIN_W, Math.min(maxW, Math.round(rawW * fit)));
   const height = Math.max(MIN_OCR_WIN_H, Math.min(maxH, Math.round(rawH * fit)));
   const idealX = opts.region
     ? opts.region.x
-    : (opts.near ? opts.near.x : opts.workArea.x + opts.workArea.width / 2) - width / 2;
+    : (opts.near ? opts.near.x : effectiveWorkArea.x + effectiveWorkArea.width / 2) - width / 2;
   const idealY = opts.region
     ? opts.region.y
-    : (opts.near ? opts.near.y : opts.workArea.y + opts.workArea.height / 2) - height / 2;
-  const x = Math.round(Math.min(Math.max(opts.workArea.x, idealX), opts.workArea.x + opts.workArea.width - width));
-  const y = Math.round(Math.min(Math.max(opts.workArea.y, idealY), opts.workArea.y + opts.workArea.height - height));
+    : (opts.near ? opts.near.y : effectiveWorkArea.y + effectiveWorkArea.height / 2) - height / 2;
+  const x = Math.round(Math.min(Math.max(effectiveWorkArea.x, idealX), effectiveWorkArea.x + effectiveWorkArea.width - width));
+  const y = Math.round(Math.min(Math.max(effectiveWorkArea.y, idealY), effectiveWorkArea.y + effectiveWorkArea.height - height));
   return { x, y, width, height };
 }
 
@@ -173,6 +258,44 @@ function wire(): void {
   if (wired) return;
   wired = true;
   ipcMain.handle('ocr-result-data', (e) => pages.get(e.sender.id) || null);
+  ipcMain.handle('ocr-result-recognize', async (e) => {
+    const id = e.sender.id;
+    const entry = pages.get(id);
+    if (!entry) return null;
+    if (entry.ocrState === 'ready') return { page: entry.page, ocrState: 'ready' as const };
+    if (entry.ocrState === 'empty') return { page: entry.page, ocrState: 'empty' as const, message: t('lexicon.ocr.noText') };
+    const existing = recognizeInFlight.get(id);
+    if (existing) return existing;
+    const png = pngBuffers.get(id);
+    if (!png || !recognize) {
+      entry.ocrState = 'empty';
+      return { page: entry.page, ocrState: 'empty' as const, message: t('lexicon.ocr.noText') };
+    }
+    const job = (async () => {
+      try {
+        const res = await recognize!(png);
+        const cur = pages.get(id);
+        if (res.page?.blocks?.length) {
+          if (cur) {
+            cur.page = res.page;
+            cur.ocrState = 'ready';
+          }
+          return { page: res.page, ocrState: 'ready' as const };
+        }
+        if (cur && !res.retryable) cur.ocrState = 'empty';
+        return {
+          page: res.page || entry.page,
+          ocrState: 'empty' as const,
+          message: res.message || t('lexicon.ocr.noText'),
+          retryable: Boolean(res.retryable),
+        };
+      } finally {
+        recognizeInFlight.delete(id);
+      }
+    })();
+    recognizeInFlight.set(id, job);
+    return job;
+  });
   ipcMain.handle('ocr-result-tr-info', () => ({ languages: translate ? translate.languages() : [] }));
   ipcMain.handle('ocr-result-tr-target', (_e, sample: string) => (translate ? translate.target(String(sample || '')) : 'en'));
   ipcMain.handle('ocr-result-tr-set', (_e, code: string) => translate?.setTarget(String(code || '')));
@@ -232,7 +355,8 @@ function wire(): void {
     if (!win || win.isDestroyed()) return null;
     const b = win.getBounds();
     const display = screen.getDisplayMatching(b);
-    return { bounds: b, workArea: display.workArea, scaleFactor: display.scaleFactor || 1 };
+    const workArea = computeSpanWorkArea(b, screen.getAllDisplays(), display.workArea);
+    return { bounds: b, workArea, scaleFactor: display.scaleFactor || 1 };
   });
   ipcMain.handle(
     'ocr-result-resize',
@@ -252,33 +376,30 @@ function wire(): void {
       if (!win || win.isDestroyed()) return null;
       const cur = win.getBounds();
       const display = screen.getDisplayMatching(cur);
+      const allDisplays = screen.getAllDisplays();
       if (typeof req.aspectRatio === 'number') applyAspectRatio(win, req.aspectRatio);
-      const next =
-        typeof req.x === 'number' && typeof req.y === 'number'
-          ? {
-              x: Math.round(
-                Math.min(
-                  Math.max(display.workArea.x, req.x),
-                  display.workArea.x + display.workArea.width - Math.max(MIN_OCR_WIN_W, Math.round(req.width)),
-                ),
-              ),
-              y: Math.round(
-                Math.min(
-                  Math.max(display.workArea.y, req.y),
-                  display.workArea.y + display.workArea.height - Math.max(MIN_OCR_WIN_H, Math.round(req.height)),
-                ),
-              ),
-              width: Math.max(MIN_OCR_WIN_W, Math.round(req.width)),
-              height: Math.max(MIN_OCR_WIN_H, Math.round(req.height)),
-            }
-          : computeZoomBounds({
-              current: cur,
-              targetWidth: req.width,
-              targetHeight: req.height,
-              workArea: display.workArea,
-              minWidth: req.minWidth,
-              minHeight: req.minHeight,
-            });
+      const targetW = Math.max(MIN_OCR_WIN_W, Math.round(req.width));
+      const targetH = Math.max(MIN_OCR_WIN_H, Math.round(req.height));
+      const hasPos = typeof req.x === 'number' && typeof req.y === 'number';
+      const refRect: ScreenRect = hasPos ? { x: req.x!, y: req.y!, width: targetW, height: targetH } : cur;
+      const workArea = computeSpanWorkArea(refRect, allDisplays, display.workArea);
+      const clampedW = Math.min(targetW, Math.max(MIN_OCR_WIN_W, workArea.width));
+      const clampedH = Math.min(targetH, Math.max(MIN_OCR_WIN_H, workArea.height));
+      const next = hasPos
+        ? {
+            x: Math.round(Math.min(Math.max(workArea.x, req.x!), workArea.x + workArea.width - clampedW)),
+            y: Math.round(Math.min(Math.max(workArea.y, req.y!), workArea.y + workArea.height - clampedH)),
+            width: clampedW,
+            height: clampedH,
+          }
+        : computeZoomBounds({
+            current: cur,
+            targetWidth: req.width,
+            targetHeight: req.height,
+            workArea,
+            minWidth: req.minWidth,
+            minHeight: req.minHeight,
+          });
       setWindowBounds(win, next);
       return win.getBounds();
     },
@@ -315,8 +436,9 @@ function wire(): void {
       state: {
         pinned?: boolean;
         hasText?: boolean;
+        ocrEmpty?: boolean;
         canTranslate?: boolean;
-        mode?: 'picture' | 'text';
+        mode?: OcrResultMode;
         translated?: boolean;
         editing?: boolean;
         opacity?: number;
@@ -328,6 +450,8 @@ function wire(): void {
         if (!e.sender.isDestroyed()) e.sender.send('ocr-result-menu-action', { action, value });
       };
       const curOpacity = Math.round((Number(state?.opacity) || 1) * 100);
+      const mode: OcrResultMode = state?.mode || 'original';
+      const ocrEmpty = Boolean(state?.ocrEmpty);
       const items: Electron.MenuItemConstructorOptions[] = [
         {
           label: t('lexicon.ocr.pin'),
@@ -336,8 +460,29 @@ function wire(): void {
           click: () => send('toggle-pin'),
         },
         { type: 'separator' },
+        {
+          label: t('lexicon.ocr.originalImage'),
+          type: 'radio',
+          checked: mode === 'original',
+          click: () => send('original'),
+        },
+        {
+          label: t('lexicon.ocr.selectableImage'),
+          type: 'radio',
+          checked: mode === 'picture',
+          enabled: !ocrEmpty,
+          click: () => send('picture'),
+        },
+        {
+          label: t('lexicon.ocr.plainText'),
+          type: 'radio',
+          checked: mode === 'text',
+          enabled: !ocrEmpty,
+          click: () => send('text'),
+        },
+        { type: 'separator' },
       ];
-      if (state?.hasText) {
+      if (mode !== 'original' && state?.hasText) {
         if (state.canTranslate) {
           items.push({
             label: t('common.translate'),
@@ -346,10 +491,6 @@ function wire(): void {
             click: () => send('translate'),
           });
         }
-        items.push({
-          label: state.mode === 'text' ? t('lexicon.ocr.picture') : t('lexicon.ocr.text'),
-          click: () => send(state.mode === 'text' ? 'picture' : 'text'),
-        });
         items.push({
           label: t('common.edit'),
           type: 'checkbox',
@@ -388,13 +529,14 @@ function wire(): void {
   );
 }
 
-/** Push finished background OCR layout into an already-open screenshot window. */
+/** Push finished OCR layout into an already-open screenshot window. */
 export function updateOcrResultPage(win: BrowserWindow, page: OcrPage): void {
   if (win.isDestroyed()) return;
   const id = win.webContents.id;
   const entry = pages.get(id);
   if (entry) {
     entry.page = page;
+    entry.ocrState = page.blocks?.length ? 'ready' : 'empty';
   }
   try {
     win.webContents.send('ocr-result-page', page);
@@ -405,7 +547,7 @@ export function updateOcrResultPage(win: BrowserWindow, page: OcrPage): void {
 
 /**
  * Open the borderless window for one captured PNG, sized tightly to the picture with zero frame
- * padding. Placed in place at `opts.region` when coming from Region Scan, or centered on `opts.near`.
+ * padding. Placed in place at `opts.region` (including across monitor seams) or centered on `opts.near`.
  */
 export function openOcrResultWindow(opts: {
   png: Buffer;
@@ -419,6 +561,10 @@ export function openOcrResultWindow(opts: {
   near?: { x: number; y: number };
   /** Start pinned always-on-top on the desktop. */
   pinned?: boolean;
+  /** Initial view mode: 'original' for fast screenshots, 'picture' for pre-recognised scans. */
+  initialMode?: 'original' | 'picture';
+  /** Whether OCR has already run on `page`, or should run lazily on demand. */
+  ocrState?: OcrResultOcrState;
   icon?: Electron.NativeImage | string;
 }): BrowserWindow {
   wire();
@@ -426,6 +572,7 @@ export function openOcrResultWindow(opts: {
     ? { x: Math.round(opts.region.x + opts.region.width / 2), y: Math.round(opts.region.y + opts.region.height / 2) }
     : opts.near || screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(anchor);
+  const allDisplays = screen.getAllDisplays();
   const scaleFactor = display.scaleFactor || 1;
   const bounds = computeOcrWindowBounds({
     pageWidth: opts.page.width,
@@ -434,6 +581,7 @@ export function openOcrResultWindow(opts: {
     workArea: display.workArea,
     region: opts.region,
     near: opts.near,
+    displays: allDisplays,
   });
   const pinned = Boolean(opts.pinned);
   const win = new BrowserWindow({
@@ -471,7 +619,10 @@ export function openOcrResultWindow(opts: {
   }
   const baseWidth = Math.max(1, Math.round(opts.region ? opts.region.width : opts.page.width / scaleFactor));
   const baseHeight = Math.max(1, Math.round(opts.region ? opts.region.height : opts.page.height / scaleFactor));
+  const ocrState: OcrResultOcrState = opts.ocrState ?? (opts.page.blocks?.length ? 'ready' : 'idle');
+  const initialMode: 'original' | 'picture' = opts.initialMode ?? (ocrState === 'ready' ? 'picture' : 'original');
   const id = win.webContents.id;
+  pngBuffers.set(id, opts.png);
   pages.set(id, {
     image: `data:image/png;base64,${opts.png.toString('base64')}`,
     page: opts.page,
@@ -481,9 +632,13 @@ export function openOcrResultWindow(opts: {
     baseHeight,
     supportsOpacity: process.platform !== 'linux',
     platform: process.platform,
+    initialMode,
+    ocrState,
   });
   win.on('closed', () => {
     pages.delete(id);
+    pngBuffers.delete(id);
+    recognizeInFlight.delete(id);
     dragStarts.delete(id);
     if (pinnedWindows.delete(win)) onPinnedCountChange?.();
   });
@@ -498,6 +653,8 @@ export function openOcrResultWindow(opts: {
   win.webContents.once('did-finish-load', () => setTimeout(reveal, 200));
   void win.loadURL(opts.entry).catch(() => {
     pages.delete(id);
+    pngBuffers.delete(id);
+    recognizeInFlight.delete(id);
     dragStarts.delete(id);
     if (pinnedWindows.delete(win)) onPinnedCountChange?.();
     if (!win.isDestroyed()) win.destroy();

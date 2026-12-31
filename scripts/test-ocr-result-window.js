@@ -157,7 +157,9 @@ app.whenReady().then(async () => {
   const { mod, preloadOut, overlayPreloadOut, entryUrl, overlayUrl } = await buildFixtureBundles();
   const {
     computeOcrWindowBounds,
+    computeSpanWorkArea,
     computeZoomBounds,
+    configureOcrResultRecognize,
     openOcrResultWindow,
     updateOcrResultPage,
     pinnedOcrWindowCount,
@@ -165,7 +167,7 @@ app.whenReady().then(async () => {
     configureOcrResultPinnedChange,
   } = mod;
 
-  // 1. Pure geometry checks: tight borderless sizing, no 560x420 minimum void, aspect-preserving clamp.
+  // 1. Pure geometry checks: tight borderless sizing, no 560x420 minimum void, aspect-preserving clamp, cross-seam stay-in-place.
   const area = { x: 0, y: 0, width: 1920, height: 1040 };
   const tight = computeOcrWindowBounds({
     pageWidth: 520,
@@ -175,6 +177,49 @@ app.whenReady().then(async () => {
     region: { x: 300, y: 200, width: 260, height: 90 },
   });
   assert.deepEqual(tight, { x: 300, y: 200, width: 260, height: 90 }, 'small region stays tight in place with zero extra border');
+
+  // Cross-monitor seam: region straddling monitor 1 (0..1920) and monitor 2 (1920..3840) stays in place across the seam.
+  const dualDisplays = [
+    { bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 }, scaleFactor: 1 },
+    { bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, workArea: { x: 1920, y: 0, width: 1920, height: 1040 }, scaleFactor: 1 },
+  ];
+  const seamRegion = { x: 1720, y: 200, width: 400, height: 260 };
+  assert.deepEqual(
+    computeSpanWorkArea(seamRegion, dualDisplays, dualDisplays[1].workArea),
+    { x: 0, y: 0, width: 3840, height: 1040 },
+    'span workArea unions touched displays across seam',
+  );
+  const acrossSeam = computeOcrWindowBounds({
+    pageWidth: 400,
+    pageHeight: 260,
+    scaleFactor: 1,
+    workArea: dualDisplays[1].workArea,
+    region: seamRegion,
+    displays: dualDisplays,
+  });
+  assert.deepEqual(acrossSeam, seamRegion, 'cross-seam capture stays in place across x=1920 seam instead of snapping right');
+
+  // Uneven side-by-side monitors: cross-seam span intersects vertical band so zoom/Plain-text never enters dead void.
+  const unevenDisplays = [
+    { bounds: { x: 0, y: 200, width: 1920, height: 1080 }, workArea: { x: 0, y: 200, width: 1920, height: 1040 }, scaleFactor: 1 },
+    { bounds: { x: 1920, y: 0, width: 2560, height: 1440 }, workArea: { x: 1920, y: 0, width: 2560, height: 1400 }, scaleFactor: 1 },
+  ];
+  assert.deepEqual(
+    computeSpanWorkArea({ x: 1750, y: 300, width: 340, height: 180 }, unevenDisplays, unevenDisplays[0].workArea),
+    { x: 0, y: 200, width: 4480, height: 1040 },
+    'uneven side-by-side monitors clamp cross-seam window within shared vertical band',
+  );
+
+  // Single-monitor capture still clamps within that monitor alone.
+  const singleOnly = computeOcrWindowBounds({
+    pageWidth: 300,
+    pageHeight: 200,
+    scaleFactor: 1,
+    workArea: dualDisplays[0].workArea,
+    region: { x: 1700, y: 200, width: 200, height: 150 },
+    displays: dualDisplays,
+  });
+  assert.deepEqual(singleOnly, { x: 1700, y: 200, width: 200, height: 150 }, 'single-monitor capture keeps its own bounds');
 
   const huge = computeOcrWindowBounds({
     pageWidth: 3000,
@@ -291,38 +336,205 @@ app.whenReady().then(async () => {
   win1.close();
   await sleep(80);
 
-  // 3. Instant Pin mode (empty initial page + background OCR arrival).
-  const png2 = makePng(220, 96);
+  // 3. Fast screenshot capture (Original image mode first, zero OCR on shot, lazy OCR on mode switch, distinct Copy icons).
+  let recognizeCalls = 0;
+  configureOcrResultRecognize(async () => {
+    recognizeCalls += 1;
+    await sleep(40);
+    return { page: samplePage(380, 140, ['Lazy', 'OCR', 'works']) };
+  });
+  const png2 = makePng(380, 140);
   const win2 = openOcrResultWindow({
     png: png2,
-    page: { width: 220, height: 96, blocks: [], engine: 'none', angle: 0 },
+    page: { width: 380, height: 140, blocks: [], engine: 'none', angle: 0 },
     entry: entryUrl,
     preload: preloadOut,
-    region: { x: 240, y: 200, width: 220, height: 96 },
+    region: { x: 240, y: 200, width: 380, height: 140 },
     pinned: true,
+    initialMode: 'original',
+    ocrState: 'idle',
   });
   await new Promise((r) => win2.webContents.once('did-finish-load', r));
   await sleep(220);
   assert.equal(win2.isAlwaysOnTop(), true, 'direct Pin window starts alwaysOnTop');
   assert.equal(pinnedOcrWindowCount(), 1, 'direct Pin window counted immediately');
-  const emptyActions = await win2.webContents.executeJavaScript(`({
-    copyImg: !!document.querySelector('[data-ocr-act="copy-image"]'),
-    saveImg: !!document.querySelector('[data-ocr-act="save-image"]'),
-    pin: document.querySelector('[data-ocr-win-act="pin"]')?.getAttribute('aria-pressed'),
-    words: document.querySelectorAll('.ocr-w').length,
-  })`);
-  assert.deepEqual(emptyActions, { copyImg: true, saveImg: true, pin: 'true', words: 0 }, 'empty pinned screenshot keeps image + pin controls');
+  assert.equal(recognizeCalls, 0, 'opening screenshot in Original image mode runs zero OCR on shot');
 
-  // Background OCR finishes -> text layer and Picture/Text controls appear while staying pinned.
-  updateOcrResultPage(win2, samplePage(220, 96, ['Pinned', 'OCR']));
-  await sleep(150);
-  const afterOcr = await win2.webContents.executeJavaScript(`({
+  const originalState = await win2.webContents.executeJavaScript(`(() => {
+    const view = document.querySelector('.ocr-view');
+    const copyImg = document.querySelector('[data-ocr-act="copy-image"]');
+    const copyAll = document.querySelector('[data-ocr-act="copy-all"]');
+    const edit = document.querySelector('[data-ocr-act="edit"]');
+    return {
+      mode: view.dataset.mode,
+      hasOriginalTab: !!document.querySelector('[data-ocr-act="original"]'),
+      hasSelectableTab: !!document.querySelector('[data-ocr-act="picture"]'),
+      hasPlainTextTab: !!document.querySelector('[data-ocr-act="text"]'),
+      copyImgHidden: copyImg?.hidden,
+      copyAllHidden: copyAll?.hidden,
+      editHidden: edit?.hidden,
+      copyImgHasLines: Boolean(copyImg?.querySelector('line')),
+      copyAllHasLines: Boolean(copyAll?.querySelector('line')),
+      copyIconsDiffer: copyImg?.innerHTML !== copyAll?.innerHTML,
+      words: document.querySelectorAll('.ocr-w').length,
+      pin: document.querySelector('[data-ocr-win-act="pin"]')?.getAttribute('aria-pressed'),
+    };
+  })()`);
+  assert.deepEqual(
+    originalState,
+    {
+      mode: 'original',
+      hasOriginalTab: true,
+      hasSelectableTab: true,
+      hasPlainTextTab: true,
+      copyImgHidden: false,
+      copyAllHidden: true,
+      editHidden: true,
+      copyImgHasLines: false,
+      copyAllHasLines: true,
+      copyIconsDiffer: true,
+      words: 0,
+      pin: 'true',
+    },
+    'Original image mode exposes 3 tabs, shows only Copy image (standard copy icon), hides Copy all & Edit, and parses zero text',
+  );
+
+  // Switch to Selectable image -> triggers lazy OCR once, reveals Copy all (text icon) & Edit & words.
+  await win2.webContents.executeJavaScript(`document.querySelector('[data-ocr-act="picture"]').click()`);
+  await sleep(220);
+  assert.equal(recognizeCalls, 1, 'switching to Selectable image runs OCR lazily once');
+  const selectableState = await win2.webContents.executeJavaScript(`({
+    mode: document.querySelector('.ocr-view').dataset.mode,
     words: document.querySelectorAll('.ocr-w').length,
-    hasTextTab: !!document.querySelector('[data-ocr-act="text"]'),
+    copyImgHidden: document.querySelector('[data-ocr-act="copy-image"]')?.hidden,
+    copyAllHidden: document.querySelector('[data-ocr-act="copy-all"]')?.hidden,
+    editHidden: document.querySelector('[data-ocr-act="edit"]')?.hidden,
     pin: document.querySelector('[data-ocr-win-act="pin"]')?.getAttribute('aria-pressed'),
   })`);
-  assert.deepEqual(afterOcr, { words: 2, hasTextTab: true, pin: 'true' }, 'background OCR upgrades pinned screenshot in place');
-  assert.equal(win2.isAlwaysOnTop(), true, 'background OCR keeps pinned window alwaysOnTop');
+  assert.deepEqual(
+    selectableState,
+    { mode: 'picture', words: 3, copyImgHidden: false, copyAllHidden: false, editHidden: false, pin: 'true' },
+    'Selectable image mode activates OCR layer, Copy all, Copy image, and Edit while staying pinned',
+  );
+
+  // Switch to Plain text -> reuses cached OCR (zero extra calls), shows Copy all and hides Copy image.
+  await win2.webContents.executeJavaScript(`document.querySelector('[data-ocr-act="text"]').click()`);
+  await sleep(180);
+  assert.equal(recognizeCalls, 1, 'switching to Plain text reuses cached OCR without re-running');
+  const plainTextState = await win2.webContents.executeJavaScript(`({
+    mode: document.querySelector('.ocr-view').dataset.mode,
+    text: document.querySelector('.ocr-text')?.textContent?.trim(),
+    copyAllHidden: document.querySelector('[data-ocr-act="copy-all"]')?.hidden,
+    copyImgHidden: document.querySelector('[data-ocr-act="copy-image"]')?.hidden,
+  })`);
+  assert.deepEqual(
+    plainTextState,
+    { mode: 'text', text: 'Lazy OCR works', copyAllHidden: false, copyImgHidden: true },
+    'Plain text mode shows cached text and Copy all without redundant Copy image button',
+  );
+  // Ctrl+A in Plain text selects only .ocr-text, never toolbar button labels.
+  const ctrlAText = await win2.webContents.executeJavaScript(`(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
+    return window.getSelection()?.toString()?.trim();
+  })()`);
+  assert.equal(ctrlAText, 'Lazy OCR works', 'Ctrl+A in Plain text selects only the text pane, not toolbar labels');
+
+  // Escape while editing exits Edit mode instead of closing the window.
+  await win2.webContents.executeJavaScript(`(() => {
+    document.querySelector('[data-ocr-act="edit"]').click();
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  })()`);
+  await sleep(100);
+  assert.equal(win2.isDestroyed(), false, 'Escape in Edit mode exits editing rather than closing the window');
+  const stillEditing = await win2.webContents.executeJavaScript(`document.querySelector('.ocr-view').classList.contains('is-editing')`);
+  assert.equal(stillEditing, false, 'Escape exited Edit mode cleanly');
+
+  // Switch back to Original image -> restores exact 380x140 bounds and hides OCR layer & Copy all again.
+  await win2.webContents.executeJavaScript(`document.querySelector('[data-ocr-act="original"]').click()`);
+  await sleep(180);
+  const bBackOrig = win2.getBounds();
+  assert.equal(bBackOrig.width, 380, `Original image restores exact width (${bBackOrig.width})`);
+  assert.equal(bBackOrig.height, 140, `Original image restores exact height (${bBackOrig.height})`);
+  const backOrigHidden = await win2.webContents.executeJavaScript(`({
+    mode: document.querySelector('.ocr-view').dataset.mode,
+    copyAllHidden: document.querySelector('[data-ocr-act="copy-all"]')?.hidden,
+    copyImgHidden: document.querySelector('[data-ocr-act="copy-image"]')?.hidden,
+    words: document.querySelectorAll('.ocr-w').length,
+  })`);
+  assert.deepEqual(backOrigHidden, { mode: 'original', copyAllHidden: true, copyImgHidden: false, words: 0 });
+  assert.equal(win2.isAlwaysOnTop(), true, 'mode switches keep pinned window alwaysOnTop');
+
+  // 3a. Empty lazy OCR keeps window in Original image and disables Selectable/Plain text.
+  configureOcrResultRecognize(async () => ({
+    page: { width: 220, height: 96, blocks: [], engine: 'test', angle: 0 },
+    message: 'No text found',
+  }));
+  const winEmpty = openOcrResultWindow({
+    png: makePng(220, 96),
+    page: { width: 220, height: 96, blocks: [], engine: 'none', angle: 0 },
+    entry: entryUrl,
+    preload: preloadOut,
+    region: { x: 280, y: 240, width: 220, height: 96 },
+    initialMode: 'original',
+    ocrState: 'idle',
+  });
+  await new Promise((r) => winEmpty.webContents.once('did-finish-load', r));
+  await sleep(180);
+  await winEmpty.webContents.executeJavaScript(`document.querySelector('[data-ocr-act="picture"]').click()`);
+  await sleep(160);
+  const emptyOcrRes = await winEmpty.webContents.executeJavaScript(`({
+    mode: document.querySelector('.ocr-view').dataset.mode,
+    picDisabled: document.querySelector('[data-ocr-act="picture"]')?.disabled,
+    textDisabled: document.querySelector('[data-ocr-act="text"]')?.disabled,
+  })`);
+  assert.deepEqual(
+    emptyOcrRes,
+    { mode: 'original', picDisabled: true, textDisabled: true },
+    'empty OCR stays in Original image and disables text modes',
+  );
+  winEmpty.close();
+  await sleep(80);
+
+  // 3a2. Real dual-monitor cross-seam window placement (when host has 2+ side-by-side monitors).
+  const realDisplays = require('electron').screen.getAllDisplays();
+  if (realDisplays.length >= 2) {
+    const sorted = [...realDisplays].sort((a, b) => a.bounds.x - b.bounds.x);
+    const leftD = sorted[0];
+    const rightD = sorted.find((d) => d.bounds.x >= leftD.bounds.x + leftD.bounds.width - 2);
+    if (rightD) {
+      const seamX = rightD.bounds.x;
+      const seamY = Math.max(leftD.workArea.y, rightD.workArea.y) + 120;
+      const crossRegion = { x: seamX - 180, y: seamY, width: 360, height: 160 };
+      const winSeam = openOcrResultWindow({
+        png: makePng(360, 160),
+        page: samplePage(360, 160, ['Across', 'seam']),
+        entry: entryUrl,
+        preload: preloadOut,
+        region: crossRegion,
+        initialMode: 'original',
+        ocrState: 'ready',
+      });
+      await new Promise((r) => winSeam.webContents.once('did-finish-load', r));
+      await sleep(250);
+      const bSeam = winSeam.getBounds();
+      assert.ok(
+        bSeam.x < seamX && bSeam.x + bSeam.width > seamX,
+        `real cross-seam window straddles seamX=${seamX} (got x=${bSeam.x}, w=${bSeam.width})`,
+      );
+      assert.equal(bSeam.x, crossRegion.x, `real cross-seam x stays in place (${bSeam.x} vs ${crossRegion.x})`);
+      assert.equal(bSeam.width, crossRegion.width, `real cross-seam width stays exact (${bSeam.width})`);
+      // Switch to Plain text and back -> still restores across the seam!
+      await winSeam.webContents.executeJavaScript(`document.querySelector('[data-ocr-act="text"]').click()`);
+      await sleep(180);
+      await winSeam.webContents.executeJavaScript(`document.querySelector('[data-ocr-act="original"]').click()`);
+      await sleep(180);
+      const bSeamBack = winSeam.getBounds();
+      assert.equal(bSeamBack.x, crossRegion.x, `returning from Plain text restores cross-seam x (${bSeamBack.x})`);
+      winSeam.close();
+      await sleep(80);
+    }
+  }
 
   closeAllPinnedOcrWindows();
   await sleep(100);

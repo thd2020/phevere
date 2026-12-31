@@ -129,23 +129,30 @@ body {
   pointer-events: none !important;
 }
 
-/* Collapsed corner capsule vs expanded floating pill in Picture mode.
- * Keeping .ocr-bar__more as its own scrollable flex child pins Pin & Close on the right in every locale. */
+/* Collapsed corner capsule vs expanded floating pill in image modes.
+ * The mode switcher shrinks/scrolls horizontally inside tight screenshots so primary actions
+ * (Copy image, Recognizing status, Pin, Close) never get pushed past an invisible overflow edge. */
 .ocr-window:not([data-mode="text"]) .ocr-bar__more {
   display: none;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.ocr-window:not([data-mode="text"]) .ocr-bar__more::-webkit-scrollbar {
-  display: none;
+  overflow: hidden;
 }
 
 .ocr-window:not([data-mode="text"]) .ocr-bar__more > * {
   flex-shrink: 0;
+}
+
+.ocr-window:not([data-mode="text"]) .ocr-bar__more .ocr-seg {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ocr-window:not([data-mode="text"]) .ocr-bar__more .ocr-seg::-webkit-scrollbar {
+  display: none;
 }
 
 .ocr-window:not([data-mode="text"]) .ocr-more-btn {
@@ -168,23 +175,24 @@ body {
   display: none;
 }
 
+/* Original image mode: pure fast screenshot with no text overlay or text-only actions. */
+.ocr-window[data-mode="original"] .ocr-layer {
+  display: none;
+}
+
 /* Narrow-window responsive breakpoints: Pin and Close never clip off-screen; full actions remain in right-click menu. */
 @media (max-width: 420px) {
-  .ocr-window:not([data-mode="text"]) .ocr-bar--compact:has([data-ocr-act="text"]) [data-ocr-act="edit"],
-  .ocr-window:not([data-mode="text"]) .ocr-bar--compact:has([data-ocr-act="text"]) [data-ocr-act="save-image"],
-  .ocr-window:not([data-mode="text"]) .ocr-bar--compact:has([data-ocr-act="text"]) [data-ocr-act="copy-image"] {
+  .ocr-window[data-mode="picture"] .ocr-bar--compact [data-ocr-act="edit"],
+  .ocr-window[data-mode="picture"] .ocr-bar--compact [data-ocr-act="save-image"] {
     display: none;
   }
 }
 
-@media (max-width: 320px) {
-  .ocr-window:not([data-mode="text"]) .ocr-bar--compact:has([data-ocr-act="text"]) .ocr-seg,
-  .ocr-window:not([data-mode="text"]) .ocr-bar--compact:has([data-ocr-act="text"]) [data-ocr-act="translate"]:not([aria-pressed="true"]),
-  .ocr-window:not([data-mode="text"]) .ocr-bar--compact:has([data-ocr-act="text"]) [data-ocr-lang] {
+@media (max-width: 300px) {
+  .ocr-window:not([data-mode="text"]) .ocr-bar--compact [data-ocr-act="save-image"],
+  .ocr-window[data-mode="picture"] .ocr-bar--compact [data-ocr-act="translate"]:not([aria-pressed="true"]),
+  .ocr-window[data-mode="picture"] .ocr-bar--compact [data-ocr-lang] {
     display: none;
-  }
-  .ocr-window:not([data-mode="text"]) .ocr-bar--compact:has([data-ocr-act="text"]) [data-ocr-act="copy-image"] {
-    display: inline-grid;
   }
 }
 
@@ -216,8 +224,14 @@ body {
   -webkit-backdrop-filter: none;
   padding: 8px 12px;
   background: var(--ocr-panel, #fffdf9);
+  overflow: visible;
   opacity: 1;
   pointer-events: auto;
+}
+
+.ocr-view[data-mode="text"] .ocr-bar--compact {
+  flex-wrap: wrap;
+  row-gap: 6px;
 }
 
 .ocr-view[data-mode="text"] .ocr-bar__more {
